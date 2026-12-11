@@ -367,6 +367,8 @@ def build_manifest(
             "override": part_a_override,
         },
         "managed": managed_hashes,
+        "upgrade_status": "complete",
+        "pending_conflicts": [],
     }
 
 

@@ -118,7 +118,7 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
     m_ver = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", agents_txt)
     inferred_ver = m_ver.group(1) if m_ver else "legacy"
 
-    base_image = "common-ai-base:0.2"
+    base_image = "common-ai-base:0.3"
     stack_path = dest / ".docker" / "base" / "stack.json"
     if stack_path.is_file():
         try:
@@ -130,18 +130,12 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
 
     pa = extract_part_a(agents_txt)
     part_a_hash = sha256_text(pa[0]) if pa else ""
+    selected_for_adopt = [(pname, *available_packs[pname]) for pname in packs if pname in available_packs]
     managed: dict[str, str] = {}
-    for rel in BASE_MANAGED_FILES:
+    for rel in collect_managed_rel_paths(selected_for_adopt):
         fp = dest / rel
         if fp.is_file():
             managed[rel] = sha256_file(fp)
-    for pname in packs:
-        _, pdata = available_packs[pname]
-        p_managed, _ = get_pack_file_maps(pdata)
-        for rel in p_managed.values():
-            fp = dest / rel
-            if fp.is_file():
-                managed[rel] = sha256_file(fp)
 
     return {
         "schema_version": 1,
@@ -236,6 +230,51 @@ def _strip_pack_lines(path: Path, lines_to_remove: list[str]) -> bool:
     content = ("\n".join(new_lines) + "\n") if new_lines else ""
     path.write_text(content, encoding="utf-8", newline="\n")
     return True
+
+
+class _RollbackGuard:
+    """在写入目标项目前备份原文件与目录，异常中断时自动回滚。"""
+
+    def __init__(self, dest: Path) -> None:
+        self.dest = dest
+        self._saved: dict[Path, bytes | None] = {}
+        self._created_dirs: list[Path] = []
+        self._removed_dirs: list[tuple[Path, Path]] = []
+        self._backup_tmp = tempfile.TemporaryDirectory(prefix="kit_rollback_")
+
+    def snapshot(self, path: Path) -> None:
+        if path in self._saved:
+            return
+        self._saved[path] = path.read_bytes() if path.is_file() else None
+
+    def snapshot_dir_create(self, dir_path: Path) -> None:
+        if not dir_path.exists():
+            self._created_dirs.append(dir_path)
+
+    def snapshot_dir_remove(self, dir_path: Path) -> None:
+        if dir_path.is_dir():
+            bk = Path(self._backup_tmp.name) / f"dir_{len(self._removed_dirs)}"
+            shutil.copytree(dir_path, bk)
+            self._removed_dirs.append((dir_path, bk))
+
+    def rollback(self) -> None:
+        for path, data in reversed(list(self._saved.items())):
+            if data is None:
+                if path.is_file():
+                    path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        for d in reversed(self._created_dirs):
+            if d.is_dir():
+                shutil.rmtree(d, ignore_errors=True)
+        for orig_dir, bk_dir in reversed(self._removed_dirs):
+            if not orig_dir.exists() and bk_dir.is_dir():
+                shutil.copytree(bk_dir, orig_dir)
+        self._backup_tmp.cleanup()
+
+    def cleanup(self) -> None:
+        self._backup_tmp.cleanup()
 
 
 def main() -> int:
@@ -355,18 +394,21 @@ def main() -> int:
                 part_a_mode = "conflict"
         else:
             cur_pa_hash = sha256_text(cur_pa[0])
-            if (override_note or (expected_pa_hash and cur_pa_hash != expected_pa_hash)) and not args.force:
+            new_pa_hash = sha256_text(new_pa[0])
+            if cur_pa_hash == new_pa_hash:
+                part_a_mode = "noop"
+            elif (override_note or (expected_pa_hash and cur_pa_hash != expected_pa_hash)) and not args.force:
                 part_a_mode = "conflict"
 
         if part_a_mode in ("update", "legacy_replace"):
             actions.append("更新 AGENTS.md 文首基线与 Part A 🔒（严格保留 Part B ✏️）")
-        else:
+        elif part_a_mode == "conflict":
             conflicts.append("AGENTS.md Part A 🔒 存在本地修改或标记缺失 -> 已生成 AGENTS.md.part-a.new")
 
         # 2. 受管文件对比
         managed_rels = collect_managed_rel_paths(selected_packs)
         old_managed = manifest.get("managed", {})
-        file_plans: list[tuple[str, str]] = []  # (rel, "copy"|"overwrite"|"conflict")
+        file_plans: list[tuple[str, str]] = []  # (rel, "copy"|"overwrite"|"synced"|"conflict")
         for rel in managed_rels:
             dst_fp = dest / rel
             if not dst_fp.is_file():
@@ -374,11 +416,14 @@ def main() -> int:
                 actions.append(f"新增受管文件: {rel}")
                 continue
             cur_h = sha256_file(dst_fp)
+            stage_h = sha256_file(stage / rel)
             exp_h = old_managed.get(rel)
-            if args.force or (exp_h and cur_h == exp_h):
-                if cur_h != sha256_file(stage / rel):
-                    file_plans.append((rel, "overwrite"))
-                    actions.append(f"更新受管文件: {rel}")
+            if cur_h == stage_h:
+                if (dest / f"{rel}.new").is_file() or exp_h != cur_h:
+                    file_plans.append((rel, "synced"))
+            elif args.force or (exp_h and cur_h == exp_h):
+                file_plans.append((rel, "overwrite"))
+                actions.append(f"更新受管文件: {rel}")
             else:
                 file_plans.append((rel, "conflict"))
                 conflicts.append(f"受管文件有本地改动: {rel} -> 生成 {rel}.new")
@@ -494,188 +539,254 @@ def main() -> int:
                     return 1
                 print("[WARN] 检测到未提交改动，已按 --allow-dirty 继续升级。")
 
-        # 执行写入
-        updated_agents = cur_agents
-        new_header_line = f"> **模板基线** 🔒：`v{tpl_version}`｜基础镜像：`{target_base_image}`｜能力包：`{', '.join(all_pack_names) if all_pack_names else '无'}`"
-        if re.search(r"^> \*\*模板基线\*\*.*$", updated_agents, re.MULTILINE):
-            updated_agents = re.sub(r"^> \*\*模板基线\*\*.*$", new_header_line, updated_agents, count=1, flags=re.MULTILINE)
+        # 执行写入（带异常回滚保护）
+        guard = _RollbackGuard(dest)
+        try:
+            updated_agents = cur_agents
+            header_ver = manifest.get("kit_version", tpl_version) if conflicts else tpl_version
+            new_header_line = f"> **模板基线** 🔒：`v{header_ver}`｜基础镜像：`{target_base_image}`｜能力包：`{', '.join(all_pack_names) if all_pack_names else '无'}`"
+            if re.search(r"^> \*\*模板基线\*\*.*$", updated_agents, re.MULTILINE):
+                updated_agents = re.sub(r"^> \*\*模板基线\*\*.*$", new_header_line, updated_agents, count=1, flags=re.MULTILINE)
 
-        if part_a_mode == "update":
-            live_pa = extract_part_a(updated_agents)
-            assert live_pa is not None
-            updated_agents = updated_agents[:live_pa[1]] + new_pa[0] + updated_agents[live_pa[2]:]
-        elif part_a_mode == "legacy_replace":
-            m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", updated_agents, re.DOTALL)
-            assert m_legacy is not None
-            updated_agents = updated_agents[:m_legacy.start(1)] + new_pa[0] + updated_agents[m_legacy.end(1):]
-        else:
-            (dest / "AGENTS.md.part-a.new").write_text(new_pa[0] + "\n", encoding="utf-8", newline="\n")
-
-        if update_dockerfile_from:
-            df_txt = dockerfile_path.read_text(encoding="utf-8")
-            df_txt = re.sub(
-                r"^FROM\s+common-ai-[a-z0-9-]+:\S+",
-                f"FROM {target_base_image}",
-                df_txt,
-                count=1,
-                flags=re.MULTILINE,
-            )
-            dockerfile_path.write_text(df_txt, encoding="utf-8", newline="\n")
-
-        today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
-        for _, pdir, pdata in new_pack_objs:
-            docker_cfg = pdata.get("docker", {})
-            for src_rel, dst_rel in docker_cfg.get("copy_dirs", {}).items():
-                dst_dir = dest / dst_rel
-                if not dst_dir.exists():
-                    shutil.copytree(pdir / src_rel, dst_dir)
-
-            _, seed_map = get_pack_file_maps(pdata)
-            for _, dst_rel in seed_map.items():
-                dst_fp = dest / dst_rel
-                staged_fp = stage / dst_rel
-                if not dst_fp.exists() and staged_fp.is_file():
-                    dst_fp.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(staged_fp, dst_fp)
-
-            lint_cfg_path = dest / "ai_docs" / "lint_config.json"
-            if lint_cfg_path.is_file():
-                lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8"))
-                for mod_name in pdata.get("lint_enable", []):
-                    if mod_name not in lcfg.setdefault("enabled", []):
-                        lcfg["enabled"].append(mod_name)
-                opts = lcfg.setdefault("options", {})
-                for ok, ov in pdata.get("lint_options", {}).items():
-                    opts.setdefault(ok, ov)
-                lint_cfg_path.write_text(json.dumps(lcfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-
-            schema_path = dest / "ai_docs" / "log_schema.json"
-            if schema_path.is_file():
-                s_data = json.loads(schema_path.read_text(encoding="utf-8"))
-                for tk, tv in pdata.get("log_tags", {}).items():
-                    s_data.setdefault("tags", {}).setdefault(tk, tv)
-                schema_path.write_text(json.dumps(s_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-
-            append_lines(dest / ".gitignore", pdata.get("gitignore_append", []))
-            append_lines(dest / ".docker" / "requirements.txt", pdata.get("project_requirements", []))
-            append_lines(dest / ".docker" / "apt-packages.txt", pdata.get("project_apt_packages", []))
-
-            b2 = [l.replace("{{INIT_DATE}}", today) for l in pdata.get("agents_b2_append", [])]
-            b4 = [l.replace("{{INIT_DATE}}", today) for l in pdata.get("agents_b4_append", [])]
-            b5 = pdata.get("agents_b5_append", [])
-            updated_agents = _append_part_b_bullets(updated_agents, "## B2.", b2)
-            updated_agents = _append_part_b_bullets(updated_agents, "## B4.", b4)
-            updated_agents = _append_part_b_bullets(updated_agents, "## B5.", b5)
-
-        if removed_pack_objs:
-            still_b2 = {l for _, _, pd in selected_packs for l in pd.get("agents_b2_append", [])}
-            still_b4 = {l for _, _, pd in selected_packs for l in pd.get("agents_b4_append", [])}
-            still_b5 = {l for _, _, pd in selected_packs for l in pd.get("agents_b5_append", [])}
-            rm_bullets = [
-                *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b2_append", []) if l not in still_b2],
-                *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b4_append", []) if l not in still_b4],
-                *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b5_append", []) if l not in still_b5],
-            ]
-            updated_agents = _remove_part_b_bullets(updated_agents, rm_bullets)
-
-            still_reqs = {r for _, _, pd in selected_packs for r in pd.get("project_requirements", [])}
-            still_apts = {a for _, _, pd in selected_packs for a in pd.get("project_apt_packages", [])}
-            rm_reqs = [r for _, _, pd in removed_pack_objs for r in pd.get("project_requirements", []) if r not in still_reqs]
-            rm_apts = [a for _, _, pd in removed_pack_objs for a in pd.get("project_apt_packages", []) if a not in still_apts]
-            _strip_pack_lines(dest / ".docker" / "requirements.txt", rm_reqs)
-            _strip_pack_lines(dest / ".docker" / "apt-packages.txt", rm_apts)
-
-        (dest / "AGENTS.md").write_text(updated_agents, encoding="utf-8", newline="\n")
-
-        if tools_mode == "copy" or tools_mode == "overwrite":
-            tools_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(tools_stage, tools_dst)
-        elif tools_mode == "patch" and new_tm is not None:
-            cur_tools_txt = tools_dst.read_text(encoding="utf-8")
-            cur_tm = extract_tools_managed(cur_tools_txt)
-            assert cur_tm is not None
-            patched_tools = cur_tools_txt[:cur_tm[1]] + new_tm[0] + cur_tools_txt[cur_tm[2]:]
-            tools_dst.write_text(patched_tools, encoding="utf-8", newline="\n")
-        elif tools_mode == "conflict":
-            shutil.copy2(tools_stage, dest / "ai_src" / "TOOLS.md.new")
-
-        # 写入受管文件
-        conflict_rels: set[str] = set()
-        for rel, mode in file_plans:
-            src_fp = stage / rel
-            dst_fp = dest / rel
-            if mode in ("copy", "overwrite"):
-                dst_fp.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_fp, dst_fp)
+            pending_conflict_paths: list[str] = []
+            if part_a_mode == "noop":
+                pa_new_path = dest / "AGENTS.md.part-a.new"
+                if pa_new_path.is_file():
+                    guard.snapshot(pa_new_path)
+                    pa_new_path.unlink()
+            elif part_a_mode == "update":
+                live_pa = extract_part_a(updated_agents)
+                assert live_pa is not None
+                updated_agents = updated_agents[:live_pa[1]] + new_pa[0] + updated_agents[live_pa[2]:]
+                pa_new_path = dest / "AGENTS.md.part-a.new"
+                if pa_new_path.is_file():
+                    guard.snapshot(pa_new_path)
+                    pa_new_path.unlink()
+            elif part_a_mode == "legacy_replace":
+                m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", updated_agents, re.DOTALL)
+                assert m_legacy is not None
+                updated_agents = updated_agents[:m_legacy.start(1)] + new_pa[0] + updated_agents[m_legacy.end(1):]
             else:
-                conflict_rels.add(rel)
+                pa_new_path = dest / "AGENTS.md.part-a.new"
+                guard.snapshot(pa_new_path)
+                pa_new_path.write_text(new_pa[0] + "\n", encoding="utf-8", newline="\n")
+                pending_conflict_paths.append("AGENTS.md")
+
+            if update_dockerfile_from:
+                guard.snapshot(dockerfile_path)
+                df_txt = dockerfile_path.read_text(encoding="utf-8")
+                df_txt = re.sub(
+                    r"^FROM\s+common-ai-[a-z0-9-]+:\S+",
+                    f"FROM {target_base_image}",
+                    df_txt,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                dockerfile_path.write_text(df_txt, encoding="utf-8", newline="\n")
+
+            today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+            for _, pdir, pdata in new_pack_objs:
+                docker_cfg = pdata.get("docker", {})
+                for src_rel, dst_rel in docker_cfg.get("copy_dirs", {}).items():
+                    dst_dir = dest / dst_rel
+                    if not dst_dir.exists():
+                        guard.snapshot_dir_create(dst_dir)
+                        shutil.copytree(pdir / src_rel, dst_dir)
+
+                _, seed_map = get_pack_file_maps(pdata)
+                for _, dst_rel in seed_map.items():
+                    dst_fp = dest / dst_rel
+                    staged_fp = stage / dst_rel
+                    if not dst_fp.exists() and staged_fp.is_file():
+                        guard.snapshot(dst_fp)
+                        dst_fp.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(staged_fp, dst_fp)
+
+                lint_cfg_path = dest / "ai_docs" / "lint_config.json"
+                if lint_cfg_path.is_file():
+                    guard.snapshot(lint_cfg_path)
+                    lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8"))
+                    for mod_name in pdata.get("lint_enable", []):
+                        if mod_name not in lcfg.setdefault("enabled", []):
+                            lcfg["enabled"].append(mod_name)
+                    opts = lcfg.setdefault("options", {})
+                    for ok, ov in pdata.get("lint_options", {}).items():
+                        opts.setdefault(ok, ov)
+                    lint_cfg_path.write_text(json.dumps(lcfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+                schema_path = dest / "ai_docs" / "log_schema.json"
+                if schema_path.is_file():
+                    guard.snapshot(schema_path)
+                    s_data = json.loads(schema_path.read_text(encoding="utf-8"))
+                    for tk, tv in pdata.get("log_tags", {}).items():
+                        s_data.setdefault("tags", {}).setdefault(tk, tv)
+                    schema_path.write_text(json.dumps(s_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+                for extra_fp in (dest / ".gitignore", dest / ".docker" / "requirements.txt", dest / ".docker" / "apt-packages.txt"):
+                    guard.snapshot(extra_fp)
+                append_lines(dest / ".gitignore", pdata.get("gitignore_append", []))
+                append_lines(dest / ".docker" / "requirements.txt", pdata.get("project_requirements", []))
+                append_lines(dest / ".docker" / "apt-packages.txt", pdata.get("project_apt_packages", []))
+
+                b2 = [l.replace("{{INIT_DATE}}", today) for l in pdata.get("agents_b2_append", [])]
+                b4 = [l.replace("{{INIT_DATE}}", today) for l in pdata.get("agents_b4_append", [])]
+                b5 = pdata.get("agents_b5_append", [])
+                updated_agents = _append_part_b_bullets(updated_agents, "## B2.", b2)
+                updated_agents = _append_part_b_bullets(updated_agents, "## B4.", b4)
+                updated_agents = _append_part_b_bullets(updated_agents, "## B5.", b5)
+
+            if removed_pack_objs:
+                still_b2 = {l for _, _, pd in selected_packs for l in pd.get("agents_b2_append", [])}
+                still_b4 = {l for _, _, pd in selected_packs for l in pd.get("agents_b4_append", [])}
+                still_b5 = {l for _, _, pd in selected_packs for l in pd.get("agents_b5_append", [])}
+                rm_bullets = [
+                    *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b2_append", []) if l not in still_b2],
+                    *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b4_append", []) if l not in still_b4],
+                    *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b5_append", []) if l not in still_b5],
+                ]
+                updated_agents = _remove_part_b_bullets(updated_agents, rm_bullets)
+
+                still_reqs = {r for _, _, pd in selected_packs for r in pd.get("project_requirements", [])}
+                still_apts = {a for _, _, pd in selected_packs for a in pd.get("project_apt_packages", [])}
+                rm_reqs = [r for _, _, pd in removed_pack_objs for r in pd.get("project_requirements", []) if r not in still_reqs]
+                rm_apts = [a for _, _, pd in removed_pack_objs for a in pd.get("project_apt_packages", []) if a not in still_apts]
+                guard.snapshot(dest / ".docker" / "requirements.txt")
+                guard.snapshot(dest / ".docker" / "apt-packages.txt")
+                _strip_pack_lines(dest / ".docker" / "requirements.txt", rm_reqs)
+                _strip_pack_lines(dest / ".docker" / "apt-packages.txt", rm_apts)
+
+            guard.snapshot(dest / "AGENTS.md")
+            (dest / "AGENTS.md").write_text(updated_agents, encoding="utf-8", newline="\n")
+
+            if tools_mode == "copy" or tools_mode == "overwrite":
+                guard.snapshot(tools_dst)
+                tools_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(tools_stage, tools_dst)
+            elif tools_mode == "patch" and new_tm is not None:
+                guard.snapshot(tools_dst)
+                cur_tools_txt = tools_dst.read_text(encoding="utf-8")
+                cur_tm = extract_tools_managed(cur_tools_txt)
+                assert cur_tm is not None
+                patched_tools = cur_tools_txt[:cur_tm[1]] + new_tm[0] + cur_tools_txt[cur_tm[2]:]
+                tools_dst.write_text(patched_tools, encoding="utf-8", newline="\n")
+            elif tools_mode == "conflict":
+                tools_new = dest / "ai_src" / "TOOLS.md.new"
+                guard.snapshot(tools_new)
+                shutil.copy2(tools_stage, tools_new)
+                pending_conflict_paths.append("ai_src/TOOLS.md")
+
+            conflict_rels: set[str] = set()
+            for rel, mode in file_plans:
+                src_fp = stage / rel
+                dst_fp = dest / rel
                 new_fp = dest / f"{rel}.new"
-                new_fp.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_fp, new_fp)
+                if mode in ("copy", "overwrite"):
+                    guard.snapshot(dst_fp)
+                    dst_fp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_fp, dst_fp)
+                    if new_fp.is_file():
+                        guard.snapshot(new_fp)
+                        new_fp.unlink()
+                elif mode == "synced":
+                    if new_fp.is_file():
+                        guard.snapshot(new_fp)
+                        new_fp.unlink()
+                else:
+                    conflict_rels.add(rel)
+                    pending_conflict_paths.append(rel)
+                    guard.snapshot(new_fp)
+                    new_fp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_fp, new_fp)
 
-        for rel, mode in remove_plans:
-            fp = dest / rel
-            if mode == "delete" and fp.is_file():
-                fp.unlink()
-            elif mode == "keep_modified":
-                print(f"[WARN] 保留本地修改过的已卸载能力包文件: {rel}")
+            for rel, mode in remove_plans:
+                fp = dest / rel
+                if mode == "delete" and fp.is_file():
+                    guard.snapshot(fp)
+                    fp.unlink()
+                elif mode == "keep_modified":
+                    print(f"[WARN] 保留本地修改过的已卸载能力包文件: {rel}")
 
-        for drel in remove_dirs:
-            dp = dest / drel
-            if dp.is_dir():
-                entries = [p for p in dp.iterdir() if p.name != ".gitkeep"]
-                if not entries:
-                    shutil.rmtree(dp)
+            for drel in remove_dirs:
+                dp = dest / drel
+                if dp.is_dir():
+                    entries = [p for p in dp.iterdir() if p.name != ".gitkeep"]
+                    if not entries:
+                        guard.snapshot_dir_remove(dp)
+                        shutil.rmtree(dp)
 
-        if removed_pack_objs:
-            lint_cfg_path = dest / "ai_docs" / "lint_config.json"
-            if lint_cfg_path.is_file():
-                lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8"))
-                still_needed = {m for _, _, pd in selected_packs for m in pd.get("lint_enable", [])}
-                to_drop = {
-                    m for _, _, pd in removed_pack_objs for m in pd.get("lint_enable", [])
-                } - still_needed
-                lcfg["enabled"] = [m for m in lcfg.get("enabled", []) if m not in to_drop]
-                lint_cfg_path.write_text(json.dumps(lcfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-            if preserved_seeds:
-                print(f"[INFO] 已保留以下能力包种子文档（如需清理请手动移除）: {sorted(set(preserved_seeds))}")
-            if any(pd.get("gitignore_append") for _, _, pd in removed_pack_objs):
-                print("[INFO] 已保守保留 .gitignore 中由已卸载能力包追加的忽略规则（如需清理请手动编辑）。")
-            print("[INFO] 历史事件可能引用已卸载能力包标签，已保守保留 ai_docs/log_schema.json 中的既有 tags。")
+            if removed_pack_objs:
+                lint_cfg_path = dest / "ai_docs" / "lint_config.json"
+                if lint_cfg_path.is_file():
+                    guard.snapshot(lint_cfg_path)
+                    lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8"))
+                    still_needed = {m for _, _, pd in selected_packs for m in pd.get("lint_enable", [])}
+                    to_drop = {
+                        m for _, _, pd in removed_pack_objs for m in pd.get("lint_enable", [])
+                    } - still_needed
+                    lcfg["enabled"] = [m for m in lcfg.get("enabled", []) if m not in to_drop]
+                    lint_cfg_path.write_text(json.dumps(lcfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+                if preserved_seeds:
+                    print(f"[INFO] 已保留以下能力包种子文档（如需清理请手动移除）: {sorted(set(preserved_seeds))}")
+                if any(pd.get("gitignore_append") for _, _, pd in removed_pack_objs):
+                    print("[INFO] 已保守保留 .gitignore 中由已卸载能力包追加的忽略规则（如需清理请手动编辑）。")
+                print("[INFO] 历史事件可能引用已卸载能力包标签，已保守保留 ai_docs/log_schema.json 中的既有 tags。")
 
-        if extra_bridges:
-            write_bridge_files(dest, extra_bridges)
+            if extra_bridges:
+                from kit_common import BRIDGE_SPECS
+                for bk in extra_bridges:
+                    guard.snapshot(dest / BRIDGE_SPECS[bk][0])
+                write_bridge_files(dest, extra_bridges)
 
-        if needs_host_fonts:
-            dctl = load_docker_ctl()
-            dctl.write_docker_env(dest, fonts_dir=dctl.detect_host_fonts_dir(), uid_gid=dctl.detect_host_uid_gid())
+            if needs_host_fonts:
+                guard.snapshot(dest / ".docker" / ".env")
+                dctl = load_docker_ctl()
+                dctl.write_docker_env(dest, fonts_dir=dctl.detect_host_fonts_dir(), uid_gid=dctl.detect_host_uid_gid())
 
-        new_manifest = build_manifest(
-            dest=dest,
-            kit_version=tpl_version,
-            kit_commit=kit_commit,
-            project_name=proj["name"],
-            container_name=proj["container"],
-            project_title=proj.get("title") or proj["name"],
-            project_desc=proj.get("desc") or "",
-            base_image=target_base_image,
-            selected_packs=selected_packs,
-            bridges=all_bridges,
-            part_a_override=override_note,
-        )
-        # 对冲突文件保留旧哈希以便持续提示合并
-        if part_a_mode == "conflict" and expected_pa_hash:
-            new_manifest["part_a"]["sha256"] = expected_pa_hash
-        for rel in conflict_rels:
-            if rel in old_managed:
-                new_manifest["managed"][rel] = old_managed[rel]
-        write_manifest(dest, new_manifest)
+            new_manifest = build_manifest(
+                dest=dest,
+                kit_version=tpl_version,
+                kit_commit=kit_commit,
+                project_name=proj["name"],
+                container_name=proj["container"],
+                project_title=proj.get("title") or proj["name"],
+                project_desc=proj.get("desc") or "",
+                base_image=target_base_image,
+                selected_packs=selected_packs,
+                bridges=all_bridges,
+                part_a_override=override_note,
+            )
+            if part_a_mode == "conflict" and expected_pa_hash:
+                new_manifest["part_a"]["sha256"] = expected_pa_hash
+            for rel in conflict_rels:
+                if rel in old_managed:
+                    new_manifest["managed"][rel] = old_managed[rel]
 
-    print(f"[OK] 升级完成: {dest} -> v{tpl_version} (packs={all_pack_names or ['none']})")
+            sorted_pending = sorted(dict.fromkeys(pending_conflict_paths))
+            if conflicts:
+                new_manifest["kit_version"] = manifest.get("kit_version", tpl_version)
+                new_manifest["target_kit_version"] = tpl_version
+                new_manifest["upgrade_status"] = "pending_merge"
+                new_manifest["pending_conflicts"] = sorted_pending
+            else:
+                new_manifest["upgrade_status"] = "complete"
+                new_manifest["pending_conflicts"] = []
+
+            guard.snapshot(manifest_path)
+            write_manifest(dest, new_manifest)
+            guard.cleanup()
+        except Exception as exc:
+            guard.rollback()
+            print(f"[FAIL] 升级写入中途失败，已自动回滚变更: {exc}", file=sys.stderr)
+            return 1
+
     if conflicts:
-        print("[WARN] 存在以下冲突（已生成 .new 文件，请人工合并）:")
+        print(f"[WARN] 升级尚未完全完成（存在待合并冲突，退出码 2）: {dest} -> 目标 v{tpl_version}")
         for c in conflicts:
             print(f"  - {c}")
+        print("[INFO] 请人工合并上述 .new 文件后重新运行 upgrade_project.py（或使用 --force 覆盖）以完成基线同步。")
+        return 2
+
+    print(f"[OK] 升级完成: {dest} -> v{tpl_version} (packs={all_pack_names or ['none']})")
     return 0
 
 

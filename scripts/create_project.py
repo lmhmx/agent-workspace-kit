@@ -448,7 +448,7 @@ def main() -> int:
     print(
         "\n后续步骤：\n"
         f"  1) 启动容器：cd {dest_resolved} && python ai_src/docker_ctl.py up\n"
-        f"  2) 运行基线体检：docker exec {args.container} python /workspace/ai_src/lint.py"
+        "  2) 运行基线体检：python ai_src/docker_ctl.py exec -- python /workspace/ai_src/lint.py"
     )
     return 0
 

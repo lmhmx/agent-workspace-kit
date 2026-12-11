@@ -75,8 +75,10 @@ def _state_lock(state_dir: Path, timeout: float = 5.0):
 
 
 def _norm_pattern(pat: str) -> str:
-    p = pat.strip().replace("\\", "/").lstrip("./")
-    return p.rstrip("/")
+    p = pat.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/").rstrip("/")
 
 
 def _expand_double_star(pat: str) -> list[str]:
@@ -88,6 +90,72 @@ def _expand_double_star(pat: str) -> list[str]:
     return variants
 
 
+def _glob_to_regex(pat: str) -> re.Pattern[str]:
+    norm = _norm_pattern(pat)
+    if not norm:
+        return re.compile(r"^$")
+    regex_parts: list[str] = ["^"]
+    i = 0
+    n = len(norm)
+    while i < n:
+        if norm.startswith("/**/", i):
+            regex_parts.append("(?:/.+/|/)")
+            i += 4
+        elif i == 0 and norm.startswith("**/", i):
+            regex_parts.append("(?:.+/)?")
+            i += 3
+        elif norm.startswith("/**", i) and i + 3 == n:
+            regex_parts.append("(?:/.*)?")
+            i += 3
+        elif norm.startswith("**", i):
+            regex_parts.append(".*")
+            i += 2
+        elif norm[i] == "*":
+            regex_parts.append("[^/]*")
+            i += 1
+        elif norm[i] == "?":
+            regex_parts.append("[^/]")
+            i += 1
+        else:
+            regex_parts.append(re.escape(norm[i]))
+            i += 1
+    regex_parts.append("$")
+    return re.compile("".join(regex_parts))
+
+
+def _has_wildcard(seg: str) -> bool:
+    return any(ch in seg for ch in ("*", "?", "["))
+
+
+def _segment_glob_overlap(seg_a: str, seg_b: str) -> bool:
+    if seg_a == seg_b:
+        return True
+    if not _has_wildcard(seg_a) and not _has_wildcard(seg_b):
+        return seg_a == seg_b
+    if not _has_wildcard(seg_a):
+        return bool(_glob_to_regex(seg_b).match(seg_a))
+    if not _has_wildcard(seg_b):
+        return bool(_glob_to_regex(seg_a).match(seg_b))
+    # 双方都含通配符：若都只含单星号/字面前后缀，检查前缀与后缀兼容性（例如 a*.py vs *b.py -> True，*.py vs *.md -> False）
+    if "*" in seg_a and "*" in seg_b and "?" not in seg_a and "?" not in seg_b:
+        pa_pre, pa_suf = seg_a.split("*", 1)[0], seg_a.rsplit("*", 1)[-1]
+        pb_pre, pb_suf = seg_b.split("*", 1)[0], seg_b.rsplit("*", 1)[-1]
+        if pa_pre and pb_pre and not (pa_pre.startswith(pb_pre) or pb_pre.startswith(pa_pre)):
+            return False
+        if pa_suf and pb_suf and not (pa_suf.endswith(pb_suf) or pb_suf.endswith(pa_suf)):
+            return False
+    return True
+
+
+def _fixed_prefix_segs(segs: list[str]) -> list[str]:
+    prefix: list[str] = []
+    for seg in segs:
+        if _has_wildcard(seg):
+            break
+        prefix.append(seg)
+    return prefix
+
+
 def _patterns_overlap(pat_a: str, pat_b: str) -> bool:
     for a in _expand_double_star(_norm_pattern(pat_a)):
         for b in _expand_double_star(_norm_pattern(pat_b)):
@@ -95,34 +163,51 @@ def _patterns_overlap(pat_a: str, pat_b: str) -> bool:
                 continue
             if a == b:
                 return True
-            a_base = a.removesuffix("/**").removesuffix("/*")
-            b_base = b.removesuffix("/**").removesuffix("/*")
-            if a_base == b_base:
+            if _path_matches_patterns(a, [b]) or _path_matches_patterns(b, [a]):
                 return True
-            if a_base and (b.startswith(a_base + "/") or fnmatch.fnmatch(b_base, a_base)):
-                return True
-            if b_base and (a.startswith(b_base + "/") or fnmatch.fnmatch(a_base, b_base)):
-                return True
-            if fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
-                return True
+
+            segs_a = a.split("/")
+            segs_b = b.split("/")
+            pref_a = _fixed_prefix_segs(segs_a)
+            pref_b = _fixed_prefix_segs(segs_b)
+            min_pref = min(len(pref_a), len(pref_b))
+            if pref_a[:min_pref] != pref_b[:min_pref]:
+                continue
+
+            has_ds_a = "**" in segs_a
+            has_ds_b = "**" in segs_b
+            if not has_ds_a and not has_ds_b:
+                if len(segs_a) == len(segs_b) and all(_segment_glob_overlap(sa, sb) for sa, sb in zip(segs_a, segs_b)):
+                    return True
+                continue
+
+            # 含 ** 时，若固定前缀相容，仅当双方末段均为通配文件名模式（非 ** 且非裸目录名）且互不兼容时才判无交集
+            last_a, last_b = segs_a[-1], segs_b[-1]
+            if (
+                last_a != "**"
+                and last_b != "**"
+                and _has_wildcard(last_a)
+                and _has_wildcard(last_b)
+                and not _segment_glob_overlap(last_a, last_b)
+            ):
+                continue
+            return True
     return False
 
 
 def _path_matches_patterns(rel_path: str, patterns: list[str]) -> bool:
     norm = _norm_pattern(rel_path)
+    if not norm:
+        return False
     for raw in patterns:
         for pat in _expand_double_star(_norm_pattern(raw)):
             if not pat:
                 continue
-            if pat.endswith("/**"):
-                prefix = pat[:-3]
-                if norm == prefix or norm.startswith(prefix + "/"):
+            if not _has_wildcard(pat):
+                if norm == pat or norm.startswith(pat + "/"):
                     return True
-            elif pat.endswith("/*"):
-                prefix = pat[:-2]
-                if norm.startswith(prefix + "/") and "/" not in norm[len(prefix) + 1:]:
-                    return True
-            if fnmatch.fnmatch(norm, pat) or norm == pat or norm.startswith(pat + "/"):
+                continue
+            if _glob_to_regex(pat).match(norm):
                 return True
     return False
 
@@ -235,9 +320,12 @@ def _cmd_new(args: argparse.Namespace) -> int:
             "## 目标与负责文件边界\n"
             f"- **目标**：{args.goal.strip()}\n"
             f"- **负责文件**：{', '.join(f'`{f}`' for f in files)}\n"
-            f"- **临时目录**：`.ai-tmp/{track}/`\n\n"
+            f"- **临时目录**：`.ai-tmp/{track}/`\n"
+            "- **预期交付与验收条件**：（待补充预期产物与验证命令）\n\n"
             "## 当前进度与有效产物\n"
             "- 初始化任务卡，待开展执行。\n\n"
+            "## 最近验证结论与对应产物\n"
+            "- 暂无。\n\n"
             "## 已验证与待决\n"
             "- 暂无。\n\n"
             "## 待升格决策\n"
@@ -283,6 +371,21 @@ def _parse_porcelain_path(line: str) -> str:
     return raw.replace("\\", "/")
 
 
+def _resolve_worktree_track(root: Path, active: dict[str, dict]) -> str:
+    root_res = root.resolve()
+    matched = []
+    for trk, info in active.items():
+        wt = info.get("worktree", "")
+        if not wt:
+            continue
+        try:
+            if Path(wt).resolve() == root_res:
+                matched.append(trk)
+        except OSError:
+            continue
+    return matched[0] if len(matched) == 1 else ""
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     root = args.root.resolve()
     state_dir = _shared_state_dir(root)
@@ -298,18 +401,34 @@ def _cmd_check(args: argparse.Namespace) -> int:
                         issues.append(f"边界碰撞: {ta}({pa}) <-> {tb}({pb})")
 
     target_track = (args.track or os.environ.get("AI_TRACK", "")).strip()
+    if not target_track:
+        target_track = _resolve_worktree_track(root, active)
+
     if target_track:
         if target_track not in active:
             issues.append(f"未找到活跃任务卡: {target_track}")
         elif (root / ".git").exists():
-            gs = subprocess.run(
-                ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
-                cwd=str(root),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-            )
+            if getattr(args, "staged", False):
+                gs = subprocess.run(
+                    ["git", "-c", "core.quotepath=false", "diff", "--cached", "--name-only"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                changed_paths = [l.strip().strip('"').replace("\\", "/") for l in gs.stdout.splitlines() if l.strip()] if gs.returncode == 0 else []
+            else:
+                gs = subprocess.run(
+                    ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                changed_paths = [_parse_porcelain_path(l) for l in gs.stdout.splitlines() if len(l) >= 4] if gs.returncode == 0 else []
+
             if gs.returncode == 0:
                 allowed = active[target_track].get("files", [])
                 exempt = (
@@ -317,17 +436,17 @@ def _cmd_check(args: argparse.Namespace) -> int:
                     "ai_docs/events.jsonl",
                     ".ai-tmp/",
                 )
-                for line in gs.stdout.splitlines():
-                    if len(line) < 4:
-                        continue
-                    rel = _parse_porcelain_path(line)
+                for rel in changed_paths:
                     if rel in ("AGENTS.md", "ai_docs/decisions.md"):
                         issues.append(f"并行禁止直接改动治理文档: {rel}")
                         continue
                     if rel == exempt[0] or rel == exempt[1] or rel.startswith(exempt[2]):
                         continue
                     if allowed and not _path_matches_patterns(rel, allowed):
-                        issues.append(f"越界修改 [{target_track}]: {rel} 不在声明边界 {allowed} 内")
+                        issues.append(
+                            f"检测到边界外改动 [{target_track}]: {rel} 不在声明边界 {allowed} 内"
+                            "（多 AI 独立写入请使用独立 git worktree）"
+                        )
 
     if issues:
         for item in issues:
@@ -412,6 +531,63 @@ def _cmd_close(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_prune(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    state_dir = _shared_state_dir(root)
+    removed: list[str] = []
+    with _state_lock(state_dir):
+        reg = _load_registry(state_dir)
+        for trk in list(reg.keys()):
+            info = reg[trk]
+            wt = Path(str(info.get("worktree", ""))) if info.get("worktree") else None
+            card_rel = info.get("local_card") or f"ai_docs/tasks/{trk}.md"
+            stale = False
+            if wt is None or not wt.is_dir():
+                stale = True
+            elif not (wt / card_rel).is_file() and not (wt / "ai_docs" / "tasks" / f"{trk}.md").is_file():
+                stale = True
+            if stale:
+                del reg[trk]
+                removed.append(trk)
+        if removed:
+            _save_registry(state_dir, reg)
+    if removed:
+        print(f"[OK] 已清理失效轨道记录: {removed}")
+    else:
+        print("[INFO] 无失效轨道记录。")
+    return 0
+
+
+def _cmd_drop(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    track = args.track.strip()
+    state_dir = _shared_state_dir(root)
+    dropped_reg = False
+    with _state_lock(state_dir):
+        reg = _load_registry(state_dir)
+        if track in reg:
+            del reg[track]
+            _save_registry(state_dir, reg)
+            dropped_reg = True
+    card_path = root / "ai_docs" / "tasks" / f"{track}.md"
+    archived_rel = None
+    if card_path.is_file():
+        archive_dir = root / "ai_docs" / "tasks" / "archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
+        arch_path = archive_dir / f"{stamp}-{track}-dropped.md"
+        shutil.move(str(card_path), str(arch_path))
+        archived_rel = arch_path.relative_to(root)
+    if not dropped_reg and archived_rel is None:
+        print(f"[FAIL] 未找到轨道或任务卡: {track}", file=sys.stderr)
+        return 1
+    msg = f"[OK] 已强制释放轨道 {track}"
+    if archived_rel:
+        msg += f"（本地卡片已归档至 {archived_rel}）"
+    print(msg)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=ROOT, help="项目根目录（默认脚本所在仓库根目录）")
@@ -428,12 +604,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="列出本目录及跨 worktree 全部活跃任务卡").set_defaults(func=_cmd_list)
 
     p_chk = sub.add_parser("check", help="检查任务卡文件边界碰撞及 git 工作区是否越界")
-    p_chk.add_argument("--track", default="", help="可选：待核查的轨道名（默认读 AI_TRACK）")
+    p_chk.add_argument("--track", default="", help="可选：待核查的轨道名（默认读 AI_TRACK 或当前 worktree 唯一轨道）")
+    p_chk.add_argument("--staged", action="store_true", help="仅检查 Git 暂存区改动（供 pre-commit 使用）")
     p_chk.set_defaults(func=_cmd_check)
 
     p_cls = sub.add_parser("close", help="输出收口汇总、归档任务卡并刷新 changelog.md")
     p_cls.add_argument("track", help="待收口归档的轨道名")
     p_cls.set_defaults(func=_cmd_close)
+
+    sub.add_parser("prune", help="清理 worktree 或任务卡已不存在的僵死轨道记录").set_defaults(func=_cmd_prune)
+
+    p_drop = sub.add_parser("drop", help="强制释放指定异常轨道并归档本地卡片（如存在）")
+    p_drop.add_argument("track", help="待释放的轨道名")
+    p_drop.set_defaults(func=_cmd_drop)
     return ap
 
 

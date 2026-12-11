@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 
 from lint_checks import LintContext, resolve_path
@@ -31,6 +32,11 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     md_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "md", [])]
     if not md_files:
+        md_files = ctx.targets(NAME)
+    if not md_files:
+        reason = "未指定 --md 且未配置 lint_config.json targets.markdown"
+        ctx.mark_skipped(NAME, reason)
+        print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings
 
     for md_path in md_files:
@@ -46,7 +52,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
                 in_code = not in_code
                 continue
             if not in_code:
-                active_lines.append((idx, line))
+                active_lines.append((idx, re.sub(r"`[^`\n]+`", "", line)))
 
         units = [(f"L{i}", l) for i, l in active_lines]
         t_iss, t_warn = check_terms_in_units(f"[MD:{md_path.name}]", units, ctx)

@@ -2,6 +2,7 @@
   "enabled": [
     "governance"
   ],
+  "targets": {},
   "options": {
     "agents_max_lines": 300,
     "part_b_max_lines": 150,

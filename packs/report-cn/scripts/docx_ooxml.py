@@ -216,7 +216,8 @@ def audit_ooxml(docx_path: Path) -> list[str]:
                 continue
             try:
                 root = ET.fromstring(z.read(part))
-            except ET.ParseError:
+            except ET.ParseError as exc:
+                problems.append(f"{part}: XML 解析失败: {exc}")
                 continue
             for el in root.iter():
                 tag = localname(el.tag)

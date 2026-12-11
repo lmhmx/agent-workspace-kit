@@ -43,7 +43,7 @@ class DockerSmokeTests(unittest.TestCase):
                 self.assertEqual(up_res.returncode, 0, msg=up_res.stdout + up_res.stderr)
 
                 lint_res = subprocess.run(
-                    ["docker", "exec", cname, "python", "/workspace/ai_src/lint.py", "--json"],
+                    [sys.executable, str(dctl), "exec", "--no-tty", "--", "python", "/workspace/ai_src/lint.py", "--json"],
                     capture_output=True,
                     text=True,
                     check=False,
@@ -51,9 +51,13 @@ class DockerSmokeTests(unittest.TestCase):
                 self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
                 self.assertTrue(json.loads(lint_res.stdout)["ok"])
 
-                frz_res = subprocess.run([sys.executable, str(dctl), "freeze-base"], capture_output=True, text=True, check=False)
-                self.assertEqual(frz_res.returncode, 0, msg=frz_res.stdout + frz_res.stderr)
+                frz_base = subprocess.run([sys.executable, str(dctl), "freeze-base"], capture_output=True, text=True, check=False)
+                self.assertEqual(frz_base.returncode, 0, msg=frz_base.stdout + frz_base.stderr)
                 self.assertTrue((dest / ".docker" / "base" / "requirements.base.lock").is_file())
+
+                frz_proj = subprocess.run([sys.executable, str(dctl), "freeze"], capture_output=True, text=True, check=False)
+                self.assertEqual(frz_proj.returncode, 0, msg=frz_proj.stdout + frz_proj.stderr)
+                self.assertTrue((dest / ".docker" / "requirements.lock").is_file())
             finally:
                 subprocess.run([sys.executable, str(dctl), "down"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 

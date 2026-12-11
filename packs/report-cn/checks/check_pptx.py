@@ -184,6 +184,11 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     pptx_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "pptx", [])]
     if not pptx_files:
+        pptx_files = ctx.targets(NAME)
+    if not pptx_files:
+        reason = "未指定 --pptx 且未配置 lint_config.json targets.pptx"
+        ctx.mark_skipped(NAME, reason)
+        print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings
     min_font_pt = float(ctx.options(NAME).get("pptx_min_font_pt", 11.0))
     for p in pptx_files:

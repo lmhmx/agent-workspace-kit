@@ -79,3 +79,9 @@
 - **日期**：2026-12-11
 - **决策**：发布 `v0.2.0`（`docker_series="0.2"`）：默认派生纯净轻量通用底座（`sci-compute`/`report-cn` 改为 `default=false` 按需装配），修复 `docker_ctl` 级联哈希与 linked worktree 容器隔离、`task_ctl` 中文路径及 `ai_docs/.gitattributes`；新增 `lint.py --brief`、拆分 `TOOLS.md` 受管/自定义区、补齐 `upgrade_project` 卸载与反推、取消 `T` 级日志并去领域化通用词表。
 - **原因**：消除通用工程项目被重型科研/排版包绑架、多 worktree 撞名、中文路径误报与合规仪式税过高等结构性短板。
+
+## D014
+
+- **日期**：2026-12-11
+- **决策**：发布 `v0.3.0`（`docker_series="0.3"`）：消除 `lint.py`/`task_ctl.py`/`upgrade_project.py` 误放行（缺失模块报错、零执行阻断、`targets` 默认目标、精确 glob 与 `--staged`/`prune`/`drop`、冲突返回码 `2` 与写入回滚）；新增 `docker_ctl.py exec/freeze` 与非 root 字体缓存修复；统一三类文件所有权、授权延续、验收交接与写作 L1–L3 分层。
+- **原因**：确保质检与升级结果可信、彻底打通 `git worktree` 隔离执行与门禁闭环，并降低日常协作摩擦。

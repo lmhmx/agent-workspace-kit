@@ -92,22 +92,30 @@ def _make_footer_xml(page_field: bool = True) -> bytes:
 
 def _add_footer(data: dict[str, bytes], partname: str, relid: str, page_field: bool = True) -> str:
     data[partname] = _make_footer_xml(page_field)
+    target_name = partname.split("/")[-1]
     rels_raw = data["word/_rels/document.xml.rels"].decode("utf-8")
-    used = set(re.findall(r'Id="(rId\d+)"', rels_raw))
-    nid = relid
-    while nid in used:
-        nid = "rId" + str(int(nid[3:]) + 1)
-    new_rel = f'<Relationship Type="{R_NS}/footer" Id="{nid}" Target="{partname.split("/")[-1]}" />'
-    rels_raw = rels_raw.replace("</Relationships>", new_rel + "</Relationships>")
-    data["word/_rels/document.xml.rels"] = rels_raw.encode("utf-8")
+    m_existing = re.search(rf'<Relationship[^>]*Id="(rId\d+)"[^>]*Target="{re.escape(target_name)}"', rels_raw)
+    if not m_existing:
+        m_existing = re.search(rf'<Relationship[^>]*Target="{re.escape(target_name)}"[^>]*Id="(rId\d+)"', rels_raw)
+    if m_existing:
+        nid = m_existing.group(1)
+    else:
+        used = set(re.findall(r'Id="(rId\d+)"', rels_raw))
+        nid = relid
+        while nid in used:
+            nid = "rId" + str(int(nid[3:]) + 1)
+        new_rel = f'<Relationship Type="{R_NS}/footer" Id="{nid}" Target="{target_name}" />'
+        rels_raw = rels_raw.replace("</Relationships>", new_rel + "</Relationships>")
+        data["word/_rels/document.xml.rels"] = rels_raw.encode("utf-8")
 
     ct_raw = data["[Content_Types].xml"].decode("utf-8")
-    new_ov = (
-        f'<Override PartName="/{partname}" '
-        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml" />'
-    )
-    ct_raw = ct_raw.replace("</Types>", new_ov + "</Types>")
-    data["[Content_Types].xml"] = ct_raw.encode("utf-8")
+    if f'PartName="/{partname}"' not in ct_raw:
+        new_ov = (
+            f'<Override PartName="/{partname}" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml" />'
+        )
+        ct_raw = ct_raw.replace("</Types>", new_ov + "</Types>")
+        data["[Content_Types].xml"] = ct_raw.encode("utf-8")
     return nid
 
 

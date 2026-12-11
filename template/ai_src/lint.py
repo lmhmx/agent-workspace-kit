@@ -31,21 +31,28 @@ if str(AI_SRC_DIR) not in sys.path:
 from lint_checks import LintContext, resolve_path  # noqa: E402
 
 
-def discover_checks(checks_dir: Path) -> dict[str, Any]:
+def discover_checks(checks_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
     modules: dict[str, Any] = {}
+    load_errors: dict[str, str] = {}
     if not checks_dir.is_dir():
-        return modules
+        return modules, load_errors
     for fp in sorted(checks_dir.glob("check_*.py")):
         mod_name = f"lint_checks.{fp.stem}"
+        fallback_name = fp.stem.removeprefix("check_")
         spec = importlib.util.spec_from_file_location(mod_name, fp)
         if spec is None or spec.loader is None:
+            load_errors[fallback_name] = f"无法创建模块加载器: {fp.name}"
             continue
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        check_name = getattr(mod, "NAME", fp.stem.removeprefix("check_"))
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            load_errors[fallback_name] = f"{type(exc).__name__}: {exc}"
+            continue
+        check_name = getattr(mod, "NAME", fallback_name)
         if hasattr(mod, "run"):
             modules[check_name] = mod
-    return modules
+    return modules, load_errors
 
 
 def load_config(config_path: Path) -> dict[str, Any]:
@@ -70,7 +77,7 @@ PY_BIN=$(command -v python3 || command -v python || true)
 if [ -n "$PY_BIN" ] && [ -f "ai_src/lint.py" ]; then
   "$PY_BIN" ai_src/lint.py --only governance
   if [ -f "ai_src/task_ctl.py" ] && [ -d "ai_docs/tasks" ]; then
-    "$PY_BIN" ai_src/task_ctl.py check
+    "$PY_BIN" ai_src/task_ctl.py check --staged
   fi
 fi
 {HOOK_END}"""
@@ -197,6 +204,15 @@ def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
     return list(tasks.values())
 
 
+def _parse_porcelain_path(line: str) -> str:
+    raw = line[3:].strip()
+    if " -> " in raw:
+        raw = raw.split(" -> ")[-1].strip()
+    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1]
+    return raw.replace("\\", "/")
+
+
 def _collect_brief_git(root: Path) -> dict[str, Any]:
     if not (root / ".git").exists():
         return {"is_git": False}
@@ -216,12 +232,15 @@ def _collect_brief_git(root: Path) -> dict[str, Any]:
         encoding="utf-8",
         check=False,
     )
-    dirty = [l.strip() for l in st.stdout.splitlines() if l.strip()] if st.returncode == 0 else []
+    raw_lines = [l for l in st.stdout.splitlines() if len(l) >= 4] if st.returncode == 0 else []
+    dirty = [l.strip() for l in raw_lines]
+    dirty_paths = [_parse_porcelain_path(l) for l in raw_lines]
     return {
         "is_git": True,
         "branch": br.stdout.strip() if br.returncode == 0 else "unknown",
         "dirty_count": len(dirty),
         "dirty_preview": dirty[:10],
+        "dirty_paths": dirty_paths,
     }
 
 
@@ -273,15 +292,48 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
     return {"configured": True, "container": cname, "status": status}
 
 
+def _collect_brief_topic_tasks(root: Path) -> list[dict[str, Any]]:
+    topics_dir = root / "ai_docs" / "topics"
+    if not topics_dir.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for fp in sorted(topics_dir.glob("task-*.md")):
+        txt = fp.read_text(encoding="utf-8", errors="ignore")
+        title = fp.stem
+        for line in txt.splitlines():
+            s = line.strip()
+            if s.startswith("# "):
+                title = s[2:].strip()
+                break
+        open_cnt = len(re.findall(r"^\s*[-*]\s+\[ \]", txt, re.MULTILINE))
+        done_cnt = len(re.findall(r"^\s*[-*]\s+\[[xX]\]", txt, re.MULTILINE))
+        items.append({"file": fp.name, "title": title, "open": open_cnt, "done": done_cnt})
+    return items
+
+
+def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
+    if not dirty_paths:
+        return False
+    has_work = any(p.startswith(("src/", "docs/")) for p in dirty_paths)
+    has_handoff = any(p in ("AGENTS.md", "ai_docs/events.jsonl") for p in dirty_paths)
+    return has_work and not has_handoff
+
+
 def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
+    git_info = _collect_brief_git(root)
+    topic_tasks = _collect_brief_topic_tasks(root)
+    dirty_paths = git_info.pop("dirty_paths", [])
+    handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
     payload = {
         "ok": True,
         "root": str(root),
         "b1": _extract_b1_items(agents_path),
         "tasks": _collect_brief_tasks(root),
-        "git": _collect_brief_git(root),
+        "topic_tasks": topic_tasks,
+        "git": git_info,
         "recent_events": _collect_brief_events(root, limit=3),
         "container": _collect_brief_container(root),
+        "handoff_reminder": handoff_hint,
     }
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -302,6 +354,11 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
             print(f"  - {t['track']} [{t.get('tool', '')}] files={t.get('files', [])}")
     else:
         print("[并行任务卡] 无活跃卡（串行模式）")
+
+    if topic_tasks:
+        print(f"[专题计划 ({len(topic_tasks)})]")
+        for tt in topic_tasks:
+            print(f"  - {tt['file']}: {tt['title']}（待办={tt['open']}, 已完成={tt['done']}）")
 
     g = payload["git"]
     if g.get("is_git"):
@@ -324,11 +381,27 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
             print(f"  - [{ev.get('level')}][{ev.get('action')}] {ev.get('ts')} · {ev.get('tool')} · {ev.get('summary')}")
     else:
         print("  - （暂无事件）")
+    if handoff_hint:
+        print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md 与 events.jsonl 尚未更新（阶段收工时请记得同步）。")
     return 0
 
 
 def main() -> int:
-    checks = discover_checks(AI_SRC_DIR / "lint_checks")
+    fast_ap = argparse.ArgumentParser(add_help=False)
+    fast_ap.add_argument("--brief", action="store_true")
+    fast_ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md")
+    fast_ap.add_argument("--json", action="store_true")
+    fast_ap.add_argument("--install-hook", action="store_true")
+    fast_ap.add_argument("--uninstall-hook", action="store_true")
+    fast_args, _ = fast_ap.parse_known_args()
+    if fast_args.install_hook:
+        return _install_pre_commit_hook(ROOT)
+    if fast_args.uninstall_hook:
+        return _uninstall_pre_commit_hook(ROOT)
+    if fast_args.brief:
+        return _run_brief(ROOT, resolve_path(ROOT, fast_args.agents), fast_args.json)
+
+    checks, load_errors = discover_checks(AI_SRC_DIR / "lint_checks")
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config", type=Path, default=ROOT / "ai_docs" / "lint_config.json", help="质检配置文件路径")
@@ -347,12 +420,6 @@ def main() -> int:
             reg(ap)
 
     args = ap.parse_args()
-    if args.install_hook:
-        return _install_pre_commit_hook(ROOT)
-    if args.uninstall_hook:
-        return _uninstall_pre_commit_hook(ROOT)
-    if args.brief:
-        return _run_brief(ROOT, resolve_path(ROOT, args.agents), args.json)
     config = load_config(resolve_path(ROOT, args.config))
     enabled_cfg = list(config.get("enabled", []))
 
@@ -366,7 +433,8 @@ def main() -> int:
                         "description": getattr(mod, "DESCRIPTION", ""),
                     }
                     for name, mod in checks.items()
-                ]
+                ],
+                "load_errors": load_errors,
             }
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
@@ -375,22 +443,49 @@ def main() -> int:
             state = "enabled" if name in enabled_cfg else "disabled"
             desc = getattr(mod, "DESCRIPTION", "")
             print(f"  - {name} [{state}]: {desc}")
+        for name, err in sorted(load_errors.items()):
+            state = "enabled" if name in enabled_cfg else "disabled"
+            print(f"  - {name} [{state}, load_error]: {err}")
         return 0
 
     only_set = {x.strip() for item in args.only for x in item.split(",") if x.strip()}
     skip_set = {x.strip() for item in args.skip for x in item.split(",") if x.strip()}
 
     if only_set:
+        bad_loads = {n: load_errors[n] for n in sorted(only_set) if n in load_errors}
+        if bad_loads:
+            msg = f"[FAIL] 质检模块加载失败: {bad_loads}"
+            if args.json:
+                print(json.dumps({"ok": False, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
+            else:
+                print(msg, file=sys.stderr)
+            return 1
         unknown = sorted(only_set - set(checks))
         if unknown:
             msg = f"[FAIL] --only 包含未安装模块: {unknown}"
             if args.json:
-                print(json.dumps({"ok": False, "checks": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
+                print(json.dumps({"ok": False, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
             else:
                 print(msg, file=sys.stderr)
             return 1
         to_run = [name for name in checks if name in only_set and name not in skip_set]
     else:
+        bad_enabled = {n: load_errors[n] for n in enabled_cfg if n in load_errors and n not in skip_set}
+        if bad_enabled:
+            msg = f"[FAIL] 已启用质检模块加载失败: {bad_enabled}"
+            if args.json:
+                print(json.dumps({"ok": False, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
+            else:
+                print(msg, file=sys.stderr)
+            return 1
+        missing_cfg = sorted(set(enabled_cfg) - set(checks) - set(load_errors))
+        if missing_cfg:
+            msg = f"[FAIL] lint_config.json enabled 包含未安装模块: {missing_cfg}"
+            if args.json:
+                print(json.dumps({"ok": False, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
+            else:
+                print(msg, file=sys.stderr)
+            return 1
         to_run = [name for name in enabled_cfg if name in checks and name not in skip_set]
         for name, mod in checks.items():
             if name not in to_run and name not in skip_set and _cli_triggered(mod, args):
@@ -420,10 +515,17 @@ def main() -> int:
         all_issues.extend(iss)
         all_warnings.extend(warn)
 
+    skipped_names = {item["check"] for item in ctx.skipped}
+    executed = [name for name in to_run if name not in skipped_names]
+    if not to_run or not executed:
+        all_issues.append("未实际执行任何质检模块（请检查 enabled 配置或传入目标参数，如 --tex/--md/--docx/--pptx）")
+
     if args.json:
         payload = {
             "ok": not all_issues,
             "checks": to_run,
+            "executed": executed,
+            "skipped": ctx.skipped,
             "issues": all_issues,
             "warnings": all_warnings,
             "logs": captured_logs,
@@ -442,7 +544,7 @@ def main() -> int:
             print("  -", item)
         return 1
 
-    print("\n[OK] 全部体检项通过。")
+    print(f"\n[OK] 全部已执行体检项通过（执行={len(executed)}, 跳过={len(ctx.skipped)}）。")
     return 0
 
 

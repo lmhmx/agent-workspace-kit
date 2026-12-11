@@ -15,26 +15,28 @@ python ai_src/lint.py --only governance
 
 # 自动检查/补建基础镜像（含级联哈希校验）并启动本项目容器
 python ai_src/docker_ctl.py up
-# 可选：从已构建基础镜像导出 pip freeze 锁文件固化依赖版本
+# 可选：导出基础镜像 / 项目级依赖锁文件固化版本
 python ai_src/docker_ctl.py freeze-base
+python ai_src/docker_ctl.py freeze
 
-# 安装 Git pre-commit 自动治理门禁钩子（提交前自动检查 AGENTS/任务卡）
+# 安装 Git pre-commit 自动治理门禁钩子（提交前自动检查 AGENTS/任务卡暂存区越界）
 python ai_src/lint.py --install-hook
 
-# 在容器内执行业务脚本与全量模块化质检
-docker exec {{CONTAINER_NAME}} python /workspace/src/<script>.py
-docker exec {{CONTAINER_NAME}} python /workspace/ai_src/lint.py
-docker exec {{CONTAINER_NAME}} python /workspace/ai_src/lint.py --list
-docker exec {{CONTAINER_NAME}} python /workspace/ai_src/lint.py --json
+# 在当前 worktree 对应的容器内执行业务脚本与全量模块化质检（自动透传 AI_TRACK）
+python ai_src/docker_ctl.py exec -- python /workspace/src/<script>.py
+python ai_src/docker_ctl.py exec -- python /workspace/ai_src/lint.py
+python ai_src/docker_ctl.py exec -- python /workspace/ai_src/lint.py --list
+python ai_src/docker_ctl.py exec -- python /workspace/ai_src/lint.py --json
 
 # 新增本项目专属 Python 包或 Linux 系统软件（仅增量重建本项目镜像，不改共用底座）
 python ai_src/docker_ctl.py add-pkg scikit-learn
 python ai_src/docker_ctl.py add-pkg --apt graphviz
 
-# 并行多会话任务卡开卡、边界检测与收口归档
+# 并行多会话任务卡开卡、暂存区越界检查、清理僵死卡与收口归档
 python ai_src/task_ctl.py new solver-a --files "src/solver/**" --goal "实现求解器"
-python ai_src/task_ctl.py check --track solver-a
+python ai_src/task_ctl.py check --staged --track solver-a
 python ai_src/task_ctl.py close solver-a
+python ai_src/task_ctl.py prune
 
 # 结构化分级日志记账、查询与校验（宿主机直跑，纯标准库）
 python ai_src/log_tool.py tags
@@ -49,18 +51,18 @@ python ai_src/docker_ctl.py down
 
 - **质检模块与升级清单**：`ai_src/lint_checks/` 与 `ai_docs/lint_config.json` 可由本项目自由定制；`ai_docs/kit_manifest.json` 记录模板基线与受管文件哈希，支持安全同步上游底座更新。
 - **隔离依赖与多片段编排**：新增 Python 包写入 `.docker/requirements.txt`，Linux 软件写入 `.docker/apt-packages.txt`；各能力包通过 `.docker/compose.<pack>.yml` 叠加，本机临时覆写可放 `.docker/compose.local.yml`（已忽略）。
-- **只读输入与安全边界**：`reference/` 以 `:ro` 只读挂载至容器 `/workspace/reference`。容器提供项目运行时环境固化与脚本爆炸半径隔离，AI 工具本体仍运行于宿主机。
+- **只读输入与隔离边界**：`reference/` 以 `:ro` 只读挂载至容器 `/workspace/reference`（仅约束容器内脚本访问，宿主机 AI 仍由 `AGENTS.md` 规范约束）。内容哈希确保配置未漂移，正式交付请用 `freeze` / `freeze-base` 锁依赖版本。
 
 ## 人类如何参与与定制规则
 
-### 文件维护分工一览
+### 三类文件所有权与维护分工
 
-| 区域 | 典型文件 | 谁来维护 | 说明 |
+| 所有权类别 | 典型文件 | 谁来维护 | 升级行为 |
 |---|---|---|---|
-| **人类主控区** | `src/`、`docs/`、`AGENTS.md` 中的 `[U]` 条目 | 人类（或按指令让 AI 改） | 带 `[U]` 条目 AI 绝不删改，且升级模板时保留 |
-| **AI 主维护区** | `AGENTS.md` B1、`ai_docs/decisions.md`、`tasks/`、`events.jsonl` | AI | 人类无需手写，收工时由 AI 自动维护与记账 |
+| **模板受管 🔒** | `AGENTS.md` Part A、`lint.py`、`task_ctl.py`、`check_governance.py`、能力包受管检查器/脚本 | 模板上游（项目通过 `lint_config.json` 调参） | 升级自动更新；本地修改冲突生成 `.new` 并置待合并状态 |
+| **项目自有 ✏️** | `src/`、`docs/`、`AGENTS.md` Part B（含 `[U]`）、`decisions.md`、自建 `lint_checks/check_*.py`、`TOOLS.md` 自定义区 | 人类与项目 AI | 模板升级永久保留 |
+| **种子文件** | `lint_config.json`（含 `targets`/`options`）、能力包规范文档（`topics/specification-*.md`） | 初始化后移交项目 | 升级不覆盖，按项目需要自由演进 |
 | **机器生成区** | `ai_docs/changelog.md`、`ai_docs/kit_manifest.json` | 脚本自动生成 | 禁止手工编辑；由 `log_tool.py` / 升级脚本维护 |
-| **只读输入防线** | `reference/`、`AGENTS.md` Part A 🔒 | 物理/门禁锁定 | 原始资料 `:ro` 挂载；Part A 由模板统一升级 |
 
 ### 4 条极简定制指南
 

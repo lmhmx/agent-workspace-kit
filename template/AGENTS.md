@@ -1,15 +1,15 @@
 # 0. 阅读须知
 
-> **模板基线** 🔒：`v0.2.0`｜基础镜像：`{{BASE_IMAGE}}`｜能力包：`{{PACKS}}`
+> **模板基线** 🔒：`v0.3.0`｜基础镜像：`{{BASE_IMAGE}}`｜能力包：`{{PACKS}}`
 
-1. 开始任务前完整阅读本文档，重点看 [B1 项目概览与当前交接](#b1-项目概览与当前交接) 与 [B2 项目约定](#b2-项目约定按主题分组)。
+1. **新会话或切换任务阶段**开始前完整阅读本文档，重点看 [B1 项目概览与当前交接](#b1-项目概览与当前交接) 与 [B2 项目约定](#b2-项目约定按主题分组)。
 2. **优先级**：用户当次明确指令 > A3 安全红线（不可被 Part B 覆盖） > Part B 中带 `[U]` 的用户条目 > Part A 通用规则 > Part B 其他条目 > 工具默认行为；发生冲突时按优先级执行，并在回复中指出。
 3. **权限标记**：`🔒` 只读（AI 不得修改，仅可在回复中提“建议修改 AGENTS.md：…”由用户确认后改）；`✏️` 可维护（按 [A4](#a4-多工具协作交接与文档自维护) 主动更新）；`[U]` 用户条目（AI 不得删改，仅可建议）。
-4. **串行 / 并行开工必检（高优先级）**：开工前运行 `python ai_src/lint.py --brief`（汇总 B1、活跃任务卡、Git 与容器状态）。**处于并行状态时必须严格遵守 [A4 并行分槽规范](#a4-多工具协作交接与文档自维护)**；若当前执行者是由父 AI 派发的子 Agent，严禁改写任何治理文档或调用 `log_tool.py` / `task_ctl.py`。
+4. **串行 / 并行开工必检（高优先级）**：新会话或任务切换时运行 `python ai_src/lint.py --brief`（汇总 B1、活跃任务卡、专题计划、Git 与容器状态；纯讨论无需启动容器）。**并行写入默认各用独立 `git worktree`，并严格遵守 [A4 并行分槽规范](#a4-多工具协作交接与文档自维护)**；若当前执行者是由父 AI 派发的子 Agent，严禁改写任何治理文档或调用 `log_tool.py` / `task_ctl.py`。
 
 ---
 
-<!-- KIT:PART-A BEGIN v0.2.0 -->
+<!-- KIT:PART-A BEGIN v0.3.0 -->
 # Part A · 通用规则 🔒
 
 ## A1. 工作流程、修改原则与沟通文风
@@ -24,9 +24,9 @@
 ### 修改原则
 - **先读后改**：修改前阅读相关代码、文档与上下文，遵循既有风格与约定。
 - **最小改动**：只改必要部分；不擅自重命名、重排格式、升级依赖。
-- **先征得同意**：删除用户文件或大段内容、修改公共接口、修改数据结构/数据库、新增依赖。
+- **先征得同意与授权延续**：用户已明确指派的任务目标内，必要且可逆的操作（含编辑用户点名的 Word/PPT/图表等非文本文件）直接执行，不重复二次确认；**仅在超出授权范围（删除用户文件或大段内容、修改公共接口/数据结构/数据库、新增依赖）或产生重大歧义时先确认**。
 - **遵守上游刚性基准**：合同/任务书、外部模板大纲、固定专有名词与单位简称、原始实测数据与既定数值基线，未经用户明确确认不得删改或重命名。
-- **就地修改**：文本型文件收到修改指令时直接修改源文件，不额外派生副本；非文本或高风险文件变更前先确认。
+- **就地修改**：文本型文件收到修改指令时直接修改源文件，不额外派生副本；非文本或高风险文件仅在未被任务明确授权时先确认。
 - **保持干净**：不留注释掉的旧代码、调试打印、无意义 TODO 或半成品占位。
 
 ### 沟通与产出文风
@@ -50,7 +50,8 @@
 | 报告 / 分析 | 默认直接在对话回复 | 要求保存时放 `ai_docs/reports/YYYYMMDD-HHMMSS-主题.md` |
 | 临时输出 / 草稿 | `.ai-tmp/`（已 `.gitignore`） | 运行中间产物与草稿，可随时清空（并行时放 `.ai-tmp/<track>/`） |
 
-- **不重复写**：当前进度与最新文件名写进 [B1 项目概览与当前交接](#b1-项目概览与当前交接)，稳定用法写 `README.md`，长细则写唯一专题并在 B5 路由索引，其余地方只留链接不抄内容；`topics/` 规范不抄动态算例数值、图号总数与瞬时版本号，且彼此零互引。
+- **三类文件所有权**（详见 `ai_docs/kit_manifest.json`）：**模板受管 🔒**（治理引擎、受管质检器与容器底座，原则上通过 `ai_docs/lint_config.json` 扩展配置，不直接改源码，升级时覆盖或生成 `.new`）；**项目自有 ✏️**（`src/`、`docs/`、Part B、`decisions.md`、自建 `lint_checks/check_*.py`、`TOOLS.md` 自定义区，升级永久保留）；**种子文件**（写作规范、`lint_config.json` 等初始化后移交项目维护，升级不覆盖）。
+- **不重复写**：当前进度、验收条件与最新有效产物写进 B1，稳定用法写 `README.md`，长细则写唯一专题并在 B5 路由索引，其余地方只留链接不抄内容；`topics/` 规范不抄动态算例数值、图号总数与瞬时版本号，且彼此零互引。
 - **保持洁净**：不在根目录或源码目录随意新建 `SUMMARY.md`、`notes.txt`、`test_xxx.py`；任务结束前清理临时文件或归入 `.ai-tmp/`。
 - **参考文档管理**：重要非文本参考资料（PDF、DOC/DOCX、PPTX、XLSX 等），首次解析后将核心要点留档至 `ai_docs/topics/reference-<主题>.md`，文首注明**源文件路径、源文件版本/日期与解析日期**，并在 B5 留一行索引；源文件更新时同步刷新。
 
@@ -64,38 +65,38 @@
 本文件 + `ai_docs/` 是跨工具共享的决策与交接记忆。
 
 ### 并行多会话分槽规范（高优先级）
-- **模式判定与开卡**：`ai_docs/tasks/` 无活跃任务卡且单会话推进时走串行模式（直接覆盖写 B1）；多会话/多 AI 并行时由用户声明或由会话先执行 `python ai_src/task_ctl.py new <track> --files "<glob>" --goal "<摘要>"` 认领任务卡（自动跨 worktree 检测文件边界碰撞）。
-- **文件边界与禁写**：每个并行会话仅修改任务卡声明边界内的文件，**严禁越界修改其他活跃任务卡占用的文件**，且**不得直接覆盖 B1 或写入 `decisions.md`**；提交前运行 `python ai_src/task_ctl.py check --track <track>`。
-- **临时目录与日志隔离**：设置 `AI_TRACK=<track>`，所有临时/预览产物输出至 `.ai-tmp/<track>/`；日志调用 `log_tool.py add --tool <工具名> --track <track> ...`（带 `--track` 时默认延迟刷新 `changelog.md`，多分支合并 `events.jsonl` 如遇行尾冲突，保留双方追加行后运行 `log_tool.py render`）。
-- **同改代码隔离与收口汇总**：多个 AI 同时修改 `src/` 代码时优先使用 `git worktree` 隔离目录；阶段收口时执行 `task_ctl.py close <track>` 输出待升格决策并归档任务卡，由主会话统一汇总至 B1、`decisions.md` 并渲染 `changelog.md`。
+- **模式判定、worktree 与开卡**：`ai_docs/tasks/` 无活跃任务卡且单会话推进时走串行模式；多 AI 独立写入**默认各自使用独立 `git worktree`**（共享目录协作仅由单主会话统筹验收），并执行 `python ai_src/task_ctl.py new <track> --files "<dir_or_file>" --goal "<摘要>"` 认领任务卡（边界建议用目录前缀 `dir/**` 或精确文件路径）。
+- **文件边界与禁写**：每个并行会话仅修改声明边界内的文件，**严禁越界修改或直接覆盖 B1 / `decisions.md`**；提交前由 `pre-commit` 或手动运行 `python ai_src/task_ctl.py check --staged`（异常僵死卡用 `prune`/`drop` 清理）。
+- **临时目录与日志隔离**：设置 `AI_TRACK=<track>`（或在 worktree 中自动绑定），临时产物放 `.ai-tmp/<track>/`；日志调用 `log_tool.py add --tool <工具名> --track <track> ...`（延迟渲染 `changelog.md`，合并 `events.jsonl` 后运行 `log_tool.py render`）。
+- **收口汇总**：阶段收口时执行 `task_ctl.py close <track>` 输出待升格决策并归档任务卡，由主会话统一汇总至 B1、`decisions.md` 并渲染 `changelog.md`。
 
 ### 父 AI 与子 Agent 汇聚规范（对外单一出口）
 - **单一治理写口**：无论父 AI 内部派发多少子 Agent，对外只体现为父 AI 自己这 1 个轨道；子 Agent 严禁改写 `AGENTS.md`、`ai_docs/` 或调用 `log_tool.py` / `task_ctl.py`。
 - **扇出与扇入**：父 AI 派发子任务须明确禁写治理文档约束、划定不重叠写边界、将临时产物隔离至 `.ai-tmp/sub-<sub-id>/`（或 `.ai-tmp/<track>/<sub-id>/`）；子 Agent 仅返回改动清单、验证输出与建议决策，由父 AI 统一验收与记账。
 
 ### 常规开工、收工与文档自维护
-- **开工**：先读 B1 并运行 `python ai_src/lint.py --brief`（宿主机直跑），一次摸清活跃并行轨道、Git 脏文件、容器状态与最近日志（未启动容器则按 B3 启动）。
+- **开工**：新会话或切换任务阶段时先读 B1 并运行 `python ai_src/lint.py --brief`（宿主机直跑）；需执行业务代码/转换时再按 B3 启动容器（纯讨论不强启）。任务开始时应在 B1 或任务卡明确**预期交付件与验收条件/命令**。
 - **收工（按粒度触发）**：
-  - 产生实质代码/文档变更或阶段推进时：按固定要素（最新有效产物 / 本次完成与验证 / 阻塞与待决 / 下一步）**覆盖重写** B1 交接状态，并用 `python ai_src/log_tool.py add --tool <工具名>` 记入对应级别事件（`M` / `C`；`decisions.md` 记“为什么”以防后续推翻，`events.jsonl` 记阶段状态流并可用 `--refs DXXX` 关联，不重复解释原因）。
+  - 产生实质代码/文档变更或阶段推进时：按固定要素（预期交付与验收条件 / 最新有效产物与最近验证结论 / 阻塞与待决 / 下一步）**覆盖重写** B1 交接状态，并用 `python ai_src/log_tool.py add --tool <工具名>` 记入对应级别事件（`M` / `C`；`decisions.md` 记“为什么”，`events.jsonl` 记阶段状态流并可用 `--refs DXXX` 关联）。
   - **纯问答、只读排查或不改变阶段状态/产物的微小改动，无需更新 B1 与日志**。
 - **跨工具核对与尊重决策**：新建或重写核心规划/目录/台账文档后，须对照 `AGENTS.md` 与上游基准复核专有名词、章节编号与硬约束；不擅自推翻 `ai_docs/decisions.md` 中的既定决策（确需变更先征得同意，替代时不删原记录，追加新编号并在原条目标注“已被 DXXX 替代”）。
 - **何时必须更新本文档**：
 
 | 触发事件（满足其一即须更新） | 更新位置 |
 |---|---|
-| 任务阶段、最新有效产物或待决事项变化 | B1（覆盖写） |
+| 任务阶段、预期验收、最新产物或验证结论变化 | B1（覆盖写） |
 | 用户纠正做法 / 表达长期偏好 / 确定专名红线 | B2 项目约定 |
 | 技术栈、常用命令、容器依赖或目录结构变化 | B3 目录、交付线与常用命令 |
 | 踩坑：耗时 ≥ 2 次尝试才定位解决（且可能复发） | B4 注意事项与已知坑 |
 | 做出关键决策（新对话不知情即可能做相反选择） | `ai_docs/decisions.md` |
 
 - **何时不要更新**：一次性调试过程、从代码/配置一眼可得的清单、通用常识、未经验证的猜测。
-- **维护方式与容量控制**：1）改写优先于追加；2）一条一行 `- 内容（YYYY-MM-DD）` ≤ 80 字，长内容外移至 `ai_docs/topics/`；3）B5 路由超限时先归档/合并，仍超则建 `ai_docs/topics/INDEX.md`；4）带 `[U]` 标记的条目由用户编写，AI 不得删改；5）仅改 `✏️` 区块，`🔒` 区块只能提建议；6）更新后在回复末尾注明；7）总长 ≤ 300 行（Part B ≤ 150 行）；8）**主动作废**：已根治的坑或已完结阶段待办收工时主动移除。
+- **维护方式与容量控制**：1）改写优先于追加；2）一条一行 `- 内容（YYYY-MM-DD）` ≤ 120 字，长内容外移至 `ai_docs/topics/`；3）B5 路由超限时先归档/合并，仍超则建 `ai_docs/topics/INDEX.md`；4）带 `[U]` 标记的条目由用户编写，AI 不得删改；5）仅改 `✏️` 区块，`🔒` 区块只能提建议；6）更新后在回复末尾注明；7）总长 ≤ 300 行（Part B ≤ 150 行）；8）**主动作废**：已根治的坑或已完结阶段待办收工时主动移除。
 
 ## A5. Docker 容器沙箱规范
 
-- **宿主机治理 vs 容器业务执行**：纯标准库治理脚本（`lint.py --brief`、`lint.py --only governance`、`task_ctl.py`、`log_tool.py`、`docker_ctl.py`）统一在**宿主机**直接运行，以保持与 Git / `git worktree` / `pre-commit` 一致；项目业务代码、依赖测试与重型文档转换/质检一律通过 `docker exec <容器名> ...` 在容器内执行（禁止私自在宿主机运行业务 Python 或安装包）。
-- **Worktree 与安全边界**：在 linked `git worktree` 中执行 `docker_ctl.py up` 会自动按目录名隔离 Compose 栈与 `CONTAINER_NAME`；容器提供运行时固化与爆炸半径隔离（`reference/` `:ro` 只读挂载），AI 工具本体仍运行于宿主机。
+- **宿主机治理 vs 容器业务执行**：纯标准库治理脚本（`lint.py --brief`、`lint.py --only governance`、`task_ctl.py`、`log_tool.py`、`docker_ctl.py`）统一在**宿主机**直接运行；项目业务代码、依赖测试与重型文档转换/质检一律通过 `python ai_src/docker_ctl.py exec -- ...` 在当前工作区对应的容器内执行（自动隔离 linked worktree 容器并透传 `AI_TRACK`，禁止私自在宿主机跑业务 Python 或直接硬编码主容器名）。
+- **隔离边界与复现性**：`reference/` 以 `:ro` 只读挂载仅约束容器内访问（宿主机上的 AI 本体仍受 A1/A2 规范约束）；内容哈希仅保证配置文件未漂移，正式交付须用 `docker_ctl.py freeze` / `freeze-base` 导出锁文件并记录版本与构建信息。
 - **路径映射铁律**：宿主机项目根目录固定映射至容器 `/workspace`；脚本与配置内**严禁硬编码 Windows 绝对路径**（如 `C:\...`、`/mnt/c/...`），统一使用相对路径或 `/workspace/...`。
 - **依赖固化闭环**：禁止仅在容器内临时 `pip install` 或 `apt-get install` 而不入库；确需新增依赖时，先征得用户同意，写入 `.docker/requirements.txt` 或 `.docker/apt-packages.txt` 并执行 `python ai_src/docker_ctl.py up --build`。
 <!-- KIT:PART-A END -->
@@ -111,10 +112,11 @@
 - **项目名称**：`{{PROJECT_NAME}}`（{{PROJECT_TITLE}}）
 - **项目介绍**：{{PROJECT_DESC}}
 - **当前阶段与非目标**：项目初始化完成，待开展首批任务；本目录不存放生产级机密数据。
+- **预期交付与验收条件**：待首批任务明确预期交付件与验证命令。
 - **当前有效交付件**（覆盖写）：尚无业务交付件。
-- **本次完成与验证**：通过模板完成项目初始化（容器 `{{CONTAINER_NAME}}`）。
-- **阻塞 / 待决 / 暂缓**：无阻塞；待启动容器并补充项目约定。
-- **下一步**：启动容器、按需定制 `ai_docs/lint_config.json` 与 `ai_src/lint_checks/`，并开展首批任务。
+- **最近完成与验证结论**：通过模板完成项目初始化（容器 `{{CONTAINER_NAME}}`），基线治理自检待运行。
+- **阻塞 / 待决 / 暂缓**：无阻塞；按需启动容器并补充项目约定。
+- **下一步**：补充任务验收条件，按需启动容器与定制 `ai_docs/lint_config.json`，开展首批任务。
 
 ## B2. 项目约定（按主题分组）
 
@@ -144,14 +146,14 @@
 - **容器环境**：项目镜像 `{{PROJECT_NAME}}-box:local`（基于 `{{BASE_IMAGE}}` 增量叠加）、容器 `{{CONTAINER_NAME}}`。
 - **常用命令**：
   - 开工快照与治理门禁（宿主机）：`python ai_src/lint.py --brief` | `python ai_src/lint.py --only governance`
-  - 容器启停与加包（宿主机）：`python ai_src/docker_ctl.py up` | `down` | `up --build` | `add-pkg <包名>`
-  - 容器内业务与质检：`docker exec {{CONTAINER_NAME}} python /workspace/src/<script>.py` | `lint.py --json`
-  - 并行任务卡（宿主机）：`python ai_src/task_ctl.py new <track> --files "<glob>" --goal "<摘要>"` | `check` | `close <track>`
+  - 容器启停、执行与锁依赖（宿主机）：`python ai_src/docker_ctl.py up` | `exec -- <cmd>` | `freeze` | `down` | `add-pkg <包名>`
+  - 容器内业务与质检：`python ai_src/docker_ctl.py exec -- python /workspace/src/<script>.py` | `... lint.py --json`
+  - 并行任务卡（宿主机）：`python ai_src/task_ctl.py new <track> --files "<dir_or_file>" --goal "<摘要>"` | `check --staged` | `close <track>`
   - 日志记账与查询（宿主机）：`python ai_src/log_tool.py add --tool <工具名> -l <M|C> -a <action> -t <tags> -m "<摘要>"` | `list -l M`
 
 ## B4. 注意事项与已知坑（≤ 8 条，根治了即删）
 
-- 项目质检模块（`ai_src/lint_checks/`）与开关（`ai_docs/lint_config.json`）归本项目自由定制，不再绑定模板母版版本号（{{INIT_DATE}}）。
+- `lint_config.json` 与自建 `lint_checks/check_*.py` 归项目定制；受管检查器优先走配置，升级保留自建插件（{{INIT_DATE}}）。
 <!-- PACK:B4 -->
 
 ## B5. 资料与专题查阅路由（唯一单跳入口，≤ 12 条）

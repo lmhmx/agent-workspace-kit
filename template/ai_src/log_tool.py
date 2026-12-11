@@ -231,7 +231,7 @@ def validate_all(root: Path = ROOT) -> tuple[list[str], dict]:
     try:
         schema = load_schema(root)
     except Exception as exc:
-        return [str(exc)], {"total": 0, "M": 0, "C": 0, "T": 0}
+        return [str(exc)], {"total": 0, "M": 0, "C": 0}
 
     events, parse_errs = load_events(root)
     issues.extend(parse_errs)

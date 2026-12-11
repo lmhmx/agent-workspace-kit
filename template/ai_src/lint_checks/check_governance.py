@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
@@ -172,6 +173,10 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     if drifted:
         warnings.append(f"以下受管文件存在本地改动（升级模板时将生成 .new 提示合并）: {drifted[:8]}")
 
+    pending = manifest.get("pending_conflicts", [])
+    if pending:
+        warnings.append(f"存在待人工合并的模板升级冲突文件（请处理 .new 后重新升级同步清单）: {pending[:8]}")
+
     return issues, warnings
 
 
@@ -257,21 +262,41 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
     if stray_hits:
         warnings.append(f"根目录存在疑似杂散临时文件（建议归入 .ai-tmp/ 或 tests/）: {sorted(stray_hits)}")
 
+    scan_dirs: list[tuple[Path, set[str]]] = []
     src_dir = root / "src"
     if src_dir.is_dir():
+        scan_dirs.append((src_dir, set()))
+    ai_src_dir = root / "ai_src"
+    if ai_src_dir.is_dir():
+        managed_ai_src = {"docker_ctl.py", "lint.py", "log_tool.py", "task_ctl.py"}
+        manifest_path = root / "ai_docs" / "kit_manifest.json"
+        if manifest_path.is_file():
+            try:
+                m_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
+                for rel in m_obj.get("managed", {}):
+                    if rel.startswith("ai_src/"):
+                        managed_ai_src.add(Path(rel).name)
+            except Exception:
+                pass
+        scan_dirs.append((ai_src_dir, managed_ai_src))
+
+    if scan_dirs:
         abs_hits: list[str] = []
-        for py_fp in sorted(src_dir.rglob("*.py")):
-            if "__pycache__" in py_fp.parts:
-                continue
-            for ln, line in enumerate(py_fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
-                if WIN_ABS_RE.search(line):
-                    abs_hits.append(f"{py_fp.relative_to(root)}:L{ln}")
-                    if len(abs_hits) >= 5:
-                        break
+        for sdir, skip_names in scan_dirs:
+            for py_fp in sorted(sdir.rglob("*.py")):
+                if "__pycache__" in py_fp.parts or py_fp.name in skip_names:
+                    continue
+                for ln, line in enumerate(py_fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    if WIN_ABS_RE.search(line):
+                        abs_hits.append(f"{py_fp.relative_to(root)}:L{ln}")
+                        if len(abs_hits) >= 5:
+                            break
+                if len(abs_hits) >= 5:
+                    break
             if len(abs_hits) >= 5:
                 break
         if abs_hits:
-            warnings.append(f"src/ 疑似硬编码宿主机绝对路径（违反 A5 路径映射铁律）: {abs_hits}")
+            warnings.append(f"业务/自定义脚本疑似硬编码宿主机绝对路径（违反 A5 路径映射铁律）: {abs_hits}")
 
     return issues, warnings
 
@@ -329,9 +354,23 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
 
     issues.extend(_lint_decisions(ai_docs / "decisions.md", decision_max_lines))
 
-    if task_files:
+    active_tracks: dict[str, dict] = {}
+    task_ctl_path = root / "ai_src" / "task_ctl.py"
+    if task_ctl_path.is_file():
+        try:
+            spec = importlib.util.spec_from_file_location("_task_ctl_gov", task_ctl_path)
+            if spec and spec.loader:
+                tmod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(tmod)
+                active_tracks = tmod._collect_all_active(root, tmod._shared_state_dir(root))
+        except Exception:
+            active_tracks = {}
+    if not active_tracks and task_files:
+        active_tracks = {p.stem: {"track": p.stem} for p in task_files}
+
+    if active_tracks:
         print(
-            f"[TASKS] 当前活跃并行任务卡 {len(task_files)} 份: {[p.stem for p in task_files]}"
+            f"[TASKS] 当前活跃并行任务卡 {len(active_tracks)} 份: {sorted(active_tracks)}"
             "（并行期间勿直接覆盖 B1 / decisions.md）"
         )
         for tf in task_files:
@@ -359,7 +398,7 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
         log_issues, stats = log_tool.validate_all(root)
         if log_issues:
             for item in log_issues:
-                if task_files and "不同步" in item:
+                if active_tracks and "不同步" in item:
                     warnings.append(f"日志提示（并行期间允许延迟渲染）: {item}")
                 else:
                     issues.append(f"日志校验: {item}")

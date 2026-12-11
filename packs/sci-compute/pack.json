@@ -3,7 +3,7 @@
   "name": "sci-compute",
   "version": "1.0.0",
   "default": false,
-  "requires_kit": ">=0.2.0",
+  "requires_kit": ">=0.3.0",
   "description": "科学计算、数据分析与科研绘图能力包（复用轻量基础镜像，增量装配 NumPy/SciPy/Pandas/Matplotlib 等依赖及同源绘图规范）",
   "docker": {},
   "managed_files": {},

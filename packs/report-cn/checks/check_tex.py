@@ -38,14 +38,19 @@ TEX_FORMAT_REDLINES: list[tuple[str, str]] = [
 ]
 
 
+def _strip_tex_comment(line: str) -> str:
+    return re.sub(r"(?<!\\)%.*$", "", line)
+
+
 def _collect_graphics_paths(tex_files: list[Path], entry_parent: Path, root: Path) -> list[Path]:
     dirs: list[Path] = []
     seen: set[Path] = set()
     for fp in tex_files:
         if not fp.is_file():
             continue
-        for line in fp.read_text(encoding="utf-8").splitlines():
-            if line.lstrip().startswith("%"):
+        for raw_line in fp.read_text(encoding="utf-8").splitlines():
+            line = _strip_tex_comment(raw_line)
+            if not line.strip():
                 continue
             for block in re.findall(r"\\graphicspath\{((?:\{[^{}]*\}\s*)+)\}", line):
                 for sub in re.findall(r"\{([^{}]+)\}", block):
@@ -77,8 +82,9 @@ def _collect_tex_tree(tex_path: Path, root: Path, seen: set[Path] | None = None)
     files: list[Path] = [tex_path]
     missing: list[str] = []
 
-    for line in tex_path.read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith("%"):
+    for raw_line in tex_path.read_text(encoding="utf-8").splitlines():
+        line = _strip_tex_comment(raw_line)
+        if not line.strip():
             continue
         for inc_raw in re.findall(r"\\(?:input|include)\{([^}]+)\}", line):
             inc_ref = inc_raw.strip()
@@ -109,8 +115,9 @@ def _collect_tex_labels(tex_files: list[Path]) -> set[str]:
     for fp in tex_files:
         if not fp.is_file():
             continue
-        for line in fp.read_text(encoding="utf-8").splitlines():
-            if line.lstrip().startswith("%"):
+        for raw_line in fp.read_text(encoding="utf-8").splitlines():
+            line = _strip_tex_comment(raw_line)
+            if not line.strip():
                 continue
             labels.update(re.findall(r"\\label\{([^}]+)\}", line))
     return labels
@@ -126,7 +133,8 @@ def _scan_single_tex(
     issues: list[str] = []
     warnings: list[str] = []
     txt = fp.read_text(encoding="utf-8")
-    lines = txt.splitlines()
+    raw_lines = txt.splitlines()
+    lines = [_strip_tex_comment(l) for l in raw_lines]
 
     pat = re.compile(r"^\s*\\(chapter|section|subsection|subsubsection)\*?\{(.*)\}")
     singletons: list[str] = []
@@ -167,11 +175,11 @@ def _scan_single_tex(
         issues.append(f"[TEX:{fp.name}] longtable 缺少 \\endfirsthead: L{missing_efh}")
 
     for pat_str, name in TEX_FORMAT_REDLINES:
-        hits = [i for i, l in enumerate(lines, 1) if not l.strip().startswith("%") and re.search(pat_str, l)]
+        hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, l)]
         if hits:
             issues.append(f"[TEX:{fp.name}] 格式红线 [{name}] 出现于 L{hits[:5]}")
 
-    dollar_hits = [i for i, l in enumerate(lines, 1) if not l.strip().startswith("%") and re.search(r"(?<!\\)\$", l)]
+    dollar_hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(r"(?<!\\)\$", l)]
     if dollar_hits:
         msg = f"[TEX:{fp.name}] 存在裸美元符 $（建议统一用 \\(...\\)）出现于 L{dollar_hits[:5]}"
         if forbid_dollar:
@@ -181,14 +189,15 @@ def _scan_single_tex(
 
     long_parens = [
         i for i, l in enumerate(lines, 1)
-        if not l.strip().startswith("%") and LONG_CN_PAREN_RE.search(_strip_tex_for_paren_check(l))
+        if l.strip() and LONG_CN_PAREN_RE.search(_strip_tex_for_paren_check(l))
     ]
     if long_parens:
         warnings.append(f"[TEX:{fp.name}] 超长中文括号（≥25字）共 {len(long_parens)} 行（L{long_parens[:5]}）")
 
     paren_chains = [
         i for i, l in enumerate(lines, 1)
-        if not l.strip().startswith(("%", "\\", "其中", "式中"))
+        if l.strip()
+        and not l.strip().startswith(("\\", "其中", "式中"))
         and "&" not in l and "\\\\" not in l
         and _strip_tex_for_paren_check(l).count("（") >= 4
     ]
@@ -197,14 +206,14 @@ def _scan_single_tex(
 
     long_paras = [
         i for i, l in enumerate(lines, 1)
-        if not l.strip().startswith(("%", "\\")) and cjk_char_len(_strip_tex_for_paren_check(l)) > 350
+        if l.strip() and not l.strip().startswith("\\") and cjk_char_len(_strip_tex_for_paren_check(l)) > 350
     ]
     if long_paras:
         warnings.append(f"[TEX:{fp.name}] 超长自然段（>350字）共 {len(long_paras)} 行（L{long_paras[:5]}）")
 
     isolated = [
         i for i, l in enumerate(lines, 1)
-        if not l.strip().startswith("%") and ISOLATED_YANJIU_RE.search(l)
+        if l.strip() and ISOLATED_YANJIU_RE.search(l)
     ]
     if isolated:
         warnings.append(f"[TEX:{fp.name}] 疑似孤立“研究”主语残痕共 {len(isolated)} 行（L{isolated[:5]}）")
@@ -213,7 +222,7 @@ def _scan_single_tex(
     seen_imgs: set[str] = set()
     img_exts = (".png", ".pdf", ".jpg", ".jpeg", ".eps")
     for line in lines:
-        if line.strip().startswith("%"):
+        if not line.strip():
             continue
         for img_raw in re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", line):
             img_ref = img_raw.strip()
@@ -244,6 +253,11 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     tex_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "tex", [])]
     if not tex_files:
+        tex_files = ctx.targets(NAME)
+    if not tex_files:
+        reason = "未指定 --tex 且未配置 lint_config.json targets.tex"
+        ctx.mark_skipped(NAME, reason)
+        print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings
 
     trees: dict[Path, list[Path]] = {}
@@ -268,8 +282,9 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         total_tables = 0
         graphics_paths = _collect_graphics_paths(tree_files, tp.parent, ctx.root)
         for fp in tree_files:
-            for ln, line in enumerate(fp.read_text(encoding="utf-8").splitlines(), 1):
-                if not line.lstrip().startswith("%"):
+            for ln, raw_line in enumerate(fp.read_text(encoding="utf-8").splitlines(), 1):
+                line = _strip_tex_comment(raw_line)
+                if line.strip():
                     refs.update(re.findall(r"\\(?:eq)?ref\{([^}]+)\}", line))
                     tree_units.append((f"{fp.name}:L{ln}", line))
             r_fp = fp.resolve()

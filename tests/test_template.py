@@ -504,7 +504,7 @@ class TemplateRegressionTests(unittest.TestCase):
             (dest / "src" / "越界.py").write_text("x = 1\n", encoding="utf-8")
             cn_bad = _run([sys.executable, str(dest_task_tool), "check", "--track", "cn-doc"])
             self.assertNotEqual(cn_bad.returncode, 0)
-            self.assertIn("越界修改", cn_bad.stdout + cn_bad.stderr)
+            self.assertIn("检测到边界外改动", cn_bad.stdout + cn_bad.stderr)
             (dest / "src" / "越界.py").unlink()
             (dest / "docs" / "技术报告.md").unlink()
             self.assertEqual(_run([sys.executable, str(dest_task_tool), "close", "cn-doc"]).returncode, 0)
@@ -1082,7 +1082,10 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertFalse((dest / ".docker" / "compose.report-cn.yml").exists())
 
             up_res = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--add-pack", "report-cn", "--bridges", "claude"])
-            self.assertEqual(up_res.returncode, 0, msg=up_res.stdout + up_res.stderr)
+            self.assertEqual(up_res.returncode, 2, msg=up_res.stdout + up_res.stderr)
+            up_manifest = json.loads((dest / "ai_docs" / "kit_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(up_manifest.get("upgrade_status"), "pending_merge")
+            self.assertEqual(up_manifest.get("pending_conflicts"), ["ai_src/log_tool.py"])
             self.assertIn("定制交付件 v9。", agents_p.read_text(encoding="utf-8"))
             self.assertTrue((dest / ".docker" / "compose.report-cn.yml").is_file())
             self.assertTrue((dest / "ai_src" / "render_preview.py").is_file())
@@ -1109,7 +1112,7 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertIn("--allow-dirty", dirty_blocked.stderr)
 
             rm_res = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--remove-pack", "report-cn", "--allow-dirty"])
-            self.assertEqual(rm_res.returncode, 0, msg=rm_res.stdout + rm_res.stderr)
+            self.assertEqual(rm_res.returncode, 2, msg=rm_res.stdout + rm_res.stderr)
             self.assertFalse((dest / ".docker" / "compose.report-cn.yml").exists())
             self.assertFalse((dest / "ai_src" / "render_preview.py").exists())
             self.assertIn(f"FROM common-ai-base:{series}", (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8"))
@@ -1379,6 +1382,290 @@ class TemplateRegressionTests(unittest.TestCase):
                 ]
             )
             self.assertNotEqual(bad_mix.returncode, 0)
+
+    def test_v030_reliability_and_false_green_fixes(self) -> None:
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dest = tmp_dir / "rel_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "rel_proj", "--container", "rel_box", "--packs", "report-cn"]).returncode,
+                0,
+            )
+            lint_tool = dest / "ai_src" / "lint.py"
+            cfg_path = dest / "ai_docs" / "lint_config.json"
+
+            # 1. 无参运行全套 report-cn：governance 实际执行并 OK，tex/md/docx/pptx 进入 skipped 且不污染 warnings
+            base_json = json.loads(_run([sys.executable, str(lint_tool), "--json"]).stdout)
+            self.assertTrue(base_json["ok"])
+            self.assertEqual(base_json["executed"], ["governance"])
+            self.assertEqual(len(base_json["skipped"]), 4)
+            self.assertEqual(base_json["warnings"], [])
+
+            # 仅运行无目标文档模块必须失败，杜绝零检查假绿灯
+            only_tex = _run([sys.executable, str(lint_tool), "--only", "tex", "--json"])
+            self.assertEqual(only_tex.returncode, 1)
+            self.assertFalse(json.loads(only_tex.stdout)["ok"])
+
+            # 配置中存在拼写错误/未安装模块直接报错
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            orig_enabled = list(cfg["enabled"])
+            cfg["enabled"] = ["governance", "governance_typo"]
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            typo_res = _run([sys.executable, str(lint_tool), "--json"])
+            self.assertEqual(typo_res.returncode, 1)
+            self.assertFalse(json.loads(typo_res.stdout)["ok"])
+            self.assertIn("governance_typo", typo_res.stdout)
+
+            # 配置 targets 后无参运行自动命中文档检查
+            bad_md = dest / "docs" / "target_bad.md"
+            bad_md.write_text("# 标题\n\n行内代码 `1.5e-4` 不误报，但正文 2.5e-3 必须拦截。\n", encoding="utf-8")
+            cfg["enabled"] = orig_enabled
+            cfg["targets"] = {"markdown": ["docs/target_bad.md"]}
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            tgt_res = _run([sys.executable, str(lint_tool), "--json"])
+            self.assertEqual(tgt_res.returncode, 1)
+            tgt_data = json.loads(tgt_res.stdout)
+            self.assertIn("markdown", tgt_data["executed"])
+            self.assertIn("代码式科学计数法", tgt_res.stdout)
+            bad_md.write_text("# 标题\n\n行内代码 `1.5e-4` 不误报。\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
+            cfg["targets"] = {}
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 2. TeX 行尾注释剥离：行尾 % 注释内的 $ / 1e-5 / 禁词不误报
+            tex_p = dest / "docs" / "comment_ok.tex"
+            tex_p.write_text(
+                "\\section{概述}\n正文百分比 10\\% 正常。 % 行尾注释里的 $x$ 与 1.5e-4 以及 筑底筑底筑底 不应误报\n",
+                encoding="utf-8",
+            )
+            tex_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(tex_p), "--json"])
+            self.assertEqual(tex_res.returncode, 0, msg=tex_res.stdout)
+            self.assertEqual(json.loads(tex_res.stdout)["warnings"], [])
+
+            # 3. lint --brief 汇总 topics/task-*.md 勾选进度
+            (dest / "ai_docs" / "topics" / "task-roadmap.md").write_text(
+                "# 阶段计划\n\n- [x] 已完成\n- [ ] 待办一\n- [ ] 待办二\n",
+                encoding="utf-8",
+            )
+            brief_data = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"]).stdout)
+            self.assertEqual(len(brief_data["topic_tasks"]), 1)
+            self.assertEqual(brief_data["topic_tasks"][0]["open"], 2)
+            self.assertEqual(brief_data["topic_tasks"][0]["done"], 1)
+
+            # 4. check_governance 扫描 ai_src 自定义脚本硬编码路径，但不误报受管 docker_ctl.py
+            custom_ai = dest / "ai_src" / "custom_job.py"
+            custom_ai.write_text('PATH = "C:\\\\Users\\\\demo\\\\data.txt"\n', encoding="utf-8")
+            gov_abs = _run([sys.executable, str(lint_tool), "--only", "governance", "--json"])
+            self.assertTrue(any("custom_job.py" in w for w in json.loads(gov_abs.stdout)["warnings"]))
+            custom_ai.unlink()
+
+            # 5. task_ctl 精确路径匹配、碰撞检测、worktree 自动绑定、--staged 与 prune/drop
+            tctl_path = dest / "ai_src" / "task_ctl.py"
+            t_spec = importlib.util.spec_from_file_location("task_ctl_v030", tctl_path)
+            assert t_spec is not None and t_spec.loader is not None
+            tmod = importlib.util.module_from_spec(t_spec)
+            t_spec.loader.exec_module(tmod)
+            self.assertTrue(tmod._path_matches_patterns("src/a.py", ["src/*"]))
+            self.assertFalse(tmod._path_matches_patterns("src/deep/a.py", ["src/*"]))
+            self.assertTrue(tmod._patterns_overlap("src/a*.py", "src/*b.py"))
+            self.assertFalse(tmod._patterns_overlap("src/*.py", "src/*.md"))
+            self.assertFalse(tmod._patterns_overlap("src/*", "src/deep/*"))
+
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "add", "-A"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "chore: init"], cwd=dest).returncode, 0)
+
+            self.assertEqual(
+                _run([sys.executable, str(tctl_path), "new", "wt-a", "--tool", "Codex", "--files", "src/**", "--goal", "开发"]).returncode,
+                0,
+            )
+            # 即使未设置 AI_TRACK，在当前 worktree 下 --staged 仅检查暂存区且自动绑定 wt-a
+            (dest / "docs" / "unstaged.md").write_text("未暂存文件\n", encoding="utf-8")
+            (dest / "src" / "ok.py").write_text("x = 1\n", encoding="utf-8")
+            self.assertEqual(_run(["git", "add", "src/ok.py"], cwd=dest).returncode, 0)
+            clean_env = {k: v for k, v in os.environ.items() if k != "AI_TRACK"}
+            self.assertEqual(_run([sys.executable, str(tctl_path), "check", "--staged"], cwd=dest, env=clean_env).returncode, 0)
+            self.assertEqual(_run(["git", "add", "docs/unstaged.md"], cwd=dest).returncode, 0)
+            bad_staged = _run([sys.executable, str(tctl_path), "check", "--staged"], cwd=dest, env=clean_env)
+            self.assertNotEqual(bad_staged.returncode, 0)
+            self.assertIn("检测到边界外改动", bad_staged.stderr)
+
+            # drop 强制释放异常轨道
+            self.assertEqual(_run([sys.executable, str(tctl_path), "drop", "wt-a"], cwd=dest).returncode, 0)
+            self.assertFalse((dest / "ai_docs" / "tasks" / "wt-a.md").exists())
+
+            # 6. docker_ctl.build_exec_cmd 在 linked worktree 中解析隔离容器并透传 AI_TRACK
+            dctl_spec = importlib.util.spec_from_file_location("docker_ctl_v030", dest / "ai_src" / "docker_ctl.py")
+            assert dctl_spec is not None and dctl_spec.loader is not None
+            dmod = importlib.util.module_from_spec(dctl_spec)
+            dctl_spec.loader.exec_module(dmod)
+            self.assertEqual(dmod.resolve_project_image(dest), "rel_proj-box:local")
+            wt_dir = tmp_dir / "rel_proj_wt"
+            shutil.copytree(dest / ".docker", wt_dir / ".docker")
+            (wt_dir / ".git").write_text("gitdir: ../rel_proj/.git/worktrees/rel_proj_wt\n", encoding="utf-8")
+            exec_cmd = dmod.build_exec_cmd(wt_dir, ["python", "/workspace/ai_src/lint.py"], env={"AI_TRACK": "wt-a"})
+            self.assertIn("-e", exec_cmd)
+            self.assertIn("AI_TRACK=wt-a", exec_cmd)
+            self.assertTrue(any(tok.startswith("rel_box_wt_") for tok in exec_cmd))
+
+            # Dockerfile 清理未使用 APT_MIRROR 且支持 requirements.lock
+            df_txt = (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8")
+            self.assertNotIn("APT_MIRROR", df_txt)
+            self.assertIn("requirements.lock", df_txt)
+
+            # 7. upgrade_project 冲突退出码 2 后用 --force 完成同步
+            (dest / "ai_src" / "log_tool.py").write_text(
+                (dest / "ai_src" / "log_tool.py").read_text(encoding="utf-8") + "\n# custom\n",
+                encoding="utf-8",
+            )
+            c_up = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--allow-dirty"])
+            self.assertEqual(c_up.returncode, 2, msg=c_up.stdout + c_up.stderr)
+            gov_pending = _run([sys.executable, str(lint_tool), "--only", "governance", "--json"])
+            self.assertTrue(any("待人工合并" in w for w in json.loads(gov_pending.stdout)["warnings"]))
+            f_up = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--allow-dirty", "--force"])
+            self.assertEqual(f_up.returncode, 0, msg=f_up.stdout + f_up.stderr)
+            f_manifest = json.loads((dest / "ai_docs" / "kit_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(f_manifest["upgrade_status"], "complete")
+            self.assertEqual(f_manifest["pending_conflicts"], [])
+
+    def test_v030_deep_audit_hardening(self) -> None:
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dest = tmp_dir / "audit_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "audit_proj", "--container", "audit_box", "--packs", "report-cn"]).returncode,
+                0,
+            )
+            lint_tool = dest / "ai_src" / "lint.py"
+
+            # 0. 新建项目 kit_manifest.json 包含统一字段
+            init_manifest = json.loads((dest / "ai_docs" / "kit_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(init_manifest.get("upgrade_status"), "complete")
+            self.assertEqual(init_manifest.get("pending_conflicts"), [])
+
+            # 1. 宿主机插件加载故障隔离：含容器专属依赖的插件不阻塞 --brief / --only governance / --list
+            broken_plugin = dest / "ai_src" / "lint_checks" / "check_container_only.py"
+            broken_plugin.write_text(
+                "import _nonexistent_container_only_pkg\nNAME = 'container_only'\ndef run(ctx):\n    return [], []\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--brief"]).returncode, 0)
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 0)
+            list_res = _run([sys.executable, str(lint_tool), "--list", "--json"])
+            self.assertEqual(list_res.returncode, 0)
+            self.assertIn("container_only", json.loads(list_res.stdout)["load_errors"])
+            bad_only = _run([sys.executable, str(lint_tool), "--only", "container_only", "--json"])
+            self.assertEqual(bad_only.returncode, 1)
+            self.assertFalse(json.loads(bad_only.stdout)["ok"])
+            broken_plugin.unlink()
+
+            # 2. --brief 交接提醒不受 10 条截断与空格路径影响
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "add", "-A"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "chore: baseline"], cwd=dest).returncode, 0)
+            for idx in range(12):
+                (dest / "src" / f"file with space {idx:02d}.py").write_text("x = 1\n", encoding="utf-8")
+            brief_warn = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"]).stdout)
+            self.assertTrue(brief_warn["handoff_reminder"])
+            (dest / "AGENTS.md").write_text((dest / "AGENTS.md").read_text(encoding="utf-8") + "\n", encoding="utf-8")
+            brief_ok = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"]).stdout)
+            self.assertFalse(brief_ok["handoff_reminder"])
+
+            # 3. task_ctl 点文件前导点保留 + 裸目录与 ** 交集判定
+            t_spec = importlib.util.spec_from_file_location("task_ctl_audit", dest / "ai_src" / "task_ctl.py")
+            assert t_spec is not None and t_spec.loader is not None
+            tmod = importlib.util.module_from_spec(t_spec)
+            t_spec.loader.exec_module(tmod)
+            self.assertEqual(tmod._norm_pattern(".docker/Dockerfile"), ".docker/Dockerfile")
+            self.assertEqual(tmod._norm_pattern("./.github/workflows/ci.yml"), ".github/workflows/ci.yml")
+            self.assertTrue(tmod._patterns_overlap("src/**/core.py", "src/solver/sub"))
+
+            # 4. upgrade_project 冲突自愈：手动用 .new 覆盖原文件后不传 --force 应恢复 complete 并清理 .new
+            log_p = dest / "ai_src" / "log_tool.py"
+            log_p.write_text(log_p.read_text(encoding="utf-8") + "\n# local edit\n", encoding="utf-8")
+            c_res = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--allow-dirty"])
+            self.assertEqual(c_res.returncode, 2)
+            new_p = dest / "ai_src" / "log_tool.py.new"
+            self.assertTrue(new_p.is_file())
+            shutil.copy2(new_p, log_p)
+            heal_res = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--allow-dirty"])
+            self.assertEqual(heal_res.returncode, 0, msg=heal_res.stdout + heal_res.stderr)
+            self.assertFalse(new_p.exists())
+            heal_manifest = json.loads((dest / "ai_docs" / "kit_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(heal_manifest["upgrade_status"], "complete")
+            self.assertEqual(heal_manifest["pending_conflicts"], [])
+
+            # 5. docx_ooxml 损坏 XML 不静默放行 & docx_polish 连续两次幂等
+            ooxml_spec = importlib.util.spec_from_file_location("docx_ooxml_audit", dest / "ai_src" / "docx_ooxml.py")
+            assert ooxml_spec is not None and ooxml_spec.loader is not None
+            ooxml = importlib.util.module_from_spec(ooxml_spec)
+            ooxml_spec.loader.exec_module(ooxml)
+
+            polish_spec = importlib.util.spec_from_file_location("docx_polish_audit", dest / "ai_src" / "docx_polish.py")
+            assert polish_spec is not None and polish_spec.loader is not None
+            polish = importlib.util.module_from_spec(polish_spec)
+            polish_spec.loader.exec_module(polish)
+
+            broken_xml_docx = tmp_dir / "broken_xml.docx"
+            with zipfile.ZipFile(broken_xml_docx, "w") as zf:
+                zf.writestr("word/document.xml", "<w:document><broken")
+            probs = ooxml.audit_ooxml(broken_xml_docx)
+            self.assertTrue(any("XML 解析失败" in p for p in probs))
+
+            idem_raw = tmp_dir / "idem_raw.docx"
+            idem_out1 = tmp_dir / "idem_1.docx"
+            idem_out2 = tmp_dir / "idem_2.docx"
+            ct = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+                "</Types>"
+            )
+            st = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
+                "</w:styles>"
+            )
+            doc = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>一、引言</w:t></w:r></w:p><w:sectPr/></w:body></w:document>'
+            )
+            rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+            with zipfile.ZipFile(idem_raw, "w") as zf:
+                zf.writestr("[Content_Types].xml", ct)
+                zf.writestr("word/styles.xml", st)
+                zf.writestr("word/document.xml", doc)
+                zf.writestr("word/_rels/document.xml.rels", rels)
+            polish.finalize_docx(idem_raw, idem_out1)
+            polish.finalize_docx(idem_out1, idem_out2)
+            with zipfile.ZipFile(idem_out2) as zf:
+                ct2 = zf.read("[Content_Types].xml").decode("utf-8")
+                rels2 = zf.read("word/_rels/document.xml.rels").decode("utf-8")
+            self.assertEqual(ct2.count("/word/footer_cover.xml"), 1)
+            self.assertEqual(rels2.count("footer_cover.xml"), 1)
+            self.assertEqual(ooxml.audit_ooxml(idem_out2), [])
+
+            # 6. tex_to_docx._resolve_project_root 正确定位深层 TeX 所属项目根
+            t2d_spec = importlib.util.spec_from_file_location("tex_to_docx_audit", dest / "ai_src" / "tex_to_docx.py")
+            assert t2d_spec is not None and t2d_spec.loader is not None
+            t2d = importlib.util.module_from_spec(t2d_spec)
+            t2d_spec.loader.exec_module(t2d)
+            deep_tex = dest / "docs" / "sub" / "a" / "main.tex"
+            deep_tex.parent.mkdir(parents=True)
+            deep_tex.write_text("\\section{测试}\n", encoding="utf-8")
+            self.assertEqual(t2d._resolve_project_root(deep_tex), dest.resolve())
 
 
 if __name__ == "__main__":

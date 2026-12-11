@@ -282,6 +282,11 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     docx_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "docx", [])]
     if not docx_files:
+        docx_files = ctx.targets(NAME)
+    if not docx_files:
+        reason = "未指定 --docx 且未配置 lint_config.json targets.docx"
+        ctx.mark_skipped(NAME, reason)
+        print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings
     for p in docx_files:
         iss, warn = _lint_single_docx(p, ctx)

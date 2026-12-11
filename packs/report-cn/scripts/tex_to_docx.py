@@ -188,6 +188,17 @@ end
 """
 
 
+def _resolve_project_root(tex_path: Path) -> Path:
+    script_root = Path(__file__).resolve().parent.parent
+    if (script_root / "AGENTS.md").is_file():
+        return script_root
+    cur = tex_path.resolve().parent
+    for cand in (cur, *cur.parents):
+        if (cand / "AGENTS.md").is_file():
+            return cand
+    return Path.cwd()
+
+
 def _run_cmd(cmd: list[str], cwd: Path) -> None:
     res = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
@@ -206,6 +217,8 @@ def convert_tex_to_docx(
     toc: bool = True,
     polish: bool = True,
     pandoc_exe: str | None = None,
+    track: str | None = None,
+    project_root: Path | None = None,
 ) -> dict[str, int]:
     pandoc = pandoc_exe or shutil.which("pandoc")
     if not pandoc:
@@ -216,9 +229,10 @@ def convert_tex_to_docx(
             print(f"[WARN] 样式模板缺少以下样式（将回退默认值）: {missing}")
 
     if with_pdf and pdf_out is not None:
-        track = os.environ.get("AI_TRACK", "").strip()
-        tmp_base = tex_path.resolve().parent.parent / ".ai-tmp"
-        tmp_tex_dir = (tmp_base / track / "tex_build") if track else (tmp_base / "tex_build")
+        eff_track = (track if track is not None else os.environ.get("AI_TRACK", "")).strip()
+        root_dir = project_root or _resolve_project_root(tex_path)
+        tmp_base = root_dir / ".ai-tmp"
+        tmp_tex_dir = (tmp_base / eff_track / "tex_build") if eff_track else (tmp_base / "tex_build")
         tmp_tex_dir.mkdir(parents=True, exist_ok=True)
         latexmk = shutil.which("latexmk")
         if latexmk:
@@ -277,12 +291,16 @@ def main() -> int:
     ap.add_argument("--no-toc", action="store_true", help="不自动生成目录")
     ap.add_argument("--no-polish", action="store_true", help="跳过 docx_polish 后处理精修")
     ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在输出文件")
+    ap.add_argument("--track", default=os.environ.get("AI_TRACK", ""), help="可选：并行轨道名（默认读 AI_TRACK）")
     ap.add_argument("--pandoc", help="显式指定 pandoc 可执行文件路径")
     args = ap.parse_args()
 
+    tex_resolved = args.tex.resolve()
+    project_root = _resolve_project_root(tex_resolved)
+    outdir = args.outdir if args.outdir.is_absolute() else (project_root / args.outdir)
     stamp = args.name or datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
-    out_docx = args.out or (args.outdir / f"{stamp}_{args.tex.stem}.docx")
-    pdf_out = args.outdir / f"{stamp}_{args.tex.stem}.pdf"
+    out_docx = (args.out.resolve() if args.out.is_absolute() else (project_root / args.out).resolve()) if args.out else (outdir / f"{stamp}_{args.tex.stem}.docx")
+    pdf_out = outdir / f"{stamp}_{args.tex.stem}.pdf"
     if not args.overwrite and out_docx.exists():
         print(f"[FAIL] 输出文件已存在（传 --overwrite 允许覆盖）: {out_docx}", file=sys.stderr)
         return 1
@@ -290,7 +308,7 @@ def main() -> int:
     tpl_path = args.template.resolve() if args.template else None
     if tpl_path is None:
         tpl_names = ("样式模板.docx", "style.docx")
-        cand_dirs = (Path("docs/templates"), args.tex.resolve().parent.parent / "docs" / "templates")
+        cand_dirs = (project_root / "docs" / "templates", tex_resolved.parent.parent / "docs" / "templates")
         for d in cand_dirs:
             for nm in tpl_names:
                 cand = d / nm
@@ -302,7 +320,7 @@ def main() -> int:
                 break
 
     stats = convert_tex_to_docx(
-        tex_path=args.tex.resolve(),
+        tex_path=tex_resolved,
         out_docx=out_docx.resolve(),
         template_path=tpl_path,
         bib_path=args.bib.resolve() if args.bib else None,
@@ -313,6 +331,8 @@ def main() -> int:
         toc=not args.no_toc,
         polish=not args.no_polish,
         pandoc_exe=args.pandoc,
+        track=args.track,
+        project_root=project_root,
     )
     problems = audit_ooxml(out_docx)
     print(f"[OK] 生成完成 -> {out_docx}: {stats}")

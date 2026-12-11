@@ -7,10 +7,10 @@
 ## 核心设计特点
 
 - **通用底座 + 能力包 v2 组合**：`template/` 只保留领域无关的治理规范、轻量容器底座与插件化质检调度器；能力包（`packs/sci-compute/` 科研计算绘图、`packs/report-cn/` 中文报告/论文/PPT 交付）通过 `compose.<pack>.yml` 片段与 `managed_files`/`seed_files` 清单注入，支持多包冲突检测。
-- **插件化质检与硬门禁**：`ai_src/lint.py` 支持各 `check_*.py` 自注册 CLI 参数及 `--json` 输出；`check_governance.py` 机检 Part A 🔒 哈希防篡改、B4/B5 上限、`decisions.md` 结构、`topics/` 前缀与孤儿文件、桥接文件及 `.gitignore` 密钥规则。
-- **声明式双层共用镜像 + 级联哈希校验 + 可组合入口**：共用层封顶两级（`common-ai-base:0.2` 与 `common-ai-report:0.2`），`docker_ctl.py` 级联校验父层与当前层内容哈希自动触发重建，支持 `freeze-base` 导出锁文件、linked `git worktree` 自动隔离容器名及 Linux `HOST_UID`/`HOST_GID` 映射；容器通过 `/etc/kit-entrypoint.d/*.sh` 顺序执行各能力包启动脚本。
-- **串并双模 + `task_ctl.py` + `lint --brief`**：`lint.py --brief` 一键输出开工快照；`task_ctl.py` 提供开卡、跨 worktree 文件边界碰撞检测（含中文路径支持）与收口归档；`log_tool.py --track` 默认延迟渲染 `changelog.md` 防止合并冲突（配 `ai_docs/.gitattributes` `merge=union`）；`lint.py --install-hook` 一键安装 Git `pre-commit` 自动门禁。
-- **可控升级与存量接管**：`ai_docs/kit_manifest.json` 记录模板基线与受管文件哈希，通过 `scripts/upgrade_project.py` 安全升级（默认阻断脏工作区，支持 `--add-pack` / `--remove-pack` / `--adopt` 接管无清单存量项目）。
+- **插件化质检与硬门禁**：`ai_src/lint.py` 支持各 `check_*.py` 自注册 CLI 参数、`lint_config.json` 默认 `targets` 与 `--json` 输出；缺失启用模块或零实际执行直接阻断，杜绝假绿灯；`check_governance.py` 机检 Part A 🔒 哈希防篡改、B4/B5 上限、`decisions.md` 结构、`topics/` 前缀与孤儿文件、桥接文件、`.gitignore` 密钥规则及待合并冲突。
+- **声明式双层共用镜像 + 级联哈希校验 + 统一执行入口**：共用层封顶两级（`common-ai-base:0.3` 与 `common-ai-report:0.3`），`docker_ctl.py` 级联校验父层与当前层内容哈希，提供 `exec`（自动隔离 linked `git worktree` 容器并透传 `AI_TRACK`）与 `freeze` / `freeze-base` 锁依赖导出；容器通过 `/etc/kit-entrypoint.d/*.sh` 顺序执行各能力包启动脚本。
+- **串并双模 + `task_ctl.py` + `lint --brief`**：`lint.py --brief` 一键输出开工快照（含 `topics/task-*.md` 进度与漏记提醒）；`task_ctl.py` 提供精确路径匹配、跨 worktree 文件边界碰撞检测、`--staged` 暂存区校验、`prune`/`drop` 清理僵死卡与收口归档；`log_tool.py --track` 默认延迟渲染 `changelog.md`（配 `ai_docs/.gitattributes` `merge=union`）；`lint.py --install-hook` 一键安装 Git `pre-commit` 自动门禁。
+- **可控升级与存量接管**：`ai_docs/kit_manifest.json` 记录模板基线、三类文件所有权与受管哈希，通过 `scripts/upgrade_project.py` 安全升级（带写入失败回滚；存在 `.new` 冲突时返回退出码 `2` 并记录 `pending_conflicts`；支持 `--add-pack` / `--remove-pack` / `--adopt`）。
 
 ## 目录结构
 
@@ -26,10 +26,10 @@
 ├── tests/
 │   └── test_template.py      # 纯标准库回归测试套件（验证外层、底座、能力包、派生与升级）
 ├── packs/
-│   ├── sci-compute/          # 科学计算、数据分析与科研绘图能力包（轻量，复用 common-ai-base:0.1）
+│   ├── sci-compute/          # 科学计算、数据分析与科研绘图能力包（轻量，复用 common-ai-base:0.3）
 │   │   └── pack.json         # 声明 NumPy/SciPy/Pandas/Matplotlib 等增量包、计算/绘图日志标签与规范
 │   └── report-cn/            # 中文技术报告 / LaTeX / Word / PPT 交付与去 AI 化自检能力包
-│       ├── pack.json         # 能力包声明清单（schema v2，common-ai-report:0.1）
+│       ├── pack.json         # 能力包声明清单（schema v2，common-ai-report:0.3）
 │       ├── docker/           # Dockerfile.report / requirements.report.txt / entrypoint-fonts.sh / compose.report-cn.yml / empty_fonts/
 │       ├── checks/           # _doc_common.py / terms/general.json / check_markdown / check_tex / check_docx / check_pptx
 │       ├── scripts/          # render_preview.py / docx_template.py / docx_ooxml.py / docx_polish.py / tex_to_docx.py / latex_to_omml.py
@@ -51,7 +51,7 @@
 # 查看可用能力包
 python scripts/create_project.py --list-packs
 
-# 1. 默认派生：纯净通用轻量底座（common-ai-base:0.2），适用于通用软件与 AI 工程项目
+# 1. 默认派生：纯净通用轻量底座（common-ai-base:0.3），适用于通用软件与 AI 工程项目
 python scripts/create_project.py --dest D:\Projects\my_tool --name my_tool --container my_tool_box --title "我的工程项目"
 
 # 2. 科研计算绘图 / 中文报告全套能力包（sci-compute + report-cn）

@@ -20,9 +20,11 @@
 - ⚠️ [M][#arch][#docs][breaking] 2026-12-11 17:27 · Antigravity · 将 packs/doc-cn 拆分为 sci-compute（科学计算绘图）与 report-cn（中文报告/论文/PPT交付）（refs: D011）
 - [M][#arch][#tools][deliver] 2026-12-11 17:48 · Antigravity · 定版发布 v0.1.0：完成全量缺陷与硬编码清查、样式模板视觉核验及版本号归零定基（refs: D012）
 - ⚠️ [M][#arch][#tools][breaking] 2026-12-11 19:55 · Antigravity · 发布 v0.2.0：通用轻量默认底座、worktree/级联哈希修复、--brief 快照、TOOLS 分区与词表去领域化（refs: D013）
+- [M][#arch][#tools][feat] 2026-12-11 20:51 · Antigravity · 发布 v0.3.0：修复质检/并行/升级误放行，新增 docker_ctl exec/freeze 并统一三类所有权与写作分层（refs: D014）
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#tools][#tests][fix] 2026-12-11 20:56 · Antigravity · 二轮架构加固：插件加载隔离、点路径与目录交集、升级冲突自愈及 docx 审计/幂等修复
 - [C][#tools][#docs][fix] 2026-12-11 20:03 · Antigravity · 修复 render_preview 并行锁、check_tex graphicspath/裸美元符过严与旧文案残留
 - [C][#tools][#docs][feat] 2026-12-11 17:44 · Antigravity · report-cn 新增 docx_template.py，一键生成可视化 Word 样式模板供 Pandoc 复用
 - [C][#tools][#docs][refine] 2026-12-11 17:33 · Antigravity · create_project 默认装配全部默认能力包，支持 none、自由多选与 -pack 排除语法
@@ -37,6 +39,5 @@
 - [C][#rules][#tools][refine] 2026-12-10 23:15 · Antigravity · 移除 banned_terms.txt 并合并至 lint_config.json，支持通用词频次阈值、白名单与上下文片段输出
 - [C][#arch][#docs][refine] 2026-12-10 23:02 · Antigravity · 扁平化 packs/doc-cn 目录为 docker/checks/scripts/specs，消除与业务 ai_src/ai_docs 撞名
 - [C][#arch][#docs][refine] 2026-12-10 22:53 · Antigravity · 移除 template_version.json，将模板基线版本标记内联至 AGENTS.md 文首只读区
-- [C][#tools][#docs][feat] 2026-12-10 22:48 · Antigravity · create_project.py 新增已有目录交互式存档至 legacy/ 与 AI 改造引导提示（保留 .git/）
 
-> 统计：总计 34 条（M=14, C=20）。
+> 统计：总计 36 条（M=15, C=21）。
