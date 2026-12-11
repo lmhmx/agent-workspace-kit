@@ -29,13 +29,20 @@ def register_args(parser: argparse.ArgumentParser) -> None:
 TEX_FORMAT_REDLINES: list[tuple[str, str]] = [
     (r"(?:[\u4e00-\u9fff]''|''[\u4e00-\u9fff])", "中文语境错位双单引号 ''"),
     (r"\\begin\{verbatim\}", "残留 verbatim 代码块"),
-    (r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+", "代码式科学计数法"),
+    (r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])", "代码式科学计数法"),
     (r"×", "Unicode 乘号 ×（请用 \\times）"),
     (r"^\s*\\(?:section|subsection|subsubsection)\*?\{[^}]*[（(][^}]*\}", "小节标题含括号"),
     (r"\\caption(?:\[[^\]]*\])?\{[^}]*（[^}]*\}", "图表题注含中文括号"),
     (r"[\u4e00-\u9fff]\s*---\s*[\u4e00-\u9fff]", "中文正文破折号 ---"),
     (r"\\!", "LaTeX 负空格 \\!（转 Word OMML 可能产生 U+200B 乱码框）"),
 ]
+
+
+def _strip_siunitx(line: str) -> str:
+    s = re.sub(r"\\num(?:\[[^\]]*\])?\{[^{}]*\}", "", line)
+    s = re.sub(r"\\(?:SI|qty)(?:\[[^\]]*\])?\{[^{}]*\}\{[^{}]*\}", "", s)
+    s = re.sub(r"\\ang(?:\[[^\]]*\])?\{[^{}]*\}", "", s)
+    return s
 
 
 def _strip_tex_comment(line: str) -> str:
@@ -72,9 +79,16 @@ def _strip_tex_for_paren_check(line: str) -> str:
     return s
 
 
-def _collect_tex_tree(tex_path: Path, root: Path, seen: set[Path] | None = None) -> tuple[list[Path], list[str]]:
+def _collect_tex_tree(
+    tex_path: Path,
+    root: Path,
+    seen: set[Path] | None = None,
+    entry_parent: Path | None = None,
+) -> tuple[list[Path], list[str]]:
     if seen is None:
         seen = set()
+    if entry_parent is None:
+        entry_parent = tex_path.parent
     resolved = tex_path.resolve()
     if resolved in seen or not tex_path.is_file():
         return [], []
@@ -82,7 +96,8 @@ def _collect_tex_tree(tex_path: Path, root: Path, seen: set[Path] | None = None)
     files: list[Path] = [tex_path]
     missing: list[str] = []
 
-    for raw_line in tex_path.read_text(encoding="utf-8").splitlines():
+    base_candidates = list(dict.fromkeys([tex_path.parent, entry_parent, root]))
+    for raw_line in tex_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = _strip_tex_comment(raw_line)
         if not line.strip():
             continue
@@ -91,7 +106,7 @@ def _collect_tex_tree(tex_path: Path, root: Path, seen: set[Path] | None = None)
             if not inc_ref:
                 continue
             found: Path | None = None
-            for base_dir in (tex_path.parent, root):
+            for base_dir in base_candidates:
                 cand = base_dir / inc_ref
                 if cand.is_file():
                     found = cand
@@ -104,7 +119,7 @@ def _collect_tex_tree(tex_path: Path, root: Path, seen: set[Path] | None = None)
             if found is None:
                 missing.append(inc_ref)
             else:
-                sub_files, sub_missing = _collect_tex_tree(found, root, seen)
+                sub_files, sub_missing = _collect_tex_tree(found, root, seen, entry_parent=entry_parent)
                 files.extend(sub_files)
                 missing.extend(sub_missing)
     return files, missing
@@ -129,14 +144,18 @@ def _scan_single_tex(
     root: Path,
     graphics_paths: list[Path] | None = None,
     forbid_dollar: bool = False,
+    has_chapter: bool = True,
 ) -> tuple[list[str], list[str], int, int]:
     issues: list[str] = []
     warnings: list[str] = []
-    txt = fp.read_text(encoding="utf-8")
+    txt = fp.read_text(encoding="utf-8-sig", errors="replace")
     raw_lines = txt.splitlines()
     lines = [_strip_tex_comment(l) for l in raw_lines]
 
-    pat = re.compile(r"^\s*\\(chapter|section|subsection|subsubsection)\*?\{(.*)\}")
+    pat = re.compile(r"^\s*\\(chapter|section|subsection|subsubsection|paragraph)\*?\{(.*)\}")
+    parent_lvl = "subsection" if has_chapter else "subsubsection"
+    child_lvl = "subsubsection" if has_chapter else "paragraph"
+    reset_lvls = ("chapter", "section", "subsection") if has_chapter else ("section", "subsection", "subsubsection")
     singletons: list[str] = []
     cur_sub: str | None = None
     cnt = 0
@@ -145,12 +164,12 @@ def _scan_single_tex(
         if not m:
             continue
         lvl, title = m.group(1), m.group(2)
-        if lvl in ("chapter", "section", "subsection"):
+        if lvl in reset_lvls:
             if cur_sub is not None and cnt == 1:
                 singletons.append(cur_sub)
-            cur_sub = f"L{ln}:{title[:24]}" if lvl == "subsection" else None
+            cur_sub = f"L{ln}:{title[:24]}" if lvl == parent_lvl else None
             cnt = 0
-        elif lvl == "subsubsection" and cur_sub is not None:
+        elif lvl == child_lvl and cur_sub is not None:
             cnt += 1
     if cur_sub is not None and cnt == 1:
         singletons.append(cur_sub)
@@ -175,7 +194,12 @@ def _scan_single_tex(
         issues.append(f"[TEX:{fp.name}] longtable 缺少 \\endfirsthead: L{missing_efh}")
 
     for pat_str, name in TEX_FORMAT_REDLINES:
-        hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, l)]
+        if name == "小节标题含括号":
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, _strip_tex_for_paren_check(l))]
+        elif name == "代码式科学计数法":
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, _strip_siunitx(l))]
+        else:
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, l)]
         if hits:
             issues.append(f"[TEX:{fp.name}] 格式红线 [{name}] 出现于 L{hits[:5]}")
 
@@ -194,22 +218,35 @@ def _scan_single_tex(
     if long_parens:
         warnings.append(f"[TEX:{fp.name}] 超长中文括号（≥25字）共 {len(long_parens)} 行（L{long_parens[:5]}）")
 
+    prose_blocks: list[tuple[int, str]] = []
+    cur_start: int | None = None
+    cur_parts: list[str] = []
+    for ln, l in enumerate(lines, 1):
+        s = l.strip()
+        if not s or s.startswith("\\") or "&" in s or "\\\\" in s:
+            if cur_start is not None:
+                prose_blocks.append((cur_start, "".join(cur_parts)))
+                cur_start, cur_parts = None, []
+            continue
+        if cur_start is None:
+            cur_start = ln
+        cur_parts.append(s)
+    if cur_start is not None:
+        prose_blocks.append((cur_start, "".join(cur_parts)))
+
     paren_chains = [
-        i for i, l in enumerate(lines, 1)
-        if l.strip()
-        and not l.strip().startswith(("\\", "其中", "式中"))
-        and "&" not in l and "\\\\" not in l
-        and _strip_tex_for_paren_check(l).count("（") >= 4
+        ln for ln, blk in prose_blocks
+        if not blk.startswith(("其中", "式中")) and _strip_tex_for_paren_check(blk).count("（") >= 4
     ]
     if paren_chains:
-        warnings.append(f"[TEX:{fp.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 行（L{paren_chains[:5]}）")
+        warnings.append(f"[TEX:{fp.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 段（L{paren_chains[:5]}）")
 
     long_paras = [
-        i for i, l in enumerate(lines, 1)
-        if l.strip() and not l.strip().startswith("\\") and cjk_char_len(_strip_tex_for_paren_check(l)) > 350
+        ln for ln, blk in prose_blocks
+        if cjk_char_len(_strip_tex_for_paren_check(blk)) > 350
     ]
     if long_paras:
-        warnings.append(f"[TEX:{fp.name}] 超长自然段（>350字）共 {len(long_paras)} 行（L{long_paras[:5]}）")
+        warnings.append(f"[TEX:{fp.name}] 超长自然段（>350字）共 {len(long_paras)} 段（L{long_paras[:5]}）")
 
     isolated = [
         i for i, l in enumerate(lines, 1)
@@ -281,8 +318,13 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         total_figs = 0
         total_tables = 0
         graphics_paths = _collect_graphics_paths(tree_files, tp.parent, ctx.root)
+        has_chapter = any(
+            re.search(r"^\s*\\chapter\*?\{|\\documentclass(?:\[[^\]]*\])?\{[^}]*(?:rep|book)\}", _strip_tex_comment(raw_l))
+            for fp in tree_files
+            for raw_l in fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        )
         for fp in tree_files:
-            for ln, raw_line in enumerate(fp.read_text(encoding="utf-8").splitlines(), 1):
+            for ln, raw_line in enumerate(fp.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
                 line = _strip_tex_comment(raw_line)
                 if line.strip():
                     refs.update(re.findall(r"\\(?:eq)?ref\{([^}]+)\}", line))
@@ -291,14 +333,19 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
             if r_fp not in seen_checked:
                 seen_checked.add(r_fp)
                 f_iss, f_warn, figs, tbls = _scan_single_tex(
-                    fp, tp.parent, ctx.root, graphics_paths=graphics_paths, forbid_dollar=forbid_dollar
+                    fp,
+                    tp.parent,
+                    ctx.root,
+                    graphics_paths=graphics_paths,
+                    forbid_dollar=forbid_dollar,
+                    has_chapter=has_chapter,
                 )
                 issues.extend(f_iss)
                 warnings.extend(f_warn)
                 total_figs += figs
                 total_tables += tbls
 
-        t_iss, t_warn = check_terms_in_units(f"[TEX:{tp.name}]", tree_units, ctx)
+        t_iss, t_warn = check_terms_in_units(f"[TEX:{tp.name}]", tree_units, ctx, check_name=NAME)
         issues.extend(t_iss)
         warnings.extend(t_warn)
 

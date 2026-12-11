@@ -28,6 +28,16 @@ from typing import Callable, Mapping
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def detect_host_fonts_dir(
     system: str | None = None,
     env: Mapping[str, str] | None = None,
@@ -71,24 +81,27 @@ def read_docker_env(root: Path) -> dict[str, str]:
     result: dict[str, str] = {}
     if not env_path.is_file():
         return result
-    for raw in env_path.read_text(encoding="utf-8").splitlines():
+    for raw in env_path.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        result[k.strip()] = v.strip()
+        k, v = k.strip(), v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            v = v[1:-1]
+        result[k] = v
     return result
 
 
 def detect_worktree_suffix(root: Path) -> str | None:
-    """若当前处于 linked git worktree（.git 为文件而非目录），返回规范化的短后缀用于隔离容器。"""
+    """若当前处于 linked git worktree（.git 为文件而非目录），返回规范化且防碰撞的短后缀用于隔离容器与镜像。"""
     git_entry = root / ".git"
     if not git_entry.is_file():
         return None
+    digest = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:6]
     raw = re.sub(r"[^a-z0-9_-]+", "-", root.name.lower()).strip("-_")
-    if not raw:
-        raw = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:8]
-    return f"wt_{raw[:20]}"
+    prefix = f"{raw[:14]}-" if raw else ""
+    return f"wt_{prefix}{digest}"
 
 
 def _read_base_compose_names(root: Path) -> tuple[str | None, str | None]:
@@ -120,11 +133,24 @@ def resolve_container_name(root: Path) -> str | None:
 
 
 def resolve_project_image(root: Path) -> str | None:
+    env_data = read_docker_env(root)
+    if env_data.get("PROJECT_IMAGE"):
+        return env_data["PROJECT_IMAGE"]
     compose_path = root / ".docker" / "docker-compose.yml"
     if not compose_path.is_file():
         return None
     m_img = re.search(r"^\s*image:\s*(\S+)", compose_path.read_text(encoding="utf-8"), re.MULTILINE)
-    return m_img.group(1).strip() if m_img else None
+    if not m_img:
+        return None
+    img = m_img.group(1).strip()
+    m_def = re.match(r"^\$\{PROJECT_IMAGE:-([^}]+)\}$", img)
+    if m_def:
+        img = m_def.group(1).strip()
+    suffix = detect_worktree_suffix(root)
+    if suffix:
+        repo_part = img.rsplit(":", 1)[0] if ":" in img else img
+        return f"{repo_part}:{suffix}"
+    return img
 
 
 def _resolve_active_track_for_root(root: Path, env_map: Mapping[str, str]) -> str:
@@ -175,6 +201,7 @@ def write_docker_env(
     fonts_dir: str | None = None,
     uid_gid: tuple[int, int] | None = None,
     container_name: str | None = None,
+    project_image: str | None = None,
 ) -> Path:
     """将自动探测变量合并写入 .docker/.env，保留用户手动配置的 APT_MIRROR / PIP_INDEX_URL 等变量。"""
     env_path = root / ".docker" / ".env"
@@ -187,6 +214,8 @@ def write_docker_env(
         data["HOST_GID"] = str(uid_gid[1])
     if container_name:
         data["CONTAINER_NAME"] = container_name
+    if project_image:
+        data["PROJECT_IMAGE"] = project_image
     lines = ["# AUTO-GENERATED/UPDATED by docker_ctl.py / create_project.py (machine-local, gitignored)"]
     for k, v in data.items():
         lines.append(f"{k}={v}")
@@ -206,7 +235,7 @@ def discover_compose_files(root: Path) -> list[Path]:
     manifest_path = root / "ai_docs" / "kit_manifest.json"
     if manifest_path.is_file():
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
             pack_order = list(manifest.get("packs", {}).keys())
         except Exception:
             pack_order = []
@@ -241,7 +270,7 @@ def load_base_stack(root: Path) -> list[dict]:
     stack_path = root / ".docker" / "base" / "stack.json"
     if not stack_path.is_file():
         return []
-    data = json.loads(stack_path.read_text(encoding="utf-8"))
+    data = json.loads(stack_path.read_text(encoding="utf-8-sig"))
     return list(data.get("layers", []))
 
 
@@ -287,14 +316,22 @@ def _build_arg_flags(root: Path) -> list[str]:
     return flags
 
 
-def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
+def ensure_base_images_with_state(root: Path, force_rebuild: bool = False) -> tuple[int, bool]:
     layers = load_base_stack(root)
     base_dir = root / ".docker" / "base"
     build_args = _build_arg_flags(root)
     parent_hash = ""
-    for layer in layers:
+    rebuilt_any = False
+    for idx, layer in enumerate(layers):
         image = layer["image"]
         dockerfile = base_dir / layer["dockerfile"]
+        if idx > 0 and dockerfile.is_file():
+            m_from = re.search(r"^\s*FROM\s+(\S+)", dockerfile.read_text(encoding="utf-8-sig"), re.MULTILINE)
+            if m_from and m_from.group(1) != layers[idx - 1]["image"]:
+                print(
+                    f"[WARN] {dockerfile.name} FROM {m_from.group(1)} 与 stack.json 上层 {layers[idx - 1]['image']} 不一致",
+                    file=sys.stderr,
+                )
         expected_hash = compute_layer_hash(base_dir, layer, parent_hash=parent_hash)
         parent_hash = expected_hash
         if not force_rebuild:
@@ -302,6 +339,8 @@ def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
                 ["docker", "image", "inspect", "--format", '{{index .Config.Labels "template.content_hash"}}', image],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if chk.returncode == 0:
@@ -315,7 +354,7 @@ def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
                 )
         if not dockerfile.is_file():
             print(f"[FAIL] 缺少基础镜像 Dockerfile: {dockerfile}", file=sys.stderr)
-            return 1
+            return 1, rebuilt_any
         hashed_tag = f"{image}-{expected_hash}"
         print(f"[INFO] 正在构建共用基础镜像 {image} (tag={hashed_tag}, 来自 {dockerfile.name})...")
         cmd = [
@@ -329,8 +368,14 @@ def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
         ]
         res = subprocess.run(cmd, cwd=str(root), check=False)
         if res.returncode != 0:
-            return res.returncode
-    return 0
+            return res.returncode, rebuilt_any
+        rebuilt_any = True
+    return 0, rebuilt_any
+
+
+def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
+    rc, _ = ensure_base_images_with_state(root, force_rebuild=force_rebuild)
+    return rc
 
 
 def _compose_cmd(root: Path, *extra: str) -> list[str]:
@@ -404,6 +449,8 @@ def _cmd_freeze_base(args: argparse.Namespace) -> int:
             ["docker", "run", "--rm", image, "pip", "freeze"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if res.returncode != 0:
@@ -420,24 +467,32 @@ def _cmd_freeze_base(args: argparse.Namespace) -> int:
 
 def _cmd_up(args: argparse.Namespace) -> int:
     root = args.root.resolve()
-    rc = ensure_base_images(root, force_rebuild=False)
+    rc, base_rebuilt = ensure_base_images_with_state(root, force_rebuild=False)
     if rc != 0:
         return rc
     fonts_dir = detect_host_fonts_dir() if compose_needs_host_fonts(root) else None
     uid_gid = detect_host_uid_gid()
     isolated_cnt: str | None = None
+    isolated_img: str | None = None
     suffix = detect_worktree_suffix(root)
     if suffix:
         _, base_cnt = _read_base_compose_names(root)
         if base_cnt:
             isolated_cnt = f"{base_cnt}_{suffix}"
-    env_path = write_docker_env(root, fonts_dir=fonts_dir, uid_gid=uid_gid, container_name=isolated_cnt)
+        isolated_img = resolve_project_image(root)
+    env_path = write_docker_env(
+        root,
+        fonts_dir=fonts_dir,
+        uid_gid=uid_gid,
+        container_name=isolated_cnt,
+        project_image=isolated_img,
+    )
     if isolated_cnt:
-        print(f"[INFO] 检测到 git worktree，已自动隔离容器名: {isolated_cnt}")
+        print(f"[INFO] 检测到 git worktree，已自动隔离容器名: {isolated_cnt} (镜像: {isolated_img or 'default'})")
     if fonts_dir:
         print(f"[INFO] 探测字体目录: {fonts_dir} -> {env_path}")
 
-    if args.build:
+    if args.build or base_rebuilt:
         build_cmd = _compose_cmd(root, "build", *_build_arg_flags(root))
         b_res = subprocess.run(build_cmd, cwd=str(root), check=False)
         if b_res.returncode != 0:
@@ -450,6 +505,8 @@ def _cmd_add_pkg(args: argparse.Namespace) -> int:
     target, added = add_packages(root, args.packages, is_apt=args.apt)
     if added:
         print(f"[OK] 已写入 {target.relative_to(root)}: {added}")
+        if not args.apt and (root / ".docker" / "requirements.lock").is_file():
+            print("[WARN] 检测到 .docker/requirements.lock 已存在；容器重建后请运行 python ai_src/docker_ctl.py freeze 刷新锁文件。")
     else:
         print(f"[INFO] 所传包均已存在于 {target.relative_to(root)}")
     if args.no_build:
@@ -484,6 +541,8 @@ def _cmd_exec(args: argparse.Namespace) -> int:
         ["docker", "inspect", "-f", "{{.State.Running}}", cname],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if chk.returncode != 0 or chk.stdout.strip().lower() != "true":
@@ -509,6 +568,8 @@ def _cmd_freeze(args: argparse.Namespace) -> int:
         ["docker", "run", "--rm", image, "pip", "freeze"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if res.returncode != 0:
@@ -563,6 +624,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    _configure_stdio()
     ap = build_parser()
     args = ap.parse_args()
     return args.func(args)

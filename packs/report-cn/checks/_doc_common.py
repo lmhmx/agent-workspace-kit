@@ -26,7 +26,7 @@ def load_general_terms() -> list[str]:
     if not terms_path.is_file():
         return list(_DEFAULT_AI_TERMS)
     try:
-        data = json.loads(terms_path.read_text(encoding="utf-8"))
+        data = json.loads(terms_path.read_text(encoding="utf-8-sig"))
         terms: list[str] = []
         for group in data.get("categories", {}).values():
             terms.extend(str(x).strip() for x in group if str(x).strip())
@@ -39,7 +39,7 @@ def load_general_terms() -> list[str]:
 AI_BANNED_TERMS: list[str] = load_general_terms()
 PROJECT_BANNED_TERMS: list[str] = []
 
-SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+")
+SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
 ISOLATED_YANJIU_RE = re.compile(r"[，。；]研究(?:通过|固定|采用|同步|将|对)")
 LONG_CN_PAREN_RE = re.compile(r"（[^（）]{25,}）")
 
@@ -59,7 +59,7 @@ def load_extra_banned(path: Path | None) -> list[str]:
         return []
     if not path.is_file():
         raise FileNotFoundError(f"额外禁用词文件不存在: {path}")
-    text = path.read_text(encoding="utf-8").strip()
+    text = path.read_text(encoding="utf-8-sig").strip()
     if not text:
         return []
     if path.suffix.lower() == ".json":
@@ -100,11 +100,15 @@ def _scan_units(units: list[tuple[str, str]], term: str, max_samples: int) -> tu
 
 
 def check_terms_in_units(
-    prefix: str, units: list[tuple[str, str]], ctx: LintContext, max_samples: int = 5
+    prefix: str,
+    units: list[tuple[str, str]],
+    ctx: LintContext,
+    max_samples: int = 5,
+    check_name: str | None = None,
 ) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
-    opts = ctx.options()
+    opts = ctx.options(check_name)
     ai_terms_level = str(opts.get("ai_terms_level", "warn")).lower()
     default_max = int(opts.get("ai_terms_max_count", 2))
     term_max_counts = {str(k): int(v) for k, v in opts.get("term_max_counts", {}).items()}

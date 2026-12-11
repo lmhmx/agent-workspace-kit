@@ -44,18 +44,26 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
             issues.append(f"Markdown 文件不存在: {md_path}")
             continue
 
-        lines = md_path.read_text(encoding="utf-8").splitlines()
-        in_code = False
+        lines = md_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        fence_char = ""
+        fence_len = 0
         active_lines: list[tuple[int, str]] = []
         for idx, line in enumerate(lines, 1):
-            if line.strip().startswith("```"):
-                in_code = not in_code
-                continue
-            if not in_code:
+            stripped = line.lstrip()
+            m_fence = re.match(r"^(`{3,}|~{3,})", stripped)
+            if m_fence:
+                tok = m_fence.group(1)
+                if not fence_char:
+                    fence_char, fence_len = tok[0], len(tok)
+                    continue
+                if tok[0] == fence_char and len(tok) >= fence_len and stripped[len(tok):].strip() == "":
+                    fence_char, fence_len = "", 0
+                    continue
+            if not fence_char:
                 active_lines.append((idx, re.sub(r"`[^`\n]+`", "", line)))
 
         units = [(f"L{i}", l) for i, l in active_lines]
-        t_iss, t_warn = check_terms_in_units(f"[MD:{md_path.name}]", units, ctx)
+        t_iss, t_warn = check_terms_in_units(f"[MD:{md_path.name}]", units, ctx, check_name=NAME)
         issues.extend(t_iss)
         warnings.extend(t_warn)
 
@@ -67,16 +75,34 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         if zwsp_hits:
             issues.append(f"[MD:{md_path.name}] 含零宽空格 U+200B 出现于 L{zwsp_hits[:5]}")
 
-        long_paras = [
-            i for i, l in active_lines
-            if l.strip() and not l.lstrip().startswith(("#", "|", "-", "*", ">")) and cjk_char_len(l) > 350
-        ]
-        if long_paras:
-            warnings.append(f"[MD:{md_path.name}] 超长自然段（>350字）共 {len(long_paras)} 行（L{long_paras[:5]}）")
+        prose_blocks: list[tuple[int, str]] = []
+        cur_start: int | None = None
+        cur_parts: list[str] = []
+        prev_ln = 0
+        for ln, l in active_lines:
+            s = l.strip()
+            is_non_prose = not s or s.startswith(("#", "|", "-", "*", ">")) or bool(re.match(r"^\d+\.\s", s))
+            if is_non_prose or (cur_start is not None and ln != prev_ln + 1):
+                if cur_start is not None:
+                    prose_blocks.append((cur_start, "".join(cur_parts)))
+                    cur_start, cur_parts = None, []
+                if is_non_prose:
+                    prev_ln = ln
+                    continue
+            if cur_start is None:
+                cur_start = ln
+            cur_parts.append(s)
+            prev_ln = ln
+        if cur_start is not None:
+            prose_blocks.append((cur_start, "".join(cur_parts)))
 
-        paren_chains = [i for i, l in active_lines if not l.lstrip().startswith("|") and l.count("（") >= 4]
+        long_paras = [ln for ln, blk in prose_blocks if cjk_char_len(blk) > 350]
+        if long_paras:
+            warnings.append(f"[MD:{md_path.name}] 超长自然段（>350字）共 {len(long_paras)} 段（L{long_paras[:5]}）")
+
+        paren_chains = [ln for ln, blk in prose_blocks if blk.count("（") >= 4]
         if paren_chains:
-            warnings.append(f"[MD:{md_path.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 行（L{paren_chains[:5]}）")
+            warnings.append(f"[MD:{md_path.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 段（L{paren_chains[:5]}）")
 
         long_parens = [i for i, l in active_lines if LONG_CN_PAREN_RE.search(l)]
         if long_parens:

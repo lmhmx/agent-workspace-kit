@@ -3,11 +3,11 @@
   "name": "report-cn",
   "version": "1.0.0",
   "default": false,
-  "requires_kit": ">=0.3.0",
+  "requires_kit": ">=0.4.0",
   "description": "中文技术报告、论文与演示文稿（LaTeX/Word/PPT/PDF）交付与去 AI 化自检能力包",
   "docker": {
     "base_layer": {
-      "image": "common-ai-report:0.3",
+      "image": "common-ai-report:0.4",
       "dockerfile": "docker/Dockerfile.report",
       "extra_files": [
         "docker/requirements.report.txt",

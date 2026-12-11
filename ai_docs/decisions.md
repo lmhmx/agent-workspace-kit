@@ -53,13 +53,13 @@
 ## D009
 
 - **日期**：2026-12-11
-- **决策**：升级至 `v0.4.0`（`docker_series="0.4"`）：新增 `ai_docs/kit_manifest.json`、公共引擎 `scripts/kit_common.py` 与 `scripts/upgrade_project.py`（支持 `--adopt`/`--add-pack`）；`lint.py` 改为插件自注册参数并支持 `--json`；`check_governance.py` 补全 Part A 防篡改/B4-B5/decisions/topics/桥接文件/`.gitignore` 门禁；新增 `task_ctl.py` 跨 worktree 任务卡闭环；`docker_ctl.py` 引入内容哈希与多 `compose.<pack>.yml` 片段编排；可选 `--bridges`（默认关闭）。
+- **决策**：升级至 `v0.4.0`（`docker_series="0.4"`）：新增 `ai_docs/kit_manifest.json`、公共引擎 `scripts/kit_common.py` 与 `scripts/upgrade_project.py`（支持 `--adopt`/`--add-pack`）；`lint.py` 改为插件自注册参数并支持 `--json`；`check_governance.py` 补全 Part A 防篡改/B4-B5/decisions/topics/桥接文件/`.gitignore` 门禁；新增 `task_ctl.py` 跨 worktree 任务卡闭环；`docker_ctl.py` 引入内容哈希与多 `compose.<pack>.yml` 片段编排；可选 `--bridges`（默认关闭）。（清零前内部迭代号，已被 D012 替代）
 - **原因**：消除底座与能力包耦合、补齐硬门禁与并行闭环、让派生项目可安全升级上游基线并提升跨平台容器复现性。
 
 ## D010
 
 - **日期**：2026-12-11
-- **决策**：升级至 `v0.5.0`（`docker_series="0.5"`）：基础镜像引入 `/etc/kit-entrypoint.d/*.sh` 可组合入口（`doc-cn` 改用 `10-fonts.sh`，不再覆写 `command:`）；`docker_ctl.py` 新增 `freeze-base` 锁文件导出；`lint.py` 新增 `--install-hook`/`--uninstall-hook` 管理 Git `pre-commit` 门禁；`upgrade_project.py` 新增 `--remove-pack` 与脏工作区保护；`template/README.md` 补齐人类操作速查并新增可选 `tests/test_docker_smoke.py`。
+- **决策**：升级至 `v0.5.0`（`docker_series="0.5"`）：基础镜像引入 `/etc/kit-entrypoint.d/*.sh` 可组合入口（`doc-cn` 改用 `10-fonts.sh`，不再覆写 `command:`）；`docker_ctl.py` 新增 `freeze-base` 锁文件导出；`lint.py` 新增 `--install-hook`/`--uninstall-hook` 管理 Git `pre-commit` 门禁；`upgrade_project.py` 新增 `--remove-pack` 与脏工作区保护；`template/README.md` 补齐人类操作速查并新增可选 `tests/test_docker_smoke.py`。（清零前内部迭代号，已被 D012 替代）
 - **原因**：解决多能力包启动命令互斥、门禁全靠自觉、依赖锁无导出入口、能力包无法卸载与缺乏真实容器冒烟验证等结构性短板。
 
 ## D011
@@ -85,3 +85,9 @@
 - **日期**：2026-12-11
 - **决策**：发布 `v0.3.0`（`docker_series="0.3"`）：消除 `lint.py`/`task_ctl.py`/`upgrade_project.py` 误放行（缺失模块报错、零执行阻断、`targets` 默认目标、精确 glob 与 `--staged`/`prune`/`drop`、冲突返回码 `2` 与写入回滚）；新增 `docker_ctl.py exec/freeze` 与非 root 字体缓存修复；统一三类文件所有权、授权延续、验收交接与写作 L1–L3 分层。
 - **原因**：确保质检与升级结果可信、彻底打通 `git worktree` 隔离执行与门禁闭环，并降低日常协作摩擦。
+
+## D015
+
+- **日期**：2026-12-11
+- **决策**：发布 `v0.4.0`（`docker_series="0.4"`）：门禁全面 fail-closed 与 pre-commit 钩子前置阻断、统一 UTF-8/BOM 编码、worktree 镜像标签与容器防碰撞隔离、`requirements.lock` 约束补装、`upgrade_project` 安全 `--adopt`/`--resolve`/未登记冲突保护，及 `report-cn` 预览/OOXML/TeX/PPTX 缺陷清零。
+- **原因**：封堵跨平台编码、静默放行与升级覆盖等结构性漏洞，使质检、并行协作与文档交付链路全量可信。

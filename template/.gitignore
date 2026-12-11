@@ -1,5 +1,6 @@
-# AI 临时目录
+# AI 临时目录与升级冲突文件
 .ai-tmp/
+*.new
 
 # Python
 __pycache__/

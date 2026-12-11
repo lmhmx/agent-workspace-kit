@@ -28,21 +28,36 @@ TRACK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$")
 BJ_TZ = timezone(timedelta(hours=int(os.environ.get("KIT_TZ_OFFSET", "8"))))
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _shared_state_dir(root: Path) -> Path:
     """若处于 Git 仓库/worktree 中，使用所有 worktree 共享的 <git-common-dir>/kit/。"""
     if (root / ".git").exists():
-        res = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            common = Path(res.stdout.strip())
-            if not common.is_absolute():
-                common = (root / common).resolve()
-            return common / "kit"
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", "--git-common-dir"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                common = Path(res.stdout.strip())
+                if not common.is_absolute():
+                    common = (root / common).resolve()
+                return common / "kit"
+        except OSError:
+            pass
     return root / ".ai-tmp" / "kit"
 
 
@@ -51,15 +66,24 @@ def _state_lock(state_dir: Path, timeout: float = 5.0):
     state_dir.mkdir(parents=True, exist_ok=True)
     lock_path = state_dir / ".task.lock"
     deadline = time.monotonic() + timeout
-    fd: int | None = None
+    token = f"{os.getpid()}:{time.time_ns()}"
     while True:
         try:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, token.encode("utf-8"))
+            finally:
+                os.close(fd)
             break
         except FileExistsError:
             try:
                 if time.time() - lock_path.stat().st_mtime > 60.0:
-                    lock_path.unlink(missing_ok=True)
+                    stale_path = state_dir / f".task.lock.stale.{os.getpid()}.{time.time_ns()}"
+                    try:
+                        os.replace(str(lock_path), str(stale_path))
+                        stale_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                     continue
             except OSError:
                 pass
@@ -69,9 +93,11 @@ def _state_lock(state_dir: Path, timeout: float = 5.0):
     try:
         yield
     finally:
-        if fd is not None:
-            os.close(fd)
-        lock_path.unlink(missing_ok=True)
+        try:
+            if lock_path.is_file() and lock_path.read_text(encoding="utf-8", errors="ignore").strip() == token:
+                lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _norm_pattern(pat: str) -> str:
@@ -124,7 +150,14 @@ def _glob_to_regex(pat: str) -> re.Pattern[str]:
 
 
 def _has_wildcard(seg: str) -> bool:
-    return any(ch in seg for ch in ("*", "?", "["))
+    return any(ch in seg for ch in ("*", "?"))
+
+
+def _looks_like_file_literal(norm_pat: str) -> bool:
+    if not norm_pat or _has_wildcard(norm_pat):
+        return False
+    last = norm_pat.split("/")[-1]
+    return "." in last.lstrip(".")
 
 
 def _segment_glob_overlap(seg_a: str, seg_b: str) -> bool:
@@ -157,14 +190,27 @@ def _fixed_prefix_segs(segs: list[str]) -> list[str]:
 
 
 def _patterns_overlap(pat_a: str, pat_b: str) -> bool:
-    for a in _expand_double_star(_norm_pattern(pat_a)):
-        for b in _expand_double_star(_norm_pattern(pat_b)):
+    def _expand_for_overlap(p: str) -> list[str]:
+        norm = _norm_pattern(p)
+        out = _expand_double_star(norm)
+        if norm and not _has_wildcard(norm) and not _looks_like_file_literal(norm):
+            ds = f"{norm}/**"
+            if ds not in out:
+                out.append(ds)
+        return out
+
+    for a in _expand_for_overlap(pat_a):
+        for b in _expand_for_overlap(pat_b):
             if not a or not b:
                 continue
             if a == b:
                 return True
             if _path_matches_patterns(a, [b]) or _path_matches_patterns(b, [a]):
                 return True
+            if _looks_like_file_literal(a) and not _looks_like_file_literal(b):
+                continue
+            if _looks_like_file_literal(b) and not _looks_like_file_literal(a):
+                continue
 
             segs_a = a.split("/")
             segs_b = b.split("/")
@@ -213,7 +259,7 @@ def _path_matches_patterns(rel_path: str, patterns: list[str]) -> bool:
 
 
 def _parse_task_card(card_path: Path) -> dict:
-    txt = card_path.read_text(encoding="utf-8")
+    txt = card_path.read_text(encoding="utf-8-sig")
     meta: dict[str, object] = {"track": card_path.stem, "files": [], "tool": "", "status": "active", "started": ""}
     lines = txt.splitlines()
     if lines and lines[0].strip() == "---":
@@ -225,6 +271,8 @@ def _parse_task_card(card_path: Path) -> dict:
                 k, v = k.strip(), v.strip()
                 if k == "files":
                     meta["files"] = [x.strip() for x in v.split(",") if x.strip()]
+                elif k == "force_overlap":
+                    meta["force_overlap"] = v.lower() == "true"
                 else:
                     meta[k] = v
     return meta
@@ -235,7 +283,7 @@ def _load_registry(state_dir: Path) -> dict[str, dict]:
     if not reg_path.is_file():
         return {}
     try:
-        data = json.loads(reg_path.read_text(encoding="utf-8"))
+        data = json.loads(reg_path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -261,12 +309,14 @@ def _collect_all_active(root: Path, state_dir: Path) -> dict[str, dict]:
             meta = _parse_task_card(fp)
             track = str(meta.get("track") or fp.stem)
             entry = active.get(track, {})
+            resolved_wt = str(entry.get("worktree") or meta.get("worktree") or root)
             entry.update({
                 "track": track,
                 "files": meta.get("files") or entry.get("files", []),
                 "tool": meta.get("tool") or entry.get("tool", ""),
                 "started": meta.get("started") or entry.get("started", ""),
-                "worktree": str(root),
+                "worktree": resolved_wt,
+                "force_overlap": bool(entry.get("force_overlap") or meta.get("force_overlap")),
                 "local_card": str(fp.relative_to(root)),
             })
             active[track] = entry
@@ -286,12 +336,26 @@ def _cmd_new(args: argparse.Namespace) -> int:
         return 1
 
     card_path = root / "ai_docs" / "tasks" / f"{track}.md"
-    if card_path.exists() and not args.force:
-        print(f"[FAIL] 任务卡已存在: {card_path.relative_to(root)}（如需覆盖请传 --force）", file=sys.stderr)
-        return 1
-
     state_dir = _shared_state_dir(root)
     with _state_lock(state_dir):
+        if card_path.exists() and not args.force:
+            print(f"[FAIL] 任务卡已存在: {card_path.relative_to(root)}（如需覆盖请传 --force）", file=sys.stderr)
+            return 1
+
+        reg = _load_registry(state_dir)
+        if track in reg:
+            prev_wt = str(reg[track].get("worktree", ""))
+            try:
+                same_wt = bool(prev_wt) and Path(prev_wt).resolve() == root.resolve()
+            except OSError:
+                same_wt = prev_wt == str(root)
+            if prev_wt and not same_wt and not args.force:
+                print(
+                    f"[FAIL] 轨道 {track!r} 已在其他工作区激活 ({prev_wt})，请更换轨道名或传 --force",
+                    file=sys.stderr,
+                )
+                return 1
+
         active = _collect_all_active(root, state_dir)
         conflicts: list[str] = []
         for other_track, info in active.items():
@@ -305,15 +369,19 @@ def _cmd_new(args: argparse.Namespace) -> int:
             print(f"[FAIL] 文件边界与现有活跃任务卡冲突: {conflicts}", file=sys.stderr)
             return 1
 
+        force_overlap = bool(conflicts and args.force)
         now_ts = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M")
         tool_name = args.tool.strip() or "unspecified"
         card_path.parent.mkdir(parents=True, exist_ok=True)
+        extra_meta = "force_overlap: true\n" if force_overlap else ""
         content = (
             "---\n"
             f"track: {track}\n"
             f"tool: {tool_name}\n"
             "status: active\n"
             f"started: {now_ts}\n"
+            f"worktree: {root}\n"
+            f"{extra_meta}"
             f"files: {', '.join(files)}\n"
             "---\n\n"
             f"# 并行任务卡：{track}\n\n"
@@ -333,13 +401,13 @@ def _cmd_new(args: argparse.Namespace) -> int:
         )
         card_path.write_text(content, encoding="utf-8", newline="\n")
 
-        reg = _load_registry(state_dir)
         reg[track] = {
             "track": track,
             "tool": tool_name,
             "started": now_ts,
             "files": files,
             "worktree": str(root),
+            "force_overlap": force_overlap,
         }
         _save_registry(state_dir, reg)
 
@@ -371,9 +439,9 @@ def _parse_porcelain_path(line: str) -> str:
     return raw.replace("\\", "/")
 
 
-def _resolve_worktree_track(root: Path, active: dict[str, dict]) -> str:
+def _matching_worktree_tracks(root: Path, active: dict[str, dict]) -> list[str]:
     root_res = root.resolve()
-    matched = []
+    matched: list[str] = []
     for trk, info in active.items():
         wt = info.get("worktree", "")
         if not wt:
@@ -383,7 +451,45 @@ def _resolve_worktree_track(root: Path, active: dict[str, dict]) -> str:
                 matched.append(trk)
         except OSError:
             continue
+    return sorted(matched)
+
+
+def _resolve_worktree_track(root: Path, active: dict[str, dict]) -> str:
+    matched = _matching_worktree_tracks(root, active)
     return matched[0] if len(matched) == 1 else ""
+
+
+def _git_changed_paths(root: Path, staged: bool) -> tuple[list[str] | None, str]:
+    try:
+        if staged:
+            gs = subprocess.run(
+                ["git", "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--name-only", "-z"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if gs.returncode != 0:
+                return None, gs.stderr.strip() or f"git diff exited {gs.returncode}"
+            paths = [p.replace("\\", "/") for p in gs.stdout.split("\0") if p]
+            return paths, ""
+        gs = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall", "--no-renames", "-z"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if gs.returncode != 0:
+            return None, gs.stderr.strip() or f"git status exited {gs.returncode}"
+        paths = [entry[3:].replace("\\", "/") for entry in gs.stdout.split("\0") if len(entry) >= 4]
+        return paths, ""
+    except OSError as exc:
+        return None, str(exc)
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -395,41 +501,48 @@ def _cmd_check(args: argparse.Namespace) -> int:
     tracks = sorted(active)
     for i, ta in enumerate(tracks):
         for tb in tracks[i + 1:]:
+            forced = bool(active[ta].get("force_overlap") or active[tb].get("force_overlap"))
             for pa in active[ta].get("files", []):
                 for pb in active[tb].get("files", []):
                     if _patterns_overlap(pa, pb):
-                        issues.append(f"边界碰撞: {ta}({pa}) <-> {tb}({pb})")
+                        msg = f"边界碰撞: {ta}({pa}) <-> {tb}({pb})"
+                        if forced:
+                            print(f"[WARN] 已按 --force 豁免{msg}")
+                        else:
+                            issues.append(msg)
 
     target_track = (args.track or os.environ.get("AI_TRACK", "")).strip()
-    if not target_track:
-        target_track = _resolve_worktree_track(root, active)
+    staged_mode = bool(getattr(args, "staged", False))
+    if not target_track and active:
+        matched = _matching_worktree_tracks(root, active)
+        if len(matched) == 1:
+            target_track = matched[0]
+        elif len(matched) > 1:
+            issues.append(f"当前工作区存在多个活跃任务卡 {matched}，请通过 --track 或 AI_TRACK 指定当前轨道")
+        elif (root / ".git").exists():
+            changed_paths, git_err = _git_changed_paths(root, staged_mode)
+            if changed_paths is None:
+                issues.append(f"无法读取 Git 变更状态以校验任务边界: {git_err}")
+            else:
+                for rel in changed_paths:
+                    if rel in ("AGENTS.md", "ai_docs/decisions.md"):
+                        issues.append(f"并行禁止直接改动治理文档: {rel}")
+                        continue
+                    for ot_trk, ot_info in active.items():
+                        ot_files = ot_info.get("files", [])
+                        if ot_files and _path_matches_patterns(rel, ot_files):
+                            issues.append(
+                                f"未绑定轨道的改动命中其他活跃轨道 [{ot_trk}] 边界: {rel}"
+                            )
 
     if target_track:
         if target_track not in active:
             issues.append(f"未找到活跃任务卡: {target_track}")
         elif (root / ".git").exists():
-            if getattr(args, "staged", False):
-                gs = subprocess.run(
-                    ["git", "-c", "core.quotepath=false", "diff", "--cached", "--name-only"],
-                    cwd=str(root),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    check=False,
-                )
-                changed_paths = [l.strip().strip('"').replace("\\", "/") for l in gs.stdout.splitlines() if l.strip()] if gs.returncode == 0 else []
+            changed_paths, git_err = _git_changed_paths(root, staged_mode)
+            if changed_paths is None:
+                issues.append(f"无法读取 Git 变更状态以校验任务边界: {git_err}")
             else:
-                gs = subprocess.run(
-                    ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
-                    cwd=str(root),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    check=False,
-                )
-                changed_paths = [_parse_porcelain_path(l) for l in gs.stdout.splitlines() if len(l) >= 4] if gs.returncode == 0 else []
-
-            if gs.returncode == 0:
                 allowed = active[target_track].get("files", [])
                 exempt = (
                     f"ai_docs/tasks/{target_track}.md",
@@ -467,23 +580,10 @@ def _cmd_close(args: argparse.Namespace) -> int:
     txt = card_path.read_text(encoding="utf-8")
     meta = _parse_task_card(card_path)
     if (root / ".git").exists():
-        gs = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        if gs.returncode == 0:
+        changed_paths, _ = _git_changed_paths(root, staged=False)
+        if changed_paths:
             allowed = list(meta.get("files") or [])
-            dirty_in_scope: list[str] = []
-            for line in gs.stdout.splitlines():
-                if len(line) < 4:
-                    continue
-                rel = _parse_porcelain_path(line)
-                if allowed and _path_matches_patterns(rel, allowed):
-                    dirty_in_scope.append(rel)
+            dirty_in_scope = [rel for rel in changed_paths if allowed and _path_matches_patterns(rel, allowed)]
             if dirty_in_scope:
                 print(f"[WARN] 轨道 {track} 边界内仍有未提交改动（请确认后再收口）: {dirty_in_scope[:8]}")
 
@@ -493,7 +593,7 @@ def _cmd_close(args: argparse.Namespace) -> int:
     events_path = root / "ai_docs" / "events.jsonl"
     if events_path.is_file():
         matched = []
-        for raw in events_path.read_text(encoding="utf-8").splitlines():
+        for raw in events_path.read_text(encoding="utf-8-sig").splitlines():
             if not raw.strip():
                 continue
             try:
@@ -514,10 +614,10 @@ def _cmd_close(args: argparse.Namespace) -> int:
     if arch_path.exists():
         stamp_full = datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
         arch_path = archive_dir / f"{stamp_full}-{track}.md"
-    shutil.move(str(card_path), str(arch_path))
 
     state_dir = _shared_state_dir(root)
     with _state_lock(state_dir):
+        shutil.move(str(card_path), str(arch_path))
         reg = _load_registry(state_dir)
         if track in reg:
             del reg[track]
@@ -531,6 +631,14 @@ def _cmd_close(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_other_os_path(raw_wt: str) -> bool:
+    if not raw_wt:
+        return False
+    if os.name == "nt":
+        return raw_wt.startswith("/")
+    return bool(re.match(r"^[A-Za-z]:[\\/]", raw_wt))
+
+
 def _cmd_prune(args: argparse.Namespace) -> int:
     root = args.root.resolve()
     state_dir = _shared_state_dir(root)
@@ -539,7 +647,10 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         reg = _load_registry(state_dir)
         for trk in list(reg.keys()):
             info = reg[trk]
-            wt = Path(str(info.get("worktree", ""))) if info.get("worktree") else None
+            raw_wt = str(info.get("worktree", ""))
+            if not getattr(args, "force", False) and _is_other_os_path(raw_wt):
+                continue
+            wt = Path(raw_wt) if raw_wt else None
             card_rel = info.get("local_card") or f"ai_docs/tasks/{trk}.md"
             stale = False
             if wt is None or not wt.is_dir():
@@ -612,7 +723,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_cls.add_argument("track", help="待收口归档的轨道名")
     p_cls.set_defaults(func=_cmd_close)
 
-    sub.add_parser("prune", help="清理 worktree 或任务卡已不存在的僵死轨道记录").set_defaults(func=_cmd_prune)
+    p_prune = sub.add_parser("prune", help="清理 worktree 或任务卡已不存在的僵死轨道记录")
+    p_prune.add_argument("--force", action="store_true", help="强制清理含跨 OS 格式路径在内的全部不可达记录")
+    p_prune.set_defaults(func=_cmd_prune)
 
     p_drop = sub.add_parser("drop", help="强制释放指定异常轨道并归档本地卡片（如存在）")
     p_drop.add_argument("track", help="待释放的轨道名")
@@ -621,6 +734,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    _configure_stdio()
     ap = build_parser()
     args = ap.parse_args()
     return args.func(args)

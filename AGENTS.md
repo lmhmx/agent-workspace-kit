@@ -8,6 +8,7 @@
 - **职责隔离**：外层维护工作与业务项目运行容器完全解耦；回归测试 `tests/test_template.py` 仅使用宿主机 Python 标准库运行，不耦合 Docker。
 - **不污染载荷**：任何面向模板自身的架构说明、决策记录、演进日志与测试脚本，一律放在外层目录，禁止写入 `template/` 或 `packs/`。
 - **低耦合与渐进式披露**：`template/ai_src/` 与 `packs/*/scripts/` 坚持单职责低耦合拆分，并通过 `template/ai_src/TOOLS.md` + `--help` 分层索引，避免 AI 预读全部脚本源码。
+- **默认闭合（fail-closed）与编码一致**：受管门禁在关键文件缺失、配置损坏或 Git 异常时必须显式阻断或告警，严禁静默放行；子进程与 JSON/IO 统一显式使用 `utf-8` / `utf-8-sig`。
 
 ## 2. 架构联动修改矩阵
 
@@ -42,7 +43,7 @@
 ## 4. 安全与 Git 规范
 
 - 未经用户明确要求，禁止自动执行 `git commit` / `git push` / `git reset --hard`。
-- 不要修改或删除 `.github/` 目录下的外部插件运行时文件。
+- 不要修改或删除 `.github/modernize/` 目录下的外部插件运行时文件（CI 工作流 `.github/workflows/` 除外）。
 
 ## 5. 导航索引
 

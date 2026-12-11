@@ -40,15 +40,15 @@ def build_omml_via_pandoc(eq_dict: dict[str, str], pandoc_exe: str | None = None
         docx_path = td_path / "eqs.docx"
         keys = list(eq_dict.keys())
         lines: list[str] = []
-        for k in keys:
-            lines.append(f"KEYMARKER:{k}")
+        for idx, k in enumerate(keys):
+            lines.append(f"KEYIDX:{idx}")
             lines.append("")
             lines.append(f"$$ {eq_dict[k]} $$")
             lines.append("")
         md_path.write_text("\n".join(lines), encoding="utf-8")
 
         res = subprocess.run(
-            [pandoc, str(md_path), "-f", "markdown", "-t", "docx", "-o", str(docx_path)],
+            [pandoc, str(md_path), "-f", "markdown-smart", "-t", "docx", "-o", str(docx_path)],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -70,8 +70,10 @@ def build_omml_via_pandoc(eq_dict: dict[str, str], pandoc_exe: str | None = None
     for child in body:
         texts = [t.text for t in child.iter(f"{{{W_NS}}}t") if t.text]
         joined = "".join(texts).strip()
-        if joined.startswith("KEYMARKER:"):
-            cur_key = joined.split("KEYMARKER:", 1)[1].strip()
+        if joined.startswith("KEYIDX:"):
+            idx_str = joined.split("KEYIDX:", 1)[1].strip()
+            if idx_str.isdigit() and 0 <= int(idx_str) < len(keys):
+                cur_key = keys[int(idx_str)]
             continue
         om = child.find(f".//{{{M_NS}}}oMath")
         if om is not None and cur_key is not None:
@@ -112,7 +114,7 @@ def strip_w_and_inject_arpr(
 
     raw_om = ET.tostring(om, encoding="unicode")
     raw_om = re.sub(r'\s+xmlns:[a-z0-9]+="[^"]+"', "", raw_om)
-    if "w:" in raw_om:
+    if re.search(r"<w:|</w:|\sw:[A-Za-z0-9_.-]+=", raw_om):
         raise RuntimeError(f"OMML 中残留非法 w: 前缀: {raw_om[:200]}")
 
     ap_xml = (
@@ -121,20 +123,32 @@ def strip_w_and_inject_arpr(
         '<a:buNone/></a:pPr>'
         '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
         '<mc:Choice Requires="a14" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">'
-        '<a14:m><m:oMathPara><m:oMathParaPr><m:jc m:val="center"/></m:oMathParaPr>'
+        '<a14:m><m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        '<m:oMathParaPr><m:jc m:val="center"/></m:oMathParaPr>'
         f"{raw_om}"
         "</m:oMathPara></a14:m></mc:Choice></mc:AlternateContent></a:p>"
     )
     test_wrap = (
-        '<root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
-        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
-        f"{ap_xml}</root>"
+        '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        f"{ap_xml}</p:sld>"
     )
     ET.fromstring(test_wrap)
     return ap_xml
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--input", type=Path, help="输入公式映射 JSON 文件（{key: latex}）")
     ap.add_argument("--latex", help="单条 LaTeX 公式字符串（与 --input 二选一）")
@@ -158,7 +172,7 @@ def main() -> int:
         if not args.output:
             print("[FAIL] 使用 --input 时必须指定 --output", file=sys.stderr)
             return 1
-        eq_dict = json.loads(args.input.read_text(encoding="utf-8"))
+        eq_dict = json.loads(args.input.read_text(encoding="utf-8-sig"))
         omaths = build_omml_via_pandoc(eq_dict, pandoc_exe=args.pandoc)
         cache = {
             k: {str(sz): strip_w_and_inject_arpr(om, sz, color=args.color, cjk_font=args.cjk_font) for sz in sizes}

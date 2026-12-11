@@ -25,14 +25,19 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from kit_common import (  # noqa: E402
     BASE_MANAGED_FILES,
+    BRIDGE_SPECS,
+    CONTAINER_RE,
+    NAME_RE,
     REPO_ROOT,
     TEMPLATE_DIR,
+    _parse_semver,
     append_lines,
     build_manifest,
     check_pack_conflicts,
     collect_managed_rel_paths,
     discover_packs,
     extract_part_a,
+    extract_sec0_normalized,
     extract_tools_managed,
     get_kit_commit,
     get_pack_file_maps,
@@ -50,6 +55,16 @@ from kit_common import (  # noqa: E402
 BJ_TZ = get_tz()
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
     agents_path = dest / "AGENTS.md"
     if not agents_path.is_file():
@@ -57,8 +72,9 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
     agents_txt = agents_path.read_text(encoding="utf-8")
 
     m_name = re.search(r"\*\*项目名称\*\*：`([^`]+)`（([^）]+)）", agents_txt)
-    name = m_name.group(1) if m_name else dest.name
-    title = m_name.group(2) if m_name else name
+    raw_name = m_name.group(1) if m_name else dest.name
+    name = raw_name if NAME_RE.match(raw_name) else (re.sub(r"[^a-z0-9_-]+", "-", raw_name.lower()).strip("-_") or "adopted_proj")
+    title = m_name.group(2) if m_name else raw_name
 
     m_desc = re.search(r"\*\*项目介绍\*\*：([^\n]+)", agents_txt)
     desc = m_desc.group(1).strip() if m_desc else "待补充项目一句话介绍。"
@@ -70,7 +86,11 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
         if m_cnt:
             raw_cnt = m_cnt.group(1)
             m_def = re.match(r"^\$\{CONTAINER_NAME:-([^}]+)\}$", raw_cnt)
-            container = m_def.group(1) if m_def else raw_cnt
+            cand_cnt = m_def.group(1) if m_def else raw_cnt
+            if CONTAINER_RE.match(cand_cnt):
+                container = cand_cnt
+    if not CONTAINER_RE.match(container):
+        container = "adopted_box"
 
     packs: dict[str, str] = {}
     m_hdr_packs = re.search(r"能力包：`([^`]+)`", agents_txt)
@@ -84,7 +104,7 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
     schema_path = dest / "ai_docs" / "log_schema.json"
     if schema_path.is_file():
         try:
-            schema_tags = set(json.loads(schema_path.read_text(encoding="utf-8")).get("tags", {}).keys())
+            schema_tags = set(json.loads(schema_path.read_text(encoding="utf-8-sig")).get("tags", {}).keys())
         except Exception:
             schema_tags = set()
 
@@ -118,24 +138,23 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
     m_ver = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", agents_txt)
     inferred_ver = m_ver.group(1) if m_ver else "legacy"
 
-    base_image = "common-ai-base:0.3"
+    base_image = "common-ai-base:0.4"
+    tpl_stack_path = TEMPLATE_DIR / ".docker" / "base" / "stack.json"
+    if tpl_stack_path.is_file():
+        try:
+            tpl_layers = json.loads(tpl_stack_path.read_text(encoding="utf-8-sig")).get("layers", [])
+            if tpl_layers:
+                base_image = tpl_layers[-1].get("image", base_image)
+        except Exception:
+            pass
     stack_path = dest / ".docker" / "base" / "stack.json"
     if stack_path.is_file():
         try:
-            layers = json.loads(stack_path.read_text(encoding="utf-8")).get("layers", [])
+            layers = json.loads(stack_path.read_text(encoding="utf-8-sig")).get("layers", [])
             if layers:
                 base_image = layers[-1].get("image", base_image)
         except Exception:
             pass
-
-    pa = extract_part_a(agents_txt)
-    part_a_hash = sha256_text(pa[0]) if pa else ""
-    selected_for_adopt = [(pname, *available_packs[pname]) for pname in packs if pname in available_packs]
-    managed: dict[str, str] = {}
-    for rel in collect_managed_rel_paths(selected_for_adopt):
-        fp = dest / rel
-        if fp.is_file():
-            managed[rel] = sha256_file(fp)
 
     return {
         "schema_version": 1,
@@ -150,8 +169,9 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
         },
         "packs": packs,
         "bridges": [],
-        "part_a": {"sha256": part_a_hash, "override": None},
-        "managed": managed,
+        "part_a": {"sha256": "", "sec0_sha256": "", "override": None},
+        "managed": {},
+        "resolved_conflicts": {},
     }
 
 
@@ -170,16 +190,14 @@ def _stage_reference_project(
         proj["name"],
         "--container",
         proj["container"],
-        "--title",
-        proj.get("title") or proj["name"],
-        "--desc",
-        proj.get("desc") or "待补充项目一句话介绍。",
+        f"--title={proj.get('title') or proj['name']}",
+        f"--desc={proj.get('desc') or '待补充项目一句话介绍。'}",
         "--packs",
         ",".join(pack_names) if pack_names else "none",
     ]
     if bridges:
         cmd.extend(["--bridges", ",".join(bridges)])
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if res.returncode != 0:
         raise RuntimeError(f"预渲染新版本失败:\n{res.stdout}\n{res.stderr}")
 
@@ -187,8 +205,13 @@ def _stage_reference_project(
 def _append_part_b_bullets(agents_txt: str, section_marker: str, lines: list[str]) -> str:
     if not lines:
         return agents_txt
-    existing = {l.strip() for l in agents_txt.splitlines() if l.strip()}
-    to_add = [l for l in lines if l.strip() and l.strip() not in existing]
+    existing_exact = {l.strip() for l in agents_txt.splitlines() if l.strip()}
+    existing_norm = {_strip_date_suffix(l) for l in agents_txt.splitlines() if l.strip()}
+    to_add = [
+        l
+        for l in lines
+        if l.strip() and l.strip() not in existing_exact and _strip_date_suffix(l) not in existing_norm
+    ]
     if not to_add:
         return agents_txt
 
@@ -251,6 +274,19 @@ class _RollbackGuard:
         if not dir_path.exists():
             self._created_dirs.append(dir_path)
 
+    def ensure_parent(self, file_path: Path) -> None:
+        missing: list[Path] = []
+        cur = file_path.parent
+        while cur != self.dest and not cur.exists():
+            missing.append(cur)
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+        for d in reversed(missing):
+            if d not in self._created_dirs:
+                self._created_dirs.append(d)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+
     def snapshot_dir_remove(self, dir_path: Path) -> None:
         if dir_path.is_dir():
             bk = Path(self._backup_tmp.name) / f"dir_{len(self._removed_dirs)}"
@@ -278,6 +314,7 @@ class _RollbackGuard:
 
 
 def main() -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dest", required=True, type=Path, help="目标派生项目目录")
     ap.add_argument("--add-pack", default="", help="可选：追加安装的能力包，逗号分隔")
@@ -285,6 +322,7 @@ def main() -> int:
     ap.add_argument("--bridges", default="", help="可选：补充生成工具桥接文件（all 或 claude,gemini,copilot）")
     ap.add_argument("--adopt", action="store_true", help="接管无 kit_manifest.json 的存量派生项目")
     ap.add_argument("--allow-dirty", action="store_true", help="允许目标项目在存在未提交 Git 改动时继续升级")
+    ap.add_argument("--resolve", action="store_true", help="确认已人工合并 .new / Part A 冲突，将当前合并结果登记为已解决基线并清理 .new")
     ap.add_argument("--force", action="store_true", help="强制覆盖存在本地修改的 Part A 与受管文件")
     ap.add_argument("--dry-run", action="store_true", help="仅预演变更与冲突，不实际写入目标目录")
     args = ap.parse_args()
@@ -298,7 +336,7 @@ def main() -> int:
     manifest_path = dest / "ai_docs" / "kit_manifest.json"
     adopted_now = False
     if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     elif args.adopt:
         try:
             manifest = _infer_legacy_project(dest, available_packs)
@@ -336,11 +374,20 @@ def main() -> int:
         print(f"[FAIL] 以下能力包未安装，无法卸载: {not_installed}", file=sys.stderr)
         return 1
 
+    already_installed = [p for p in add_packs if p in existing_packs]
+    if already_installed:
+        print(f"[INFO] 以下能力包已安装，跳过重复追加: {already_installed}")
+        add_packs = [p for p in add_packs if p not in existing_packs]
+
     all_pack_names = [p for p in existing_packs if p not in remove_packs]
     for p in add_packs:
         if p not in all_pack_names:
             all_pack_names.append(p)
-    selected_packs = [(name, *available_packs[name]) for name in all_pack_names if name in available_packs]
+    missing_packs = [p for p in all_pack_names if p not in available_packs]
+    if missing_packs:
+        print(f"[FAIL] 已安装能力包在当前模板中不存在（可先传 --remove-pack 移除）: {missing_packs}", file=sys.stderr)
+        return 1
+    selected_packs = [(name, *available_packs[name]) for name in all_pack_names]
     pack_errs: list[str] = []
     for _, pdir, pdata in selected_packs:
         pack_errs.extend(validate_pack_manifest(pdir, pdata))
@@ -354,7 +401,16 @@ def main() -> int:
     tpl_version = parse_kit_version()
     kit_commit = get_kit_commit()
 
-    base_stack = json.loads((TEMPLATE_DIR / ".docker" / "base" / "stack.json").read_text(encoding="utf-8"))
+    old_ver = _parse_semver(str(manifest.get("kit_version", "")))
+    new_ver = _parse_semver(tpl_version)
+    if old_ver and new_ver and new_ver < old_ver and not args.force:
+        print(
+            f"[FAIL] 拒绝降级升级（目标项目当前为 v{manifest.get('kit_version')}，当前模板为 v{tpl_version}；如需强制降级请传 --force）",
+            file=sys.stderr,
+        )
+        return 1
+
+    base_stack = json.loads((TEMPLATE_DIR / ".docker" / "base" / "stack.json").read_text(encoding="utf-8-sig"))
     target_base_image = base_stack["layers"][-1]["image"]
     needs_host_fonts = False
     for _, _, pdata in selected_packs:
@@ -370,7 +426,11 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "stage"
-        _stage_reference_project(stage, proj, all_pack_names, all_bridges)
+        try:
+            _stage_reference_project(stage, proj, all_pack_names, all_bridges)
+        except RuntimeError as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
 
         # 1. Part A 检查与升级
         cur_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
@@ -379,36 +439,75 @@ def main() -> int:
         assert new_pa is not None
         cur_pa = extract_part_a(cur_agents)
         expected_pa_hash = manifest.get("part_a", {}).get("sha256", "")
+        expected_sec0_hash = manifest.get("part_a", {}).get("sec0_sha256", "")
         override_note = manifest.get("part_a", {}).get("override")
+        old_resolved: dict[str, dict] = dict(manifest.get("resolved_conflicts", {}))
+        new_resolved: dict[str, dict] = {}
+
+        new_sec0_norm = extract_sec0_normalized(new_agents)
+        cur_sec0_norm = extract_sec0_normalized(cur_agents)
+        new_sec0_hash = sha256_text(new_sec0_norm)
+        cur_sec0_hash = sha256_text(cur_sec0_norm)
+        new_pa_hash = sha256_text(new_pa[0])
 
         part_a_mode = "update"
         if cur_pa is None:
-            if adopted_now or args.force:
-                # 旧版 v0.2 没有标记块：查找 '# Part A' .. '# Part B' 进行替换
+            pa_res = old_resolved.get("AGENTS.md")
+            pa_upstream_key = f"{new_sec0_hash}:{new_pa_hash}"
+            pa_merged_key = sha256_text(cur_agents)
+            if args.force:
                 m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", cur_agents, re.DOTALL)
-                if not m_legacy:
-                    part_a_mode = "conflict"
-                else:
-                    part_a_mode = "legacy_replace"
+                part_a_mode = "legacy_replace" if m_legacy else "conflict"
+            elif pa_res and pa_res.get("upstream_sha256") == pa_upstream_key and pa_res.get("merged_sha256") == pa_merged_key:
+                part_a_mode = "resolved_noop"
+                new_resolved["AGENTS.md"] = pa_res
+            elif args.resolve:
+                part_a_mode = "resolved"
+                override_note = override_note or "manual-resolve"
+                new_resolved["AGENTS.md"] = {"upstream_sha256": pa_upstream_key, "merged_sha256": pa_merged_key}
             else:
                 part_a_mode = "conflict"
         else:
             cur_pa_hash = sha256_text(cur_pa[0])
-            new_pa_hash = sha256_text(new_pa[0])
-            if cur_pa_hash == new_pa_hash:
+            pa_matches_new = (cur_pa_hash == new_pa_hash) and (cur_sec0_norm == new_sec0_norm)
+            pa_unmodified = (
+                bool(expected_pa_hash)
+                and (cur_pa_hash == expected_pa_hash)
+                and (not expected_sec0_hash or cur_sec0_hash == expected_sec0_hash)
+                and not override_note
+            )
+            pa_res = old_resolved.get("AGENTS.md")
+            pa_upstream_key = f"{new_sec0_hash}:{new_pa_hash}"
+            pa_merged_key = f"{cur_sec0_hash}:{cur_pa_hash}"
+            if pa_matches_new:
                 part_a_mode = "noop"
-            elif (override_note or (expected_pa_hash and cur_pa_hash != expected_pa_hash)) and not args.force:
+                if args.force:
+                    override_note = None
+            elif args.force or pa_unmodified:
+                part_a_mode = "update"
+                if args.force:
+                    override_note = None
+            elif pa_res and pa_res.get("upstream_sha256") == pa_upstream_key and pa_res.get("merged_sha256") == pa_merged_key:
+                part_a_mode = "resolved_noop"
+                new_resolved["AGENTS.md"] = pa_res
+            elif args.resolve:
+                part_a_mode = "resolved"
+                override_note = override_note or "manual-resolve"
+                new_resolved["AGENTS.md"] = {"upstream_sha256": pa_upstream_key, "merged_sha256": pa_merged_key}
+            else:
                 part_a_mode = "conflict"
 
         if part_a_mode in ("update", "legacy_replace"):
             actions.append("更新 AGENTS.md 文首基线与 Part A 🔒（严格保留 Part B ✏️）")
+        elif part_a_mode == "resolved":
+            actions.append("确认已人工合并 AGENTS.md Part A 冲突并同步基线")
         elif part_a_mode == "conflict":
             conflicts.append("AGENTS.md Part A 🔒 存在本地修改或标记缺失 -> 已生成 AGENTS.md.part-a.new")
 
         # 2. 受管文件对比
         managed_rels = collect_managed_rel_paths(selected_packs)
         old_managed = manifest.get("managed", {})
-        file_plans: list[tuple[str, str]] = []  # (rel, "copy"|"overwrite"|"synced"|"conflict")
+        file_plans: list[tuple[str, str]] = []  # (rel, "copy"|"overwrite"|"synced"|"resolved"|"resolved_noop"|"conflict")
         for rel in managed_rels:
             dst_fp = dest / rel
             if not dst_fp.is_file():
@@ -418,12 +517,20 @@ def main() -> int:
             cur_h = sha256_file(dst_fp)
             stage_h = sha256_file(stage / rel)
             exp_h = old_managed.get(rel)
+            f_res = old_resolved.get(rel)
             if cur_h == stage_h:
                 if (dest / f"{rel}.new").is_file() or exp_h != cur_h:
                     file_plans.append((rel, "synced"))
             elif args.force or (exp_h and cur_h == exp_h):
                 file_plans.append((rel, "overwrite"))
                 actions.append(f"更新受管文件: {rel}")
+            elif f_res and f_res.get("upstream_sha256") == stage_h and f_res.get("merged_sha256") == cur_h:
+                file_plans.append((rel, "resolved_noop"))
+                new_resolved[rel] = f_res
+            elif args.resolve:
+                file_plans.append((rel, "resolved"))
+                new_resolved[rel] = {"upstream_sha256": stage_h, "merged_sha256": cur_h}
+                actions.append(f"确认合并冲突基线: {rel}")
             else:
                 file_plans.append((rel, "conflict"))
                 conflicts.append(f"受管文件有本地改动: {rel} -> 生成 {rel}.new")
@@ -441,9 +548,19 @@ def main() -> int:
             cur_tools_txt = tools_dst.read_text(encoding="utf-8")
             cur_tm = extract_tools_managed(cur_tools_txt)
             if cur_tm is None:
-                if adopted_now or args.force:
+                t_res = old_resolved.get("ai_src/TOOLS.md")
+                t_up_h = sha256_text(new_tools_txt)
+                t_cur_h = sha256_text(cur_tools_txt)
+                if args.force:
                     tools_mode = "overwrite"
                     actions.append("更新工具索引受管区: ai_src/TOOLS.md")
+                elif t_res and t_res.get("upstream_sha256") == t_up_h and t_res.get("merged_sha256") == t_cur_h:
+                    tools_mode = "resolved_noop"
+                    new_resolved["ai_src/TOOLS.md"] = t_res
+                elif args.resolve:
+                    tools_mode = "resolved"
+                    new_resolved["ai_src/TOOLS.md"] = {"upstream_sha256": t_up_h, "merged_sha256": t_cur_h}
+                    actions.append("确认合并工具索引冲突基线: ai_src/TOOLS.md")
                 else:
                     tools_mode = "conflict"
                     conflicts.append("ai_src/TOOLS.md 缺少 KIT:TOOLS-MANAGED 标记 -> 生成 ai_src/TOOLS.md.new")
@@ -504,7 +621,7 @@ def main() -> int:
         update_dockerfile_from = False
         if dockerfile_path.is_file():
             df_txt = dockerfile_path.read_text(encoding="utf-8")
-            m_from = re.match(r"^FROM\s+(common-ai-[a-z0-9-]+:\S+)", df_txt, re.MULTILINE)
+            m_from = re.search(r"^FROM\s+(common-ai-[a-z0-9-]+:\S+)", df_txt, re.MULTILINE)
             if m_from and m_from.group(1) != target_base_image:
                 update_dockerfile_from = True
                 actions.append(f"更新 .docker/Dockerfile FROM 基线镜像: {m_from.group(1)} -> {target_base_image}")
@@ -523,14 +640,19 @@ def main() -> int:
             return 0
 
         if (dest / ".git").exists():
-            gs = subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=str(dest),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if gs.returncode == 0 and gs.stdout.strip():
+            try:
+                gs = subprocess.run(
+                    ["git", "status", "--porcelain"],
+                    cwd=str(dest),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+            except OSError:
+                gs = None
+            if gs is not None and gs.returncode == 0 and gs.stdout.strip():
                 if not args.allow_dirty:
                     print(
                         "[FAIL] 目标项目存在未提交改动，请先 git commit / stash，或追加 --allow-dirty 继续升级",
@@ -549,25 +671,26 @@ def main() -> int:
                 updated_agents = re.sub(r"^> \*\*模板基线\*\*.*$", new_header_line, updated_agents, count=1, flags=re.MULTILINE)
 
             pending_conflict_paths: list[str] = []
-            if part_a_mode == "noop":
-                pa_new_path = dest / "AGENTS.md.part-a.new"
+            pa_new_path = dest / "AGENTS.md.part-a.new"
+            if part_a_mode in ("noop", "resolved", "resolved_noop"):
                 if pa_new_path.is_file():
                     guard.snapshot(pa_new_path)
                     pa_new_path.unlink()
             elif part_a_mode == "update":
                 live_pa = extract_part_a(updated_agents)
                 assert live_pa is not None
-                updated_agents = updated_agents[:live_pa[1]] + new_pa[0] + updated_agents[live_pa[2]:]
-                pa_new_path = dest / "AGENTS.md.part-a.new"
+                updated_agents = new_agents[: new_pa[2]] + updated_agents[live_pa[2]:]
                 if pa_new_path.is_file():
                     guard.snapshot(pa_new_path)
                     pa_new_path.unlink()
             elif part_a_mode == "legacy_replace":
                 m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", updated_agents, re.DOTALL)
                 assert m_legacy is not None
-                updated_agents = updated_agents[:m_legacy.start(1)] + new_pa[0] + updated_agents[m_legacy.end(1):]
+                updated_agents = new_agents[: new_pa[2]] + updated_agents[m_legacy.end(1):]
+                if pa_new_path.is_file():
+                    guard.snapshot(pa_new_path)
+                    pa_new_path.unlink()
             else:
-                pa_new_path = dest / "AGENTS.md.part-a.new"
                 guard.snapshot(pa_new_path)
                 pa_new_path.write_text(new_pa[0] + "\n", encoding="utf-8", newline="\n")
                 pending_conflict_paths.append("AGENTS.md")
@@ -584,8 +707,11 @@ def main() -> int:
                 )
                 dockerfile_path.write_text(df_txt, encoding="utf-8", newline="\n")
 
+            pack_added_reqs: dict[str, list[str]] = dict(manifest.get("pack_added_requirements", {}))
+            pack_added_apts: dict[str, list[str]] = dict(manifest.get("pack_added_apt_packages", {}))
+            reqs_changed = False
             today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
-            for _, pdir, pdata in new_pack_objs:
+            for pname, pdir, pdata in new_pack_objs:
                 docker_cfg = pdata.get("docker", {})
                 for src_rel, dst_rel in docker_cfg.get("copy_dirs", {}).items():
                     dst_dir = dest / dst_rel
@@ -599,13 +725,13 @@ def main() -> int:
                     staged_fp = stage / dst_rel
                     if not dst_fp.exists() and staged_fp.is_file():
                         guard.snapshot(dst_fp)
-                        dst_fp.parent.mkdir(parents=True, exist_ok=True)
+                        guard.ensure_parent(dst_fp)
                         shutil.copy2(staged_fp, dst_fp)
 
                 lint_cfg_path = dest / "ai_docs" / "lint_config.json"
                 if lint_cfg_path.is_file():
                     guard.snapshot(lint_cfg_path)
-                    lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8"))
+                    lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8-sig"))
                     for mod_name in pdata.get("lint_enable", []):
                         if mod_name not in lcfg.setdefault("enabled", []):
                             lcfg["enabled"].append(mod_name)
@@ -617,7 +743,7 @@ def main() -> int:
                 schema_path = dest / "ai_docs" / "log_schema.json"
                 if schema_path.is_file():
                     guard.snapshot(schema_path)
-                    s_data = json.loads(schema_path.read_text(encoding="utf-8"))
+                    s_data = json.loads(schema_path.read_text(encoding="utf-8-sig"))
                     for tk, tv in pdata.get("log_tags", {}).items():
                         s_data.setdefault("tags", {}).setdefault(tk, tv)
                     schema_path.write_text(json.dumps(s_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -625,8 +751,17 @@ def main() -> int:
                 for extra_fp in (dest / ".gitignore", dest / ".docker" / "requirements.txt", dest / ".docker" / "apt-packages.txt"):
                     guard.snapshot(extra_fp)
                 append_lines(dest / ".gitignore", pdata.get("gitignore_append", []))
-                append_lines(dest / ".docker" / "requirements.txt", pdata.get("project_requirements", []))
-                append_lines(dest / ".docker" / "apt-packages.txt", pdata.get("project_apt_packages", []))
+                added_r = append_lines(dest / ".docker" / "requirements.txt", pdata.get("project_requirements", []))
+                if added_r:
+                    pack_added_reqs[pname] = [x.strip() for x in added_r if x.strip() and not x.strip().startswith("#")]
+                    reqs_changed = True
+                else:
+                    pack_added_reqs.setdefault(pname, [])
+                added_a = append_lines(dest / ".docker" / "apt-packages.txt", pdata.get("project_apt_packages", []))
+                if added_a:
+                    pack_added_apts[pname] = [x.strip() for x in added_a if x.strip() and not x.strip().startswith("#")]
+                else:
+                    pack_added_apts.setdefault(pname, [])
 
                 b2 = [l.replace("{{INIT_DATE}}", today) for l in pdata.get("agents_b2_append", [])]
                 b4 = [l.replace("{{INIT_DATE}}", today) for l in pdata.get("agents_b4_append", [])]
@@ -648,19 +783,29 @@ def main() -> int:
 
                 still_reqs = {r for _, _, pd in selected_packs for r in pd.get("project_requirements", [])}
                 still_apts = {a for _, _, pd in selected_packs for a in pd.get("project_apt_packages", [])}
-                rm_reqs = [r for _, _, pd in removed_pack_objs for r in pd.get("project_requirements", []) if r not in still_reqs]
-                rm_apts = [a for _, _, pd in removed_pack_objs for a in pd.get("project_apt_packages", []) if a not in still_apts]
+                rm_reqs: list[str] = []
+                rm_apts: list[str] = []
+                for pname, _, pd in removed_pack_objs:
+                    src_reqs = pack_added_reqs.pop(pname) if pname in pack_added_reqs else pd.get("project_requirements", [])
+                    src_apts = pack_added_apts.pop(pname) if pname in pack_added_apts else pd.get("project_apt_packages", [])
+                    rm_reqs.extend(r for r in src_reqs if r not in still_reqs)
+                    rm_apts.extend(a for a in src_apts if a not in still_apts)
                 guard.snapshot(dest / ".docker" / "requirements.txt")
                 guard.snapshot(dest / ".docker" / "apt-packages.txt")
-                _strip_pack_lines(dest / ".docker" / "requirements.txt", rm_reqs)
+                if _strip_pack_lines(dest / ".docker" / "requirements.txt", rm_reqs):
+                    reqs_changed = True
                 _strip_pack_lines(dest / ".docker" / "apt-packages.txt", rm_apts)
+
+            if reqs_changed and (dest / ".docker" / "requirements.lock").is_file():
+                print("[WARN] 检测到 .docker/requirements.lock 已存在且依赖清单已变更；请重建容器后执行 docker_ctl.py freeze 刷新锁文件。")
 
             guard.snapshot(dest / "AGENTS.md")
             (dest / "AGENTS.md").write_text(updated_agents, encoding="utf-8", newline="\n")
 
-            if tools_mode == "copy" or tools_mode == "overwrite":
+            tools_new = dest / "ai_src" / "TOOLS.md.new"
+            if tools_mode in ("copy", "overwrite"):
                 guard.snapshot(tools_dst)
-                tools_dst.parent.mkdir(parents=True, exist_ok=True)
+                guard.ensure_parent(tools_dst)
                 shutil.copy2(tools_stage, tools_dst)
             elif tools_mode == "patch" and new_tm is not None:
                 guard.snapshot(tools_dst)
@@ -670,24 +815,31 @@ def main() -> int:
                 patched_tools = cur_tools_txt[:cur_tm[1]] + new_tm[0] + cur_tools_txt[cur_tm[2]:]
                 tools_dst.write_text(patched_tools, encoding="utf-8", newline="\n")
             elif tools_mode == "conflict":
-                tools_new = dest / "ai_src" / "TOOLS.md.new"
                 guard.snapshot(tools_new)
+                guard.ensure_parent(tools_new)
                 shutil.copy2(tools_stage, tools_new)
                 pending_conflict_paths.append("ai_src/TOOLS.md")
 
+            if tools_mode != "conflict" and tools_new.is_file():
+                guard.snapshot(tools_new)
+                tools_new.unlink()
+
             conflict_rels: set[str] = set()
+            resolved_file_rels: set[str] = set()
             for rel, mode in file_plans:
                 src_fp = stage / rel
                 dst_fp = dest / rel
                 new_fp = dest / f"{rel}.new"
                 if mode in ("copy", "overwrite"):
                     guard.snapshot(dst_fp)
-                    dst_fp.parent.mkdir(parents=True, exist_ok=True)
+                    guard.ensure_parent(dst_fp)
                     shutil.copy2(src_fp, dst_fp)
                     if new_fp.is_file():
                         guard.snapshot(new_fp)
                         new_fp.unlink()
-                elif mode == "synced":
+                elif mode in ("synced", "resolved", "resolved_noop"):
+                    if mode in ("resolved", "resolved_noop"):
+                        resolved_file_rels.add(rel)
                     if new_fp.is_file():
                         guard.snapshot(new_fp)
                         new_fp.unlink()
@@ -695,7 +847,7 @@ def main() -> int:
                     conflict_rels.add(rel)
                     pending_conflict_paths.append(rel)
                     guard.snapshot(new_fp)
-                    new_fp.parent.mkdir(parents=True, exist_ok=True)
+                    guard.ensure_parent(new_fp)
                     shutil.copy2(src_fp, new_fp)
 
             for rel, mode in remove_plans:
@@ -705,6 +857,14 @@ def main() -> int:
                     fp.unlink()
                 elif mode == "keep_modified":
                     print(f"[WARN] 保留本地修改过的已卸载能力包文件: {rel}")
+
+            if removed_pack_objs:
+                checks_dir = dest / "ai_src" / "lint_checks"
+                if checks_dir.is_dir():
+                    for sub_d in sorted([d for d in checks_dir.rglob("*") if d.is_dir()], reverse=True):
+                        if not any(sub_d.iterdir()):
+                            guard.snapshot_dir_remove(sub_d)
+                            sub_d.rmdir()
 
             for drel in remove_dirs:
                 dp = dest / drel
@@ -718,12 +878,18 @@ def main() -> int:
                 lint_cfg_path = dest / "ai_docs" / "lint_config.json"
                 if lint_cfg_path.is_file():
                     guard.snapshot(lint_cfg_path)
-                    lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8"))
+                    lcfg = json.loads(lint_cfg_path.read_text(encoding="utf-8-sig"))
                     still_needed = {m for _, _, pd in selected_packs for m in pd.get("lint_enable", [])}
                     to_drop = {
                         m for _, _, pd in removed_pack_objs for m in pd.get("lint_enable", [])
                     } - still_needed
                     lcfg["enabled"] = [m for m in lcfg.get("enabled", []) if m not in to_drop]
+                    still_opt_keys = {k for _, _, pd in selected_packs for k in pd.get("lint_options", {})}
+                    opts = lcfg.get("options", {})
+                    for _, _, pd in removed_pack_objs:
+                        for ok, ov in pd.get("lint_options", {}).items():
+                            if ok not in still_opt_keys and opts.get(ok) == ov:
+                                opts.pop(ok, None)
                     lint_cfg_path.write_text(json.dumps(lcfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
                 if preserved_seeds:
                     print(f"[INFO] 已保留以下能力包种子文档（如需清理请手动移除）: {sorted(set(preserved_seeds))}")
@@ -732,9 +898,10 @@ def main() -> int:
                 print("[INFO] 历史事件可能引用已卸载能力包标签，已保守保留 ai_docs/log_schema.json 中的既有 tags。")
 
             if extra_bridges:
-                from kit_common import BRIDGE_SPECS
                 for bk in extra_bridges:
-                    guard.snapshot(dest / BRIDGE_SPECS[bk][0])
+                    bfp = dest / BRIDGE_SPECS[bk][0]
+                    guard.snapshot(bfp)
+                    guard.ensure_parent(bfp)
                 write_bridge_files(dest, extra_bridges)
 
             if needs_host_fonts:
@@ -754,12 +921,23 @@ def main() -> int:
                 selected_packs=selected_packs,
                 bridges=all_bridges,
                 part_a_override=override_note,
+                resolved_conflicts=new_resolved,
+                pack_added_requirements=pack_added_reqs,
+                pack_added_apt_packages=pack_added_apts,
             )
-            if part_a_mode == "conflict" and expected_pa_hash:
+            if part_a_mode == "conflict":
                 new_manifest["part_a"]["sha256"] = expected_pa_hash
+                new_manifest["part_a"]["sec0_sha256"] = expected_sec0_hash
+            elif part_a_mode in ("resolved", "resolved_noop"):
+                new_manifest["part_a"]["sha256"] = new_pa_hash
+                new_manifest["part_a"]["sec0_sha256"] = new_sec0_hash
+            for rel in resolved_file_rels:
+                new_manifest["managed"][rel] = sha256_file(stage / rel)
             for rel in conflict_rels:
                 if rel in old_managed:
                     new_manifest["managed"][rel] = old_managed[rel]
+                else:
+                    new_manifest["managed"].pop(rel, None)
 
             sorted_pending = sorted(dict.fromkeys(pending_conflict_paths))
             if conflicts:
@@ -772,10 +950,13 @@ def main() -> int:
                 new_manifest["pending_conflicts"] = []
 
             guard.snapshot(manifest_path)
+            guard.ensure_parent(manifest_path)
             write_manifest(dest, new_manifest)
             guard.cleanup()
-        except Exception as exc:
+        except BaseException as exc:
             guard.rollback()
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             print(f"[FAIL] 升级写入中途失败，已自动回滚变更: {exc}", file=sys.stderr)
             return 1
 
@@ -783,7 +964,7 @@ def main() -> int:
         print(f"[WARN] 升级尚未完全完成（存在待合并冲突，退出码 2）: {dest} -> 目标 v{tpl_version}")
         for c in conflicts:
             print(f"  - {c}")
-        print("[INFO] 请人工合并上述 .new 文件后重新运行 upgrade_project.py（或使用 --force 覆盖）以完成基线同步。")
+        print("[INFO] 请人工合并上述 .new 文件后重新运行 upgrade_project.py（若保留本地定制请附加 --resolve，或使用 --force 覆盖）以完成基线同步。")
         return 2
 
     print(f"[OK] 升级完成: {dest} -> v{tpl_version} (packs={all_pack_names or ['none']})")

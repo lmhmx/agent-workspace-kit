@@ -21,6 +21,7 @@
 - [M][#arch][#tools][deliver] 2026-12-11 17:48 · Antigravity · 定版发布 v0.1.0：完成全量缺陷与硬编码清查、样式模板视觉核验及版本号归零定基（refs: D012）
 - ⚠️ [M][#arch][#tools][breaking] 2026-12-11 19:55 · Antigravity · 发布 v0.2.0：通用轻量默认底座、worktree/级联哈希修复、--brief 快照、TOOLS 分区与词表去领域化（refs: D013）
 - [M][#arch][#tools][feat] 2026-12-11 20:51 · Antigravity · 发布 v0.3.0：修复质检/并行/升级误放行，新增 docker_ctl exec/freeze 并统一三类所有权与写作分层（refs: D014）
+- ⚠️ [M][#arch][#tools][breaking] 2026-12-11 22:57 · Antigravity · 发布 v0.4.0：门禁 fail-closed 与钩子修复、UTF-8/BOM 统一、安全接管与冲突收口、worktree 镜像隔离及 report-cn 修复（refs: D015）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -40,4 +41,4 @@
 - [C][#arch][#docs][refine] 2026-12-10 23:02 · Antigravity · 扁平化 packs/doc-cn 目录为 docker/checks/scripts/specs，消除与业务 ai_src/ai_docs 撞名
 - [C][#arch][#docs][refine] 2026-12-10 22:53 · Antigravity · 移除 template_version.json，将模板基线版本标记内联至 AGENTS.md 文首只读区
 
-> 统计：总计 36 条（M=15, C=21）。
+> 统计：总计 37 条（M=16, C=21）。

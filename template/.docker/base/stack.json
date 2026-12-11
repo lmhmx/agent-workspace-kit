@@ -1,7 +1,7 @@
 {
   "layers": [
     {
-      "image": "common-ai-base:0.3",
+      "image": "common-ai-base:0.4",
       "dockerfile": "Dockerfile.base",
       "extra_files": [
         "requirements.base.txt"

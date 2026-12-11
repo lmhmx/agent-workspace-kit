@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: {{PROJECT_NAME}}-box:local
+    image: ${PROJECT_IMAGE:-{{PROJECT_NAME}}-box:local}
     container_name: ${CONTAINER_NAME:-{{CONTAINER_NAME}}}
     user: "${HOST_UID:-0}:${HOST_GID:-0}"
     environment:

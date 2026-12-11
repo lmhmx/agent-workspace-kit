@@ -30,20 +30,35 @@ TRACK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$")
 BJ_TZ = timezone(timedelta(hours=int(os.environ.get("KIT_TZ_OFFSET", "8"))))
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _lock_dir(root: Path) -> Path:
     if (root / ".git").exists():
-        res = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            common = Path(res.stdout.strip())
-            if not common.is_absolute():
-                common = (root / common).resolve()
-            return common / "kit"
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", "--git-common-dir"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                common = Path(res.stdout.strip())
+                if not common.is_absolute():
+                    common = (root / common).resolve()
+                return common / "kit"
+        except OSError:
+            pass
     return root / ".ai-tmp"
 
 
@@ -53,15 +68,24 @@ def _file_lock(root: Path, timeout: float = 5.0):
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_path = lock_dir / ".log.lock"
     deadline = time.monotonic() + timeout
-    fd: int | None = None
+    token = f"{os.getpid()}:{time.time_ns()}"
     while True:
         try:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, token.encode("utf-8"))
+            finally:
+                os.close(fd)
             break
         except FileExistsError:
             try:
                 if time.time() - lock_path.stat().st_mtime > 60.0:
-                    lock_path.unlink(missing_ok=True)
+                    stale_path = lock_dir / f".log.lock.stale.{os.getpid()}.{time.time_ns()}"
+                    try:
+                        os.replace(str(lock_path), str(stale_path))
+                        stale_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                     continue
             except OSError:
                 pass
@@ -71,9 +95,11 @@ def _file_lock(root: Path, timeout: float = 5.0):
     try:
         yield
     finally:
-        if fd is not None:
-            os.close(fd)
-        lock_path.unlink(missing_ok=True)
+        try:
+            if lock_path.is_file() and lock_path.read_text(encoding="utf-8", errors="ignore").strip() == token:
+                lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _paths(root: Path) -> tuple[Path, Path, Path]:
@@ -85,7 +111,7 @@ def load_schema(root: Path = ROOT) -> dict:
     schema_path, _, _ = _paths(root)
     if not schema_path.is_file():
         raise FileNotFoundError(f"未找到日志词表: {schema_path}")
-    return json.loads(schema_path.read_text(encoding="utf-8"))
+    return json.loads(schema_path.read_text(encoding="utf-8-sig"))
 
 
 def validate_event(ev: dict, schema: dict, line_no: int | None = None) -> list[str]:
@@ -106,11 +132,11 @@ def validate_event(ev: dict, schema: dict, line_no: int | None = None) -> list[s
         errs.append(f"{prefix}ts 格式非法（需 YYYY-MM-DD 或 YYYY-MM-DD HH:MM）: {ts!r}")
 
     level = ev.get("level")
-    if level not in levels:
+    if not isinstance(level, str) or level not in levels:
         errs.append(f"{prefix}非法 level={level!r}（允许: {list(levels)}）")
 
     action = ev.get("action")
-    if action not in actions:
+    if not isinstance(action, str) or action not in actions:
         errs.append(f"{prefix}非法 action={action!r}（允许: {list(actions)}）")
 
     tags = ev.get("tags")
@@ -119,11 +145,14 @@ def validate_event(ev: dict, schema: dict, line_no: int | None = None) -> list[s
     else:
         if len(tags) > max_tags:
             errs.append(f"{prefix}tags 数量超限 ({len(tags)} > {max_tags}): {tags}")
-        if len(set(tags)) != len(tags):
-            errs.append(f"{prefix}tags 存在重复项: {tags}")
-        bad = [t for t in tags if not isinstance(t, str) or t not in allowed_tags]
-        if bad:
-            errs.append(f"{prefix}存在未注册 tag: {bad}（允许: {list(allowed_tags)}）")
+        if any(not isinstance(t, str) for t in tags):
+            errs.append(f"{prefix}tags 元素必须为字符串: {tags}")
+        else:
+            if len(set(tags)) != len(tags):
+                errs.append(f"{prefix}tags 存在重复项: {tags}")
+            bad = [t for t in tags if t not in allowed_tags]
+            if bad:
+                errs.append(f"{prefix}存在未注册 tag: {bad}（允许: {list(allowed_tags)}）")
 
     tool = ev.get("tool")
     if not isinstance(tool, str) or not tool.strip():
@@ -148,13 +177,13 @@ def validate_event(ev: dict, schema: dict, line_no: int | None = None) -> list[s
     return errs
 
 
-def load_events(root: Path = ROOT) -> tuple[list[dict], list[str]]:
+def load_events_with_lines(root: Path = ROOT) -> tuple[list[tuple[int, dict]], list[str]]:
     _, events_path, _ = _paths(root)
     if not events_path.is_file():
         return [], [f"未找到事件底账: {events_path}"]
-    events: list[dict] = []
+    events: list[tuple[int, dict]] = []
     errors: list[str] = []
-    for idx, raw in enumerate(events_path.read_text(encoding="utf-8").splitlines(), 1):
+    for idx, raw in enumerate(events_path.read_text(encoding="utf-8-sig").splitlines(), 1):
         line = raw.strip()
         if not line:
             continue
@@ -163,8 +192,13 @@ def load_events(root: Path = ROOT) -> tuple[list[dict], list[str]]:
         except json.JSONDecodeError as exc:
             errors.append(f"L{idx}: JSON 解析失败: {exc}")
             continue
-        events.append(obj)
+        events.append((idx, obj))
     return events, errors
+
+
+def load_events(root: Path = ROOT) -> tuple[list[dict], list[str]]:
+    pairs, errors = load_events_with_lines(root)
+    return [ev for _, ev in pairs], errors
 
 
 def _format_event_line(ev: dict) -> str:
@@ -233,10 +267,11 @@ def validate_all(root: Path = ROOT) -> tuple[list[str], dict]:
     except Exception as exc:
         return [str(exc)], {"total": 0, "M": 0, "C": 0}
 
-    events, parse_errs = load_events(root)
+    indexed_events, parse_errs = load_events_with_lines(root)
     issues.extend(parse_errs)
-    for idx, ev in enumerate(events, 1):
-        issues.extend(validate_event(ev, schema, line_no=idx))
+    events = [ev for _, ev in indexed_events]
+    for line_no, ev in indexed_events:
+        issues.extend(validate_event(ev, schema, line_no=line_no))
 
     level_keys = list(schema.get("levels", {"M": "", "C": ""}).keys())
     stats = {"total": len(events)}
@@ -313,13 +348,27 @@ def _cmd_add(args: argparse.Namespace) -> int:
         events_path.parent.mkdir(parents=True, exist_ok=True)
         with events_path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
-        print(f"[OK] 已写入 events.jsonl: {_format_event_line(ev)}")
 
         should_render = not args.no_render and (bool(args.render) or not bool(args.track))
+        rendered_ok = False
+        render_warn = ""
         if should_render:
-            events, _ = load_events(root)
-            changelog_path.write_text(render_markdown(events, schema), encoding="utf-8", newline="\n")
+            indexed_events, parse_errs = load_events_with_lines(root)
+            val_errs = list(parse_errs)
+            for line_no, item in indexed_events:
+                val_errs.extend(validate_event(item, schema, line_no=line_no))
+            if val_errs:
+                render_warn = f"[WARN] events.jsonl 存在历史格式问题，已跳过自动渲染 changelog.md: {val_errs[0]}"
+            else:
+                events = [item for _, item in indexed_events]
+                changelog_path.write_text(render_markdown(events, schema), encoding="utf-8", newline="\n")
+                rendered_ok = True
+
+        print(f"[OK] 已写入 events.jsonl: {_format_event_line(ev)}")
+        if rendered_ok:
             print(f"[OK] 已刷新 {changelog_path.relative_to(root)}")
+        elif render_warn:
+            print(render_warn, file=sys.stderr)
         elif args.track and not args.no_render:
             print("[INFO] 并行轨道模式已延迟刷新 changelog.md（收口时由 task_ctl close 或 log_tool render 统一渲染）")
     return 0
@@ -330,18 +379,19 @@ def _cmd_render(args: argparse.Namespace) -> int:
     _, _, changelog_path = _paths(root)
     schema = load_schema(root)
     with _file_lock(root):
-        events, parse_errs = load_events(root)
+        indexed_events, parse_errs = load_events_with_lines(root)
         if parse_errs:
             for e in parse_errs:
                 print(f"[FAIL] {e}", file=sys.stderr)
             return 1
         errs: list[str] = []
-        for idx, ev in enumerate(events, 1):
-            errs.extend(validate_event(ev, schema, line_no=idx))
+        for line_no, ev in indexed_events:
+            errs.extend(validate_event(ev, schema, line_no=line_no))
         if errs:
             for e in errs:
                 print(f"[FAIL] {e}", file=sys.stderr)
             return 1
+        events = [ev for _, ev in indexed_events]
         changelog_path.write_text(render_markdown(events, schema), encoding="utf-8", newline="\n")
         print(f"[OK] 已渲染 {changelog_path.relative_to(root)}（共 {len(events)} 条事件）")
     return 0
@@ -427,6 +477,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    _configure_stdio()
     ap = build_parser()
     args = ap.parse_args()
     return args.func(args)

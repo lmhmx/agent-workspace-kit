@@ -19,7 +19,7 @@ python ai_src/docker_ctl.py up
 python ai_src/docker_ctl.py freeze-base
 python ai_src/docker_ctl.py freeze
 
-# 安装 Git pre-commit 自动治理门禁钩子（提交前自动检查 AGENTS/任务卡暂存区越界）
+# 安装 Git pre-commit 自动治理门禁钩子（提交前自动检查工作区治理合规与任务卡暂存区越界）
 python ai_src/lint.py --install-hook
 
 # 在当前 worktree 对应的容器内执行业务脚本与全量模块化质检（自动透传 AI_TRACK）

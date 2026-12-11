@@ -34,6 +34,7 @@ from lint_checks import LintContext, resolve_path  # noqa: E402
 def discover_checks(checks_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
     modules: dict[str, Any] = {}
     load_errors: dict[str, str] = {}
+    name_sources: dict[str, str] = {}
     if not checks_dir.is_dir():
         return modules, load_errors
     for fp in sorted(checks_dir.glob("check_*.py")):
@@ -50,15 +51,32 @@ def discover_checks(checks_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
             load_errors[fallback_name] = f"{type(exc).__name__}: {exc}"
             continue
         check_name = getattr(mod, "NAME", fallback_name)
+        if check_name == "governance" and fp.name != "check_governance.py":
+            load_errors[fp.stem] = f"插件名 'governance' 为系统保留模块，禁止覆盖 ({fp.name})"
+            continue
+        if check_name in modules:
+            load_errors[fp.stem] = f"插件名 {check_name!r} 与 {name_sources[check_name]} 冲突"
+            continue
         if hasattr(mod, "run"):
             modules[check_name] = mod
+            name_sources[check_name] = fp.name
     return modules, load_errors
+
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def load_config(config_path: Path) -> dict[str, Any]:
     if not config_path.is_file():
         return {"enabled": ["governance"], "options": {}}
-    return json.loads(config_path.read_text(encoding="utf-8"))
+    return json.loads(config_path.read_text(encoding="utf-8-sig"))
 
 
 def _cli_triggered(mod: Any, args: argparse.Namespace) -> bool:
@@ -73,24 +91,39 @@ def _cli_triggered(mod: Any, args: argparse.Namespace) -> bool:
 HOOK_BEGIN = "# >>> KIT:PRE-COMMIT BEGIN >>>"
 HOOK_END = "# <<< KIT:PRE-COMMIT END <<<"
 HOOK_SNIPPET = f"""{HOOK_BEGIN}
-PY_BIN=$(command -v python3 || command -v python || true)
-if [ -n "$PY_BIN" ] && [ -f "ai_src/lint.py" ]; then
-  "$PY_BIN" ai_src/lint.py --only governance
+PY_BIN=""
+for _kit_cand in python3 python py; do
+  if command -v "$_kit_cand" >/dev/null 2>&1 && "$_kit_cand" -c "import sys" >/dev/null 2>&1; then
+    PY_BIN="$_kit_cand"
+    break
+  fi
+done
+if [ -f "ai_src/lint.py" ]; then
+  if [ -z "$PY_BIN" ]; then
+    echo "[FAIL] pre-commit 门禁未找到可用 Python 解释器（python3/python/py）" >&2
+    exit 1
+  fi
+  "$PY_BIN" ai_src/lint.py --only governance || exit 1
   if [ -f "ai_src/task_ctl.py" ] && [ -d "ai_docs/tasks" ]; then
-    "$PY_BIN" ai_src/task_ctl.py check --staged
+    "$PY_BIN" ai_src/task_ctl.py check --staged || exit 1
   fi
 fi
 {HOOK_END}"""
 
 
 def _resolve_hooks_dir(root: Path) -> Path | None:
-    res = subprocess.run(
-        ["git", "rev-parse", "--git-path", "hooks"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--git-path", "hooks"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return None
     if res.returncode != 0 or not res.stdout.strip():
         return None
     p = Path(res.stdout.strip())
@@ -105,7 +138,7 @@ def _install_pre_commit_hook(root: Path) -> int:
     hooks_dir.mkdir(parents=True, exist_ok=True)
     hook_path = hooks_dir / "pre-commit"
     if hook_path.is_file():
-        old = hook_path.read_text(encoding="utf-8")
+        old = hook_path.read_text(encoding="utf-8-sig")
         if HOOK_BEGIN in old and HOOK_END in old:
             new_txt = re.sub(
                 rf"{re.escape(HOOK_BEGIN)}.*?{re.escape(HOOK_END)}",
@@ -114,8 +147,17 @@ def _install_pre_commit_hook(root: Path) -> int:
                 flags=re.DOTALL,
             )
         else:
-            sep = "\n" if old and not old.endswith("\n") else ""
-            new_txt = old + sep + "\n" + HOOK_SNIPPET + "\n"
+            lines = old.splitlines(keepends=True)
+            insert_idx = 0
+            if lines and lines[0].startswith("#!"):
+                insert_idx = 1
+                if len(lines) > 1 and re.match(r"^\s*set\s+-[A-Za-z]+", lines[1]):
+                    insert_idx = 2
+            head = "".join(lines[:insert_idx])
+            tail = "".join(lines[insert_idx:])
+            if head and not head.endswith("\n"):
+                head += "\n"
+            new_txt = head + HOOK_SNIPPET + "\n" + ("\n" + tail if tail and not tail.startswith("\n") else tail)
     else:
         new_txt = "#!/bin/sh\nset -e\n\n" + HOOK_SNIPPET + "\n"
     hook_path.write_text(new_txt, encoding="utf-8", newline="\n")
@@ -216,22 +258,27 @@ def _parse_porcelain_path(line: str) -> str:
 def _collect_brief_git(root: Path) -> dict[str, Any]:
     if not (root / ".git").exists():
         return {"is_git": False}
-    br = subprocess.run(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    st = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+    try:
+        br = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        st = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return {"is_git": True, "branch": "unknown", "dirty_count": 0, "dirty_preview": [], "dirty_paths": []}
     raw_lines = [l for l in st.stdout.splitlines() if len(l) >= 4] if st.returncode == 0 else []
     dirty = [l.strip() for l in raw_lines]
     dirty_paths = [_parse_porcelain_path(l) for l in raw_lines]
@@ -248,18 +295,19 @@ def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
     ev_path = root / "ai_docs" / "events.jsonl"
     if not ev_path.is_file():
         return []
-    events: list[dict[str, Any]] = []
-    for raw in ev_path.read_text(encoding="utf-8").splitlines():
+    indexed_events: list[tuple[str, int, dict[str, Any]]] = []
+    for idx, raw in enumerate(ev_path.read_text(encoding="utf-8-sig").splitlines()):
         raw = raw.strip()
         if not raw:
             continue
         try:
             obj = json.loads(raw)
             if isinstance(obj, dict):
-                events.append(obj)
+                indexed_events.append((str(obj.get("ts", "")), idx, obj))
         except json.JSONDecodeError:
             continue
-    return events[-limit:]
+    indexed_events.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in indexed_events[-limit:]]
 
 
 def _collect_brief_container(root: Path) -> dict[str, Any]:
@@ -283,6 +331,8 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
             ["docker", "inspect", "-f", "{{.State.Status}}", cname],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=2,
             check=False,
         )
@@ -387,6 +437,7 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
 
 
 def main() -> int:
+    _configure_stdio()
     fast_ap = argparse.ArgumentParser(add_help=False)
     fast_ap.add_argument("--brief", action="store_true")
     fast_ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md")
@@ -420,7 +471,15 @@ def main() -> int:
             reg(ap)
 
     args = ap.parse_args()
-    config = load_config(resolve_path(ROOT, args.config))
+    try:
+        config = load_config(resolve_path(ROOT, args.config))
+    except Exception as exc:
+        msg = f"[FAIL] 质检配置文件加载失败 ({args.config}): {exc}"
+        if args.json:
+            print(json.dumps({"ok": False, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
+        else:
+            print(msg, file=sys.stderr)
+        return 1
     enabled_cfg = list(config.get("enabled", []))
 
     if args.list:
@@ -505,13 +564,21 @@ def main() -> int:
     for name in to_run:
         if args.json:
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                iss, warn = checks[name].run(ctx)
+            try:
+                with contextlib.redirect_stdout(buf):
+                    iss, warn = checks[name].run(ctx)
+            except Exception as exc:
+                iss = [f"[{name}] 检查模块运行异常 ({type(exc).__name__}): {exc}"]
+                warn = []
             out_txt = buf.getvalue().strip()
             if out_txt:
                 captured_logs.extend(out_txt.splitlines())
         else:
-            iss, warn = checks[name].run(ctx)
+            try:
+                iss, warn = checks[name].run(ctx)
+            except Exception as exc:
+                iss = [f"[{name}] 检查模块运行异常 ({type(exc).__name__}): {exc}"]
+                warn = []
         all_issues.extend(iss)
         all_warnings.extend(warn)
 

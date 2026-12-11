@@ -1,5 +1,5 @@
-# Docker Image: common-ai-base:0.3 (aligned with template 0.3.x)
-# 仅改规范/脚本（PATCH）复用当前镜像；新增或升级此公共底座依赖时须递增 MINOR（如 0.4.0 / common-ai-base:0.4）。
+# Docker Image: common-ai-base:0.4 (aligned with template 0.4.x)
+# 仅改规范/脚本（PATCH）复用当前镜像；新增或升级此公共底座依赖时须递增 MINOR（如 0.5.0 / common-ai-base:0.5）。
 
 requests
 PyYAML

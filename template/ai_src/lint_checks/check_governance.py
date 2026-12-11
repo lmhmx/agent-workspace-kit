@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -18,7 +19,38 @@ DESCRIPTION = "检查 AGENTS.md 容量/Part A 防篡改/B4-B5 上限、decisions
 PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
 STRAY_ROOT_FILES = ("SUMMARY.md", "notes.txt", "TODO.md")
 BRIDGE_FILES = ("CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md")
-WIN_ABS_RE = re.compile(r"""(?:['"][A-Za-z]:\\|/mnt/[a-z]/)""")
+WIN_ABS_RE = re.compile(r"""(?:['"][A-Za-z]:[\\/]|/mnt/[a-z]/)""")
+
+
+def _exists_case_sensitive(base_dir: Path, rel_link: str) -> bool:
+    norm = rel_link.replace("\\", "/")
+    if norm.startswith("/"):
+        return False
+    cur = base_dir.resolve()
+    parts = [p for p in norm.split("/") if p and p != "."]
+    if not parts:
+        return cur.exists()
+    for part in parts:
+        if part == "..":
+            cur = cur.parent
+            continue
+        if not cur.is_dir():
+            return False
+        try:
+            entries = os.listdir(cur)
+        except OSError:
+            return False
+        if part not in entries:
+            return False
+        cur = cur / part
+    return cur.exists()
+
+
+def _extract_sec0_norm(agents_txt: str) -> str:
+    m = PART_A_RE.search(agents_txt)
+    head = agents_txt[: m.start(1)] if m else agents_txt
+    head = re.sub(r"^> \*\*模板基线\*\*.*$", "> **模板基线**", head, count=1, flags=re.MULTILINE)
+    return head.replace("\r\n", "\n").strip()
 
 
 def _sha256_norm(text: str) -> str:
@@ -119,7 +151,7 @@ def _lint_agents(
         rel = m.group(1).strip()
         if not rel or rel.startswith(("http://", "https://", "mailto:", "#")) or "<" in rel:
             continue
-        if not (root / rel).exists():
+        if not _exists_case_sensitive(root, rel):
             broken.append(rel)
     if broken:
         issues.append(f"AGENTS.md 断链 {len(broken)} 处: {broken}")
@@ -130,20 +162,28 @@ def _lint_agents(
 def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
+    is_raw_template = ("{{" + "PROJECT_NAME}}") in agents_txt and ("{{" + "BASE_IMAGE}}") in agents_txt
     manifest_path = root / "ai_docs" / "kit_manifest.json"
     if not manifest_path.is_file():
+        if not is_raw_template and agents_txt:
+            issues.append("缺少 ai_docs/kit_manifest.json（Part A 🔒 防篡改基线缺失；存量项目请运行 upgrade_project.py --adopt）")
         return issues, warnings
 
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         return [f"ai_docs/kit_manifest.json 解析失败: {exc}"], warnings
 
     part_a_cfg = manifest.get("part_a", {})
     expected_part_a = part_a_cfg.get("sha256")
+    expected_sec0 = part_a_cfg.get("sec0_sha256")
     override_note = part_a_cfg.get("override")
+    pending = manifest.get("pending_conflicts", [])
     m = PART_A_RE.search(agents_txt)
-    if expected_part_a:
+    if not expected_part_a:
+        if "AGENTS.md" not in pending:
+            issues.append("ai_docs/kit_manifest.json 缺少 part_a.sha256 基线哈希")
+    else:
         if not m:
             msg = "AGENTS.md 缺少 KIT:PART-A 标记块或已被破坏"
             if override_note:
@@ -160,6 +200,25 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
                         "AGENTS.md Part A 🔒 哈希与 kit_manifest.json 不一致（AI 不得篡改只读区；"
                         "若用户有意定制请在 ai_docs/kit_manifest.json part_a.override 登记原因）"
                     )
+
+    if expected_sec0 and agents_txt:
+        actual_sec0 = _sha256_norm(_extract_sec0_norm(agents_txt))
+        if actual_sec0 != expected_sec0:
+            if override_note:
+                warnings.append(f"AGENTS.md 0. 阅读须知 🔒 已被定制（override: {override_note}）")
+            else:
+                issues.append("AGENTS.md 0. 阅读须知 🔒 与 kit_manifest.json 不一致（AI 不得篡改只读区）")
+
+    if m and agents_txt:
+        m_part_b = re.search(r"^# Part B\b", agents_txt[m.end(1):], re.MULTILINE)
+        if m_part_b:
+            gap = agents_txt[m.end(1): m.end(1) + m_part_b.start()].strip()
+            gap_clean = re.sub(r"^---+$", "", gap, count=1, flags=re.MULTILINE).strip()
+            if gap_clean:
+                if override_note:
+                    warnings.append(f"AGENTS.md KIT:PART-A END 与 # Part B 之间存在定制内容（override: {override_note}）")
+                else:
+                    issues.append("AGENTS.md 在 KIT:PART-A END 与 # Part B 之间存在未授权内容")
 
     drifted: list[str] = []
     for rel_path, expected_hash in manifest.get("managed", {}).items():
@@ -180,25 +239,35 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     return issues, warnings
 
 
-def _lint_decisions(decisions_path: Path, max_lines: int) -> list[str]:
+def _lint_decisions(decisions_path: Path, max_lines: int, is_raw_template: bool = False) -> list[str]:
     issues: list[str] = []
     if not decisions_path.is_file():
-        return issues
-    txt = decisions_path.read_text(encoding="utf-8")
-    matches = list(re.finditer(r"^##\s+D(\d+)\s*$", txt, re.MULTILINE))
-    if not matches:
+        return [] if is_raw_template else [f"缺少决策记录文件: {decisions_path.name}"]
+    txt = decisions_path.read_text(encoding="utf-8-sig")
+    raw_matches = list(re.finditer(r"^##\s+(.+?)\s*$", txt, re.MULTILINE))
+    if not raw_matches:
         return issues
 
     seen_ids: dict[int, int] = {}
     all_ids: set[int] = set()
     sections: list[tuple[int, str]] = []
-    for idx, m in enumerate(matches):
-        num = int(m.group(1))
+    for idx, m in enumerate(raw_matches):
+        raw_h = m.group(1).strip()
+        dm = re.match(r"^D(\d+)(?:\s+.*|[：:–—-].*)?$", raw_h)
+        if not dm:
+            issues.append(f"decisions.md 存在非法二级标题（须为 '## DXXX'）: '## {raw_h}'")
+            continue
+        num = int(dm.group(1))
+        if not re.match(r"^D\d+$", raw_h):
+            issues.append(f"decisions.md 二级标题须严格采用 '## D{num:03d}' 格式: '## {raw_h}'")
         seen_ids[num] = seen_ids.get(num, 0) + 1
         all_ids.add(num)
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(txt)
+        end = raw_matches[idx + 1].start() if idx + 1 < len(raw_matches) else len(txt)
         body = txt[m.end():end]
         sections.append((num, body))
+
+    if not all_ids:
+        return issues
 
     dups = sorted(k for k, v in seen_ids.items() if v > 1)
     if dups:
@@ -237,10 +306,12 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
             issues.append(f"工具桥接文件 {rel} 须保持 ≤ 5 行且仅指向 AGENTS.md")
 
     gitignore_path = root / ".gitignore"
-    if gitignore_path.is_file():
+    if not gitignore_path.is_file():
+        issues.append("缺少 .gitignore（须包含 .env / *.pem / *.key 等敏感密钥兜底忽略规则）")
+    else:
         gi_lines = {
             l.strip()
-            for l in gitignore_path.read_text(encoding="utf-8").splitlines()
+            for l in gitignore_path.read_text(encoding="utf-8-sig").splitlines()
             if l.strip() and not l.strip().startswith("#")
         }
         missing_patterns: list[str] = []
@@ -268,27 +339,37 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
         scan_dirs.append((src_dir, set()))
     ai_src_dir = root / "ai_src"
     if ai_src_dir.is_dir():
-        managed_ai_src = {"docker_ctl.py", "lint.py", "log_tool.py", "task_ctl.py"}
+        managed_ai_rels = {
+            "ai_src/docker_ctl.py",
+            "ai_src/lint.py",
+            "ai_src/log_tool.py",
+            "ai_src/task_ctl.py",
+            "ai_src/lint_checks/check_governance.py",
+        }
         manifest_path = root / "ai_docs" / "kit_manifest.json"
         if manifest_path.is_file():
             try:
-                m_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
+                m_obj = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
                 for rel in m_obj.get("managed", {}):
                     if rel.startswith("ai_src/"):
-                        managed_ai_src.add(Path(rel).name)
+                        managed_ai_rels.add(rel.replace("\\", "/"))
             except Exception:
                 pass
-        scan_dirs.append((ai_src_dir, managed_ai_src))
+        scan_dirs.append((ai_src_dir, managed_ai_rels))
 
     if scan_dirs:
         abs_hits: list[str] = []
-        for sdir, skip_names in scan_dirs:
-            for py_fp in sorted(sdir.rglob("*.py")):
-                if "__pycache__" in py_fp.parts or py_fp.name in skip_names:
+        scan_exts = {".py", ".json", ".yml", ".yaml", ".sh"}
+        for sdir, skip_rels in scan_dirs:
+            for fp in sorted(sdir.rglob("*")):
+                if not fp.is_file() or "__pycache__" in fp.parts or fp.suffix.lower() not in scan_exts:
                     continue
-                for ln, line in enumerate(py_fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                rel_posix = fp.relative_to(root).as_posix()
+                if rel_posix in skip_rels:
+                    continue
+                for ln, line in enumerate(fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
                     if WIN_ABS_RE.search(line):
-                        abs_hits.append(f"{py_fp.relative_to(root)}:L{ln}")
+                        abs_hits.append(f"{rel_posix}:L{ln}")
                         if len(abs_hits) >= 5:
                             break
                 if len(abs_hits) >= 5:
@@ -336,13 +417,13 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
         raw = md_p.read_text(encoding="utf-8")
         cleaned = re.sub(r"```[\s\S]*?```", "", raw)
         cleaned = re.sub(r"`[^`\n]+`", "", cleaned)
-        is_topic = topics_dir in md_p.parents
+        is_topic = (topics_dir in md_p.parents) and (md_p.name != "INDEX.md")
         for m in re.finditer(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)", cleaned):
             rel = m.group(1).strip()
             if not rel or rel.startswith(("http://", "https://", "mailto:", "#")) or "<" in rel:
                 continue
             target = (md_p.parent / rel).resolve()
-            if not target.exists():
+            if not _exists_case_sensitive(md_p.parent, rel):
                 broken.append(f"{md_p.relative_to(root)} -> {rel}")
             elif is_topic and target.parent == topics_dir.resolve() and target != md_p.resolve():
                 topic_cross_refs.append(f"{md_p.name} -> {target.name}")
@@ -352,7 +433,8 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
     else:
         print(f"[DOCS] ai_docs 断链=0（检查 {sum(1 for p in md_files if p.is_file())} 份文档）")
 
-    issues.extend(_lint_decisions(ai_docs / "decisions.md", decision_max_lines))
+    is_raw_template = ("{{" + "PROJECT_NAME}}") in agents_txt and ("{{" + "BASE_IMAGE}}") in agents_txt
+    issues.extend(_lint_decisions(ai_docs / "decisions.md", decision_max_lines, is_raw_template=is_raw_template))
 
     active_tracks: dict[str, dict] = {}
     task_ctl_path = root / "ai_src" / "task_ctl.py"
@@ -392,13 +474,22 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
     if topic_cross_refs:
         warnings.append(f"topics/ 存在横向互引（建议保持单跳星型拓扑）: {topic_cross_refs[:5]}")
 
-    if (ai_docs / "log_schema.json").is_file() and (ai_docs / "events.jsonl").is_file():
+    if not (ai_docs / "log_schema.json").is_file() or not (ai_docs / "events.jsonl").is_file():
+        issues.append("缺少 ai_docs/log_schema.json 或 ai_docs/events.jsonl")
+    else:
         import log_tool
 
+        root_res = root.resolve()
+        local_active = bool(os.environ.get("AI_TRACK", "").strip()) or bool(task_files) or any(
+            isinstance(info, dict)
+            and info.get("worktree")
+            and Path(str(info["worktree"])).resolve() == root_res
+            for info in active_tracks.values()
+        )
         log_issues, stats = log_tool.validate_all(root)
         if log_issues:
             for item in log_issues:
-                if active_tracks and "不同步" in item:
+                if local_active and "不同步" in item:
                     warnings.append(f"日志提示（并行期间允许延迟渲染）: {item}")
                 else:
                     issues.append(f"日志校验: {item}")

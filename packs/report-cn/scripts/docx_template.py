@@ -670,7 +670,18 @@ def generate_style_template(
     return out_path
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"输出样式模板路径（默认 {DEFAULT_OUT}）")
     ap.add_argument("--title", default="技术研究报告标题示例", help="封面主标题示例文本")

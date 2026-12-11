@@ -1,4 +1,4 @@
-FROM common-ai-base:0.3
+FROM common-ai-base:0.4
 
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
@@ -68,4 +68,4 @@ RUN tr -d '\r' < /tmp/10-fonts.sh > /etc/kit-entrypoint.d/10-fonts.sh && \
 
 WORKDIR /workspace
 
-LABEL template.docker_series="0.3"
+LABEL template.docker_series="0.4"

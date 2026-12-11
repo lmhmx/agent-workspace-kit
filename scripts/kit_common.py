@@ -93,13 +93,18 @@ def parse_kit_version() -> str:
 def get_kit_commit() -> str:
     if not (REPO_ROOT / ".git").exists():
         return "unknown"
-    res = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"],
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return "unknown"
     if res.returncode == 0 and res.stdout.strip():
         return res.stdout.strip()
     return "unknown"
@@ -121,6 +126,17 @@ def extract_part_a(agents_text: str) -> tuple[str, int, int] | None:
     if not m:
         return None
     return m.group(1), m.start(1), m.end(1)
+
+
+def extract_sec0_normalized(agents_text: str) -> str:
+    m = PART_A_RE.search(agents_text)
+    if m:
+        head = agents_text[: m.start(1)]
+    else:
+        m_pa = re.search(r"^# Part A\b", agents_text, re.MULTILINE)
+        head = agents_text[: m_pa.start()] if m_pa else agents_text
+    head = re.sub(r"^> \*\*模板基线\*\*.*$", "> **模板基线**", head, count=1, flags=re.MULTILINE)
+    return head.replace("\r\n", "\n").strip()
 
 
 def extract_tools_managed(tools_text: str) -> tuple[str, int, int] | None:
@@ -213,11 +229,22 @@ def validate_pack_manifest(pdir: Path, pdata: dict) -> list[str]:
     if not isinstance(pdata.get("description"), str):
         errs.append(f"{pdir.name}/pack.json 缺少 description")
     req_kit = str(pdata.get("requires_kit", "")).strip()
-    if req_kit.startswith(">="):
-        req_ver = _parse_semver(req_kit[2:].strip())
-        cur_ver = _parse_semver(parse_kit_version())
-        if req_ver and cur_ver and cur_ver < req_ver:
-            errs.append(f"{pdir.name}/pack.json 要求模板版本 {req_kit}，当前基线为 v{parse_kit_version()}")
+    if req_kit:
+        m_req = re.match(r"^(>=|>|==)\s*(.+)$", req_kit)
+        if not m_req:
+            errs.append(f"{pdir.name}/pack.json requires_kit 格式非法: {req_kit!r}")
+        else:
+            op, ver_str = m_req.group(1), m_req.group(2).strip()
+            req_ver = _parse_semver(ver_str)
+            cur_ver = _parse_semver(parse_kit_version())
+            if not req_ver or not cur_ver:
+                errs.append(f"{pdir.name}/pack.json requires_kit 版本号无法解析: {req_kit!r}")
+            elif (
+                (op == ">=" and cur_ver < req_ver)
+                or (op == ">" and cur_ver <= req_ver)
+                or (op == "==" and cur_ver != req_ver)
+            ):
+                errs.append(f"{pdir.name}/pack.json 要求模板版本 {req_kit}，当前基线为 v{parse_kit_version()}")
     managed, seed = get_pack_file_maps(pdata)
     for src_rel in list(managed) + list(seed):
         if not (pdir / src_rel).is_file():
@@ -338,10 +365,14 @@ def build_manifest(
     selected_packs: list[tuple[str, Path, dict]],
     bridges: list[str],
     part_a_override: str | None = None,
+    resolved_conflicts: dict[str, dict] | None = None,
+    pack_added_requirements: dict[str, list[str]] | None = None,
+    pack_added_apt_packages: dict[str, list[str]] | None = None,
 ) -> dict:
     agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8")
     pa = extract_part_a(agents_txt)
     part_a_hash = sha256_text(pa[0]) if pa else ""
+    sec0_hash = sha256_text(extract_sec0_normalized(agents_txt))
 
     managed_hashes: dict[str, str] = {}
     for rel in collect_managed_rel_paths(selected_packs):
@@ -364,11 +395,15 @@ def build_manifest(
         "bridges": list(bridges),
         "part_a": {
             "sha256": part_a_hash,
+            "sec0_sha256": sec0_hash,
             "override": part_a_override,
         },
         "managed": managed_hashes,
         "upgrade_status": "complete",
         "pending_conflicts": [],
+        "resolved_conflicts": dict(resolved_conflicts or {}),
+        "pack_added_requirements": dict(pack_added_requirements or {}),
+        "pack_added_apt_packages": dict(pack_added_apt_packages or {}),
     }
 
 

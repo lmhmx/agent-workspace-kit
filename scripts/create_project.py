@@ -78,7 +78,18 @@ def _replace_pack_slot(text: str, marker: str, lines: list[str]) -> str:
     return re.sub(rf"\r?\n?{re.escape(marker)}", "", text)
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--list-packs", action="store_true", help="列出所有可用能力包并退出")
     ap.add_argument("--dest", type=Path, help="新项目目标目录路径（若已存在，可交互确认或传 --archive-existing 存档后初始化）")
@@ -126,6 +137,14 @@ def main() -> int:
     if not TEMPLATE_DIR.is_dir():
         print(f"[FAIL] 未找到模板目录: {TEMPLATE_DIR}", file=sys.stderr)
         return 1
+    reserved_archive_names = (
+        {p.name for p in TEMPLATE_DIR.iterdir()}
+        | {d.split("/")[0] for d in STANDARD_DIRS}
+        | {"CLAUDE.md", "GEMINI.md", ".github", ".git"}
+    )
+    if args.archive_dir.lower() in {n.lower() for n in reserved_archive_names}:
+        print(f"[FAIL] --archive-dir {args.archive_dir!r} 与模板保留目录重名，请更换其他名称", file=sys.stderr)
+        return 1
 
     try:
         bridges = parse_bridges(args.bridges)
@@ -164,8 +183,13 @@ def main() -> int:
 
     repo_resolved = REPO_ROOT.resolve()
     dest_resolved = args.dest.resolve()
-    if dest_resolved == repo_resolved or repo_resolved in dest_resolved.parents:
-        print(f"[FAIL] 目标路径不得位于模板仓库内: {dest_resolved}", file=sys.stderr)
+    if (
+        dest_resolved == repo_resolved
+        or repo_resolved in dest_resolved.parents
+        or dest_resolved in repo_resolved.parents
+        or dest_resolved.parent == dest_resolved
+    ):
+        print(f"[FAIL] 目标路径不得位于模板仓库内或包含模板仓库: {dest_resolved}", file=sys.stderr)
         return 1
     if dest_resolved.exists() and not dest_resolved.is_dir():
         print(f"[FAIL] 目标路径是已存在的文件，无法初始化: {dest_resolved}", file=sys.stderr)
@@ -257,10 +281,10 @@ def main() -> int:
     b4_lines: list[str] = []
     b5_lines: list[str] = []
     tools_lines: list[str] = []
-    req_lines: list[str] = []
-    apt_lines: list[str] = []
+    pack_added_reqs: dict[str, list[str]] = {}
+    pack_added_apts: dict[str, list[str]] = {}
 
-    for _, pdir, pdata in selected_packs:
+    for pname, pdir, pdata in selected_packs:
         docker_cfg = pdata.get("docker", {})
         bl = docker_cfg.get("base_layer")
         if bl:
@@ -299,8 +323,12 @@ def main() -> int:
                 lint_cfg["enabled"].append(mod_name)
         lint_cfg.setdefault("options", {}).update(pdata.get("lint_options", {}))
 
-        req_lines.extend(pdata.get("project_requirements", []))
-        apt_lines.extend(pdata.get("project_apt_packages", []))
+        added_r = append_lines(dest_resolved / ".docker" / "requirements.txt", pdata.get("project_requirements", []))
+        if added_r:
+            pack_added_reqs[pname] = [x.strip() for x in added_r if x.strip() and not x.strip().startswith("#")]
+        added_a = append_lines(dest_resolved / ".docker" / "apt-packages.txt", pdata.get("project_apt_packages", []))
+        if added_a:
+            pack_added_apts[pname] = [x.strip() for x in added_a if x.strip() and not x.strip().startswith("#")]
         append_lines(dest_resolved / ".gitignore", pdata.get("gitignore_append", []))
         b2_lines.extend(pdata.get("agents_b2_append", []))
         b4_lines.extend(pdata.get("agents_b4_append", []))
@@ -314,8 +342,6 @@ def main() -> int:
         encoding="utf-8",
         newline="\n",
     )
-    append_lines(dest_resolved / ".docker" / "requirements.txt", req_lines)
-    append_lines(dest_resolved / ".docker" / "apt-packages.txt", apt_lines)
 
     agents_path = dest_resolved / "AGENTS.md"
     agents_txt = agents_path.read_text(encoding="utf-8")
@@ -425,6 +451,8 @@ def main() -> int:
         base_image=base_image,
         selected_packs=selected_packs,
         bridges=bridges,
+        pack_added_requirements=pack_added_reqs,
+        pack_added_apt_packages=pack_added_apts,
     )
     write_manifest(dest_resolved, manifest)
 

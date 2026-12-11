@@ -389,7 +389,7 @@ class TemplateRegressionTests(unittest.TestCase):
             df_txt = (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8")
             self.assertIn(f"FROM common-ai-base:{series}", df_txt)
             compose_txt = (dest / ".docker" / "docker-compose.yml").read_text(encoding="utf-8")
-            self.assertIn("image: base_proj-box:local", compose_txt)
+            self.assertIn("image: ${PROJECT_IMAGE:-base_proj-box:local}", compose_txt)
             self.assertNotIn("HOST_FONTS_DIR", compose_txt)
 
             stack = json.loads((dest / ".docker" / "base" / "stack.json").read_text(encoding="utf-8"))
@@ -1666,6 +1666,356 @@ class TemplateRegressionTests(unittest.TestCase):
             deep_tex.parent.mkdir(parents=True)
             deep_tex.write_text("\\section{测试}\n", encoding="utf-8")
             self.assertEqual(t2d._resolve_project_root(deep_tex), dest.resolve())
+
+    def test_v040_precommit_encoding_and_fail_closed_gates(self) -> None:
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dest = tmp_dir / "v040_gov"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "v040_gov", "--container", "v040_box", "--packs", "none"]).returncode,
+                0,
+            )
+            lint_tool = dest / "ai_src" / "lint.py"
+            log_tool = dest / "ai_src" / "log_tool.py"
+
+            # 1. pre-commit 钩子插入到 exit 0 之前且治理失败返回非 0
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=dest).returncode, 0)
+            hook_path = dest / ".git" / "hooks" / "pre-commit"
+            hook_path.parent.mkdir(parents=True, exist_ok=True)
+            hook_path.write_text("#!/bin/sh\necho before\nexit 0\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--install-hook"]).returncode, 0)
+            hook_txt = hook_path.read_text(encoding="utf-8")
+            self.assertLess(hook_txt.index("KIT:PRE-COMMIT BEGIN"), hook_txt.index("exit 0"))
+            self.assertIn("|| exit 1", hook_txt)
+
+            # 2. GBK 管道下输出含 🔒 / ⚠️ 不崩溃且 log_tool 事务完整
+            agents_p = dest / "AGENTS.md"
+            orig_agents = agents_p.read_text(encoding="utf-8")
+            agents_p.write_text(orig_agents.replace("小步修改", "篡改测试"), encoding="utf-8")
+            gbk_env = {**os.environ, "PYTHONIOENCODING": "gbk", "PYTHONUTF8": "0"}
+            gbk_lint = subprocess.run([sys.executable, str(lint_tool)], cwd=str(dest), env=gbk_env, capture_output=True, check=False)
+            self.assertEqual(gbk_lint.returncode, 1)
+            self.assertNotIn("UnicodeEncodeError", gbk_lint.stderr.decode("gbk", errors="replace"))
+            gbk_brief = subprocess.run([sys.executable, str(lint_tool), "--brief"], cwd=str(dest), env=gbk_env, capture_output=True, check=False)
+            self.assertEqual(gbk_brief.returncode, 0)
+            gbk_log = subprocess.run(
+                [sys.executable, str(log_tool), "add", "--tool", "Codex", "-l", "M", "-a", "breaking", "-t", "code", "-m", "破坏性变更"],
+                cwd=str(dest),
+                env=gbk_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(gbk_log.returncode, 0, msg=gbk_log.stderr.decode("gbk", errors="replace"))
+            self.assertEqual(_run([sys.executable, str(log_tool), "validate"]).returncode, 0)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            # 3. UTF-8 BOM 容忍与 .docker/.env 引号剥离
+            for jp in (dest / "ai_docs" / "lint_config.json", dest / "ai_docs" / "kit_manifest.json"):
+                jp.write_text("\ufeff" + jp.read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
+            (dest / ".docker" / ".env").write_text('\ufeffPIP_INDEX_URL="https://pypi.example.com/simple"\n', encoding="utf-8")
+            dctl_spec = importlib.util.spec_from_file_location("docker_ctl_v040", dest / "ai_src" / "docker_ctl.py")
+            assert dctl_spec is not None and dctl_spec.loader is not None
+            dmod = importlib.util.module_from_spec(dctl_spec)
+            dctl_spec.loader.exec_module(dmod)
+            self.assertEqual(dmod.read_docker_env(dest)["PIP_INDEX_URL"], "https://pypi.example.com/simple")
+
+            # 4. 中文路径 + linked worktree 容器/镜像隔离 + task_ctl 边界/重命名/劫持防护
+            cn_main = tmp_dir / "测试主仓"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(cn_main), "--name", "cn_proj", "--container", "cn_box", "--packs", "none"]).returncode,
+                0,
+            )
+            self.assertEqual(_run(["git", "init"], cwd=cn_main).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=cn_main).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=cn_main).returncode, 0)
+            self.assertEqual(_run(["git", "add", "-A"], cwd=cn_main).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "chore: init"], cwd=cn_main).returncode, 0)
+            wt1 = tmp_dir / "修复1"
+            wt2 = tmp_dir / "功能1"
+            self.assertEqual(_run(["git", "worktree", "add", "-b", "br-fix1", str(wt1)], cwd=cn_main).returncode, 0)
+            self.assertEqual(_run(["git", "worktree", "add", "-b", "br-feat1", str(wt2)], cwd=cn_main).returncode, 0)
+
+            self.assertNotEqual(dmod.detect_worktree_suffix(wt1), dmod.detect_worktree_suffix(wt2))
+            self.assertNotEqual(dmod.resolve_project_image(wt1), dmod.resolve_project_image(wt2))
+
+            t_spec = importlib.util.spec_from_file_location("task_ctl_v040", cn_main / "ai_src" / "task_ctl.py")
+            assert t_spec is not None and t_spec.loader is not None
+            tmod = importlib.util.module_from_spec(t_spec)
+            t_spec.loader.exec_module(tmod)
+            self.assertTrue(tmod._patterns_overlap("src/solver", "src/*/x.py"))
+            self.assertFalse(tmod._patterns_overlap("src/**/*.py", "src/README.md"))
+
+            self.assertEqual(
+                _run([sys.executable, str(wt1 / "ai_src" / "task_ctl.py"), "new", "trk1", "--tool", "Codex", "--files", "src/solver", "--goal", "修复"]).returncode,
+                0,
+            )
+            # 另一 worktree 禁止复用同名轨道劫持注册表
+            hijack = _run([sys.executable, str(wt2 / "ai_src" / "task_ctl.py"), "new", "trk1", "--tool", "Codex", "--files", "docs/**", "--goal", "劫持"])
+            self.assertNotEqual(hijack.returncode, 0)
+            # git mv 越界重命名必须被 check --staged 拦截
+            (wt1 / "src" / "solver").mkdir(parents=True, exist_ok=True)
+            self.assertEqual(_run(["git", "mv", "AGENTS.md", "src/solver/stolen.md"], cwd=wt1).returncode, 0)
+            mv_bad = _run([sys.executable, str(wt1 / "ai_src" / "task_ctl.py"), "check", "--staged"], cwd=wt1)
+            self.assertNotEqual(mv_bad.returncode, 0)
+
+            # 5. fail-closed 治理门禁
+            # 5a) 缺 kit_manifest.json 阻断
+            manifest_p = dest / "ai_docs" / "kit_manifest.json"
+            saved_manifest = manifest_p.read_text(encoding="utf-8")
+            manifest_p.unlink()
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            manifest_p.write_text(saved_manifest, encoding="utf-8")
+
+            # 5b) 篡改 Section 0 与夹带缝隙内容阻断
+            agents_p.write_text(orig_agents.replace("新会话或切换任务阶段", "篡改阅读须知"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            agents_p.write_text(orig_agents.replace("<!-- KIT:PART-A END -->", "<!-- KIT:PART-A END -->\n夹带未授权规则"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            # 5c) 缺 .gitignore 阻断
+            gi_p = dest / ".gitignore"
+            saved_gi = gi_p.read_text(encoding="utf-8")
+            gi_p.unlink()
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            gi_p.write_text(saved_gi, encoding="utf-8")
+
+            # 5d) decisions.md 非法标题阻断
+            dec_p = dest / "ai_docs" / "decisions.md"
+            saved_dec = dec_p.read_text(encoding="utf-8")
+            dec_p.write_text(saved_dec.replace("## D001", "## D001 附带标题"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            dec_p.write_text(saved_dec, encoding="utf-8")
+
+            # 5e) 大小写不匹配链接阻断
+            agents_p.write_text(orig_agents + "\n- 大小写测试：[readme](readme.md)\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            # 5f) topics/INDEX.md 路由不误报互引
+            (dest / "ai_docs" / "topics" / "specification-demo.md").write_text("# demo\n", encoding="utf-8")
+            (dest / "ai_docs" / "topics" / "INDEX.md").write_text("# 索引\n\n- [demo](specification-demo.md)\n", encoding="utf-8")
+            agents_p.write_text(orig_agents.replace("<!-- PACK:B5 -->", "| 索引 | [INDEX](ai_docs/topics/INDEX.md) |"), encoding="utf-8")
+            idx_json = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(idx_json["ok"])
+            self.assertFalse(any("横向互引" in w for w in idx_json["warnings"]))
+
+            # 5g) 自定义插件不得顶替 governance
+            hijack_plug = dest / "ai_src" / "lint_checks" / "check_zz.py"
+            hijack_plug.write_text('NAME = "governance"\ndef run(ctx):\n    return [], []\n', encoding="utf-8")
+            plug_list = json.loads(_run([sys.executable, str(lint_tool), "--list", "--json"]).stdout)
+            self.assertIn("check_zz", plug_list["load_errors"])
+            hijack_plug.unlink()
+
+    def test_v040_upgrade_adopt_resolve_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # 1. create_project 禁止包含仓库的 dest 与碰撞 archive-dir
+            parent_dest = REPO_ROOT.parent
+            bad_parent = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(parent_dest), "--name", "badp", "--container", "badp_box"])
+            self.assertNotEqual(bad_parent.returncode, 0)
+            bad_arch = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(tmp_dir / "arch_bad"), "--name", "ab", "--container", "ab_box", "--archive-dir", "ai_src"])
+            self.assertNotEqual(bad_arch.returncode, 0)
+
+            # 2. --adopt 不覆盖存量项目中被修改过的受管文件、Part A 与无标记 TOOLS.md
+            leg = tmp_dir / "adopt_mod"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(leg), "--name", "adopt_mod", "--container", "ad_box", "--packs", "none"]).returncode,
+                0,
+            )
+            (leg / "ai_docs" / "kit_manifest.json").unlink()
+            (leg / "ai_src" / "log_tool.py").write_text((leg / "ai_src" / "log_tool.py").read_text(encoding="utf-8") + "\n# legacy edit\n", encoding="utf-8")
+            (leg / "AGENTS.md").write_text((leg / "AGENTS.md").read_text(encoding="utf-8").replace("小步修改", "存量定制步骤"), encoding="utf-8")
+            (leg / "ai_src" / "TOOLS.md").write_text("# 工具索引\n\n| 自定义 | `my_custom.py` | 存量脚本 | `python ai_src/my_custom.py` |\n", encoding="utf-8")
+
+            ad_res = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(leg), "--adopt"])
+            self.assertEqual(ad_res.returncode, 2, msg=ad_res.stdout + ad_res.stderr)
+            self.assertIn("# legacy edit", (leg / "ai_src" / "log_tool.py").read_text(encoding="utf-8"))
+            self.assertIn("存量定制步骤", (leg / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("my_custom.py", (leg / "ai_src" / "TOOLS.md").read_text(encoding="utf-8"))
+            self.assertTrue((leg / "ai_src" / "log_tool.py.new").is_file())
+            self.assertTrue((leg / "AGENTS.md.part-a.new").is_file())
+            self.assertTrue((leg / "ai_src" / "TOOLS.md.new").is_file())
+
+            # 3. H1 回归：未登记文件冲突在二次升级时仍保留本地版本
+            proj = tmp_dir / "h1_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(proj), "--name", "h1_proj", "--container", "h1_box", "--packs", "none"]).returncode,
+                0,
+            )
+            (proj / "ai_src" / "render_preview.py").write_text("# user pre-existing preview\n", encoding="utf-8")
+            r1 = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj), "--add-pack", "report-cn"])
+            self.assertEqual(r1.returncode, 2)
+            self.assertIn("# user pre-existing preview", (proj / "ai_src" / "render_preview.py").read_text(encoding="utf-8"))
+            r2 = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj)])
+            self.assertEqual(r2.returncode, 2)
+            self.assertIn("# user pre-existing preview", (proj / "ai_src" / "render_preview.py").read_text(encoding="utf-8"))
+
+            # 4. --resolve 合并后保留本地改动并完成收口
+            res_ok = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj), "--resolve"])
+            self.assertEqual(res_ok.returncode, 0, msg=res_ok.stdout + res_ok.stderr)
+            self.assertFalse((proj / "ai_src" / "render_preview.py.new").exists())
+            self.assertIn("# user pre-existing preview", (proj / "ai_src" / "render_preview.py").read_text(encoding="utf-8"))
+            m_after = json.loads((proj / "ai_docs" / "kit_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(m_after["upgrade_status"], "complete")
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj)]).returncode, 0)
+
+            # 5. 重复 --add-pack 不重复写 B2/B4、用户已有 numpy 不被 --remove-pack 误删、降级保护与带注释 Dockerfile FROM 更新
+            (proj / ".docker" / "requirements.txt").write_text("numpy\n", encoding="utf-8")
+            (proj / ".docker" / "Dockerfile").write_text("# syntax=docker/dockerfile:1\n" + (proj / ".docker" / "Dockerfile").read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj), "--add-pack", "sci-compute"]).returncode, 0)
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj), "--add-pack", "sci-compute"]).returncode, 0)
+            agents_txt = (proj / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertEqual(agents_txt.count("300 DPI"), 1)
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj), "--remove-pack", "sci-compute"]).returncode, 0)
+            self.assertIn("numpy", (proj / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
+
+            # 降级拒绝
+            m_after = json.loads((proj / "ai_docs" / "kit_manifest.json").read_text(encoding="utf-8"))
+            m_after["kit_version"] = "9.9.9"
+            (proj / "ai_docs" / "kit_manifest.json").write_text(json.dumps(m_after, ensure_ascii=False, indent=2), encoding="utf-8")
+            dg_res = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj)])
+            self.assertEqual(dg_res.returncode, 1)
+
+    def test_v040_report_cn_fixes(self) -> None:
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dest = tmp_dir / "rep_v040"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "rep_v040", "--container", "rep_box", "--packs", "report-cn"]).returncode,
+                0,
+            )
+            lint_tool = dest / "ai_src" / "lint.py"
+
+            ooxml_spec = importlib.util.spec_from_file_location("docx_ooxml_v040", dest / "ai_src" / "docx_ooxml.py")
+            assert ooxml_spec is not None and ooxml_spec.loader is not None
+            ooxml = importlib.util.module_from_spec(ooxml_spec)
+            ooxml_spec.loader.exec_module(ooxml)
+
+            polish_spec = importlib.util.spec_from_file_location("docx_polish_v040", dest / "ai_src" / "docx_polish.py")
+            assert polish_spec is not None and polish_spec.loader is not None
+            polish = importlib.util.module_from_spec(polish_spec)
+            polish_spec.loader.exec_module(polish)
+
+            omml_spec = importlib.util.spec_from_file_location("omml_v040", dest / "ai_src" / "latex_to_omml.py")
+            assert omml_spec is not None and omml_spec.loader is not None
+            omml = importlib.util.module_from_spec(omml_spec)
+            omml_spec.loader.exec_module(omml)
+
+            # 1. 公式编号 run 中 rPr 在首位，audit_ooxml 拦截 rPr 后置；sectPr 交错页眉页脚与 trPr 放行；Ignorable 保留；三线表框线保留
+            raw_docx = tmp_dir / "rep_raw.docx"
+            out_docx = tmp_dir / "rep_out.docx"
+            ct = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+                "</Types>"
+            )
+            st = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+                'xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex" '
+                'mc:Ignorable="w16se">'
+                '<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/></w:style>'
+                "</w:styles>"
+            )
+            doc = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                "<w:body>"
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>一、引言</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1.1 背景</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:t>1.1.1 核心假设</w:t></w:r></w:p>'
+                "<w:p><m:oMathPara><m:oMath><m:r><m:t>E</m:t></m:r></m:oMath></m:oMathPara></w:p>"
+                '<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="8"/><w:bottom w:val="single" w:sz="8"/></w:tblBorders></w:tblPr>'
+                '<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+                '<w:sectPr><w:headerReference w:type="even" r:id="rId1"/><w:footerReference w:type="even" r:id="rId2"/><w:headerReference w:type="default" r:id="rId3"/></w:sectPr>'
+                "</w:body></w:document>"
+            )
+            rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+            with zipfile.ZipFile(raw_docx, "w") as zf:
+                zf.writestr("[Content_Types].xml", ct)
+                zf.writestr("word/styles.xml", st)
+                zf.writestr("word/document.xml", doc)
+                zf.writestr("word/_rels/document.xml.rels", rels)
+
+            self.assertEqual(ooxml.audit_ooxml(raw_docx), [])
+            polish.finalize_docx(raw_docx, out_docx)
+            self.assertEqual(ooxml.audit_ooxml(out_docx), [])
+            with zipfile.ZipFile(out_docx) as zout:
+                out_doc_el = ET.fromstring(zout.read("word/document.xml"))
+                out_styles_txt = zout.read("word/styles.xml").decode("utf-8")
+            self.assertIn('xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex"', out_styles_txt)
+            # 三线表仅保留 top/bottom，未被换成 insideV
+            tbl_bdr = out_doc_el.find(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tblBorders")
+            assert tbl_bdr is not None
+            self.assertIsNone(tbl_bdr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}insideV"))
+            # check_docx 放行无 numPr 的 1.1.1 三级标题
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--skip", "governance", "--docx", str(out_docx)]).returncode, 0)
+
+            # 2. latex_to_omml 生成的片段在无 xmlns:m 的 <p:sld> 中可独立解析且允许 flow:
+            om_elem = ET.fromstring(
+                '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+                'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<m:r><m:t>flow: x</m:t></m:r></m:oMath>"
+            )
+            ap_xml = omml.strip_w_and_inject_arpr(om_elem, 12)
+            ET.fromstring(
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                f"{ap_xml}</p:sld>"
+            )
+
+            # 3. check_tex: 行内数学括号、\num{}、主文件目录 \input 与 article 层级
+            tex_dir = dest / "docs" / "tex_v040"
+            (tex_dir / "chapters").mkdir(parents=True)
+            (tex_dir / "tables").mkdir(parents=True)
+            (tex_dir / "tables" / "t1.tex").write_text("表格内容 8e3f2a1\n", encoding="utf-8")
+            (tex_dir / "chapters" / "ch1.tex").write_text(
+                "\\section{参数 \\(\\alpha(t)\\) 分析}\n采用 \\num{1.87e-15} 与 \\input{tables/t1}。\n",
+                encoding="utf-8",
+            )
+            main_tex = tex_dir / "main.tex"
+            main_tex.write_text("\\documentclass{article}\n\\input{chapters/ch1}\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(main_tex)]).returncode, 0)
+
+            # 4. check_pptx: 中文紧贴裸下划线检出 + fig_1.png 不误报
+            pptx_p = dest / "deliverables" / "v040.pptx"
+            slide_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<p:cSld><p:spTree><p:sp><p:txBody>'
+                '<a:p><a:r><a:rPr sz="1400"/><a:t>加载 fig_1.png 预览</a:t></a:r></a:p>'
+                '<a:p><a:r><a:rPr sz="1400"/><a:t>设置max_iter参数</a:t></a:r></a:p>'
+                "</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+            )
+            _build_pptx(pptx_p, slide_xml)
+            pptx_json = json.loads(_run([sys.executable, str(lint_tool), "--skip", "governance", "--pptx", str(pptx_p), "--json"]).stdout)
+            self.assertTrue(pptx_json["ok"])
+            self.assertTrue(any("裸下划线" in w for w in pptx_json["warnings"]))
+
+            # 5. _doc_common SCI_NOTATION_RE 不误报十六进制哈希
+            dc_spec = importlib.util.spec_from_file_location("_doc_common_v040", dest / "ai_src" / "lint_checks" / "_doc_common.py")
+            assert dc_spec is not None and dc_spec.loader is not None
+            dc = importlib.util.module_from_spec(dc_spec)
+            dc_spec.loader.exec_module(dc)
+            self.assertIsNone(dc.SCI_NOTATION_RE.search("提交 8e3f2a1 完成"))
+            self.assertIsNotNone(dc.SCI_NOTATION_RE.search("误差 1.5e-4。"))
 
 
 if __name__ == "__main__":

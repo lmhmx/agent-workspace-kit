@@ -10,15 +10,22 @@ RUN pkgs=$(tr -d '\r' < /tmp/apt-packages.txt | grep -vE '^\s*(#|$)' || true); \
     fi; \
     rm -f /tmp/apt-packages.txt
 
-# 2. 本项目增量 Python 包（优先使用 .docker/requirements.lock；否则读 requirements.txt，空清单自动跳过）
+# 2. 本项目增量 Python 包（存在 requirements.lock 时以其为版本约束并补装 requirements.txt 新增包，空清单自动跳过）
 COPY requirements.* /tmp/
 RUN PIP_EXTRA_ARGS=""; \
     if [ -n "${PIP_INDEX_URL}" ]; then PIP_EXTRA_ARGS="-i ${PIP_INDEX_URL}"; fi; \
     if [ -f /tmp/requirements.lock ]; then \
       tr -d '\r' < /tmp/requirements.lock > /tmp/requirements.lock.clean && \
-      pkgs=$(grep -vE '^\s*(#|$)' /tmp/requirements.lock.clean || true); \
-      if [ -n "$pkgs" ]; then \
+      lock_pkgs=$(grep -vE '^\s*(#|$)' /tmp/requirements.lock.clean || true); \
+      if [ -n "$lock_pkgs" ]; then \
         pip install --no-cache-dir -r /tmp/requirements.lock.clean ${PIP_EXTRA_ARGS}; \
+      fi; \
+      if [ -f /tmp/requirements.txt ]; then \
+        tr -d '\r' < /tmp/requirements.txt > /tmp/requirements.clean.txt && \
+        txt_pkgs=$(grep -vE '^\s*(#|$)' /tmp/requirements.clean.txt || true); \
+        if [ -n "$txt_pkgs" ]; then \
+          pip install --no-cache-dir -r /tmp/requirements.clean.txt -c /tmp/requirements.lock.clean ${PIP_EXTRA_ARGS}; \
+        fi; \
       fi; \
     elif [ -f /tmp/requirements.txt ]; then \
       tr -d '\r' < /tmp/requirements.txt > /tmp/requirements.clean.txt && \

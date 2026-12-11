@@ -145,6 +145,51 @@ def _make_sect(
     return s
 
 
+def _serialize_xml_preserving_ns(elem: ET.Element, orig_bytes: bytes) -> bytes:
+    orig_txt = orig_bytes.decode("utf-8", errors="ignore")
+    m_root = re.search(r"<[A-Za-z0-9_:.-]+([^>]*)>", orig_txt)
+    orig_ns: dict[str, str] = {}
+    if m_root:
+        for pfx, uri in re.findall(r'\sxmlns:([A-Za-z0-9_.-]+)="([^"]+)"', m_root.group(1)):
+            orig_ns[pfx] = uri
+            if pfx not in ("xml", "xmlns"):
+                try:
+                    ET.register_namespace(pfx, uri)
+                except ValueError:
+                    pass
+    out_txt = ET.tostring(elem, xml_declaration=True, encoding="UTF-8").decode("utf-8")
+    m_out = re.search(r"(<[A-Za-z0-9_:.-]+)([^>]*)(>)", out_txt)
+    if m_out:
+        attrs = m_out.group(2)
+        declared = set(re.findall(r'\sxmlns:([A-Za-z0-9_.-]+)=', attrs))
+        m_ign = re.search(r'([A-Za-z0-9_.-]+:Ignorable|Ignorable)="([^"]*)"', attrs)
+        if m_ign:
+            ign_tokens = [tok for tok in m_ign.group(2).split() if tok]
+            extra_ns: list[str] = []
+            kept_tokens: list[str] = []
+            for tok in ign_tokens:
+                if tok in declared:
+                    kept_tokens.append(tok)
+                elif tok in orig_ns:
+                    extra_ns.append(f' xmlns:{tok}="{orig_ns[tok]}"')
+                    declared.add(tok)
+                    kept_tokens.append(tok)
+            if extra_ns:
+                attrs += "".join(extra_ns)
+            new_ign = " ".join(kept_tokens)
+            if new_ign:
+                attrs = re.sub(
+                    r'([A-Za-z0-9_.-]+:Ignorable|Ignorable)="[^"]*"',
+                    rf'\1="{new_ign}"',
+                    attrs,
+                    count=1,
+                )
+            else:
+                attrs = re.sub(r'\s+(?:[A-Za-z0-9_.-]+:)?Ignorable="[^"]*"', "", attrs, count=1)
+            out_txt = out_txt[: m_out.start()] + m_out.group(1) + attrs + m_out.group(3) + out_txt[m_out.end() :]
+    return out_txt.encode("utf-8")
+
+
 def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
     """对 Pandoc 导出的 .docx 进行公式右编号、表格精修、分节页码与 OOXML 规范化。"""
     with zipfile.ZipFile(inpath) as z:
@@ -225,11 +270,15 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
     eq_center_pos = str(content_tw // 2)
     eq_right_pos = str(content_tw)
 
+    unnumbered_h1 = {"参考文献", "references", "摘要", "abstract", "致谢", "acknowledgments", "acknowledgements", "目录"}
     eq = 0
     chapter = section = 0
     for p in root.findall(f".//{qw('p')}"):
         names = pnames(p)
         if "heading 1" in names or _pstyle(p) in ("Heading1", "1"):
+            h1_txt = _ptext(p).strip()
+            if h1_txt.lower() in unnumbered_h1:
+                continue
             chapter += 1
             section = eq = 0
         elif "heading 2" in names or _pstyle(p) in ("Heading2", "2"):
@@ -285,11 +334,11 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
             insert_before(p, omp, lead)
 
         r = ET.SubElement(p, qw("r"))
-        ET.SubElement(r, qw("tab"))
         rpr = ET.SubElement(r, qw("rPr"))
         rf = ET.SubElement(rpr, qw("rFonts"))
         rf.set(qw("ascii"), "Times New Roman")
         rf.set(qw("hAnsi"), "Times New Roman")
+        ET.SubElement(r, qw("tab"))
         t = ET.SubElement(r, qw("t"))
         t.text = f"({chapter}.{section}.{eq})"
 
@@ -362,9 +411,7 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
         if tbl_pr is None:
             tbl_pr = ET.Element(qw("tblPr"))
             tbl.insert(0, tbl_pr)
-        if not table_has_borders:
-            for e in list(tbl_pr.findall(qw("tblBorders"))):
-                tbl_pr.remove(e)
+        if not table_has_borders and tbl_pr.find(qw("tblBorders")) is None:
             bd = ET.Element(qw("tblBorders"))
             for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
                 el = ET.SubElement(bd, qw(edge))
@@ -503,10 +550,19 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
                 ppr.remove(e)
             ordered_insert(ppr, _make_sect(base, num_fmt="decimal", start=1, footer_rel=r_cov), OOXML_ORDER["pPr"])
         if toc_elem is not None and body_elem is not None:
-            toc_end = ET.Element(qw("p"))
-            ppr = ET.SubElement(toc_end, qw("pPr"))
-            ppr.append(_make_sect(base, num_fmt="lowerRoman", start=1, footer_rel=r_toc))
-            insert_after(body, toc_elem, toc_end)
+            body_kids = list(body)
+            toc_idx = body_kids.index(toc_elem)
+            nxt_sib = body_kids[toc_idx + 1] if toc_idx + 1 < len(body_kids) else None
+            nxt_ppr = nxt_sib.find(qw("pPr")) if (nxt_sib is not None and nxt_sib.tag == qw("p") and not _ptext(nxt_sib)) else None
+            existing_toc_sect = nxt_ppr.find(qw("sectPr")) if nxt_ppr is not None else None
+            if existing_toc_sect is not None and nxt_ppr is not None:
+                nxt_ppr.remove(existing_toc_sect)
+                ordered_insert(nxt_ppr, _make_sect(base, num_fmt="lowerRoman", start=1, footer_rel=r_toc), OOXML_ORDER["pPr"])
+            else:
+                toc_end = ET.Element(qw("p"))
+                ppr = ET.SubElement(toc_end, qw("pPr"))
+                ppr.append(_make_sect(base, num_fmt="lowerRoman", start=1, footer_rel=r_toc))
+                insert_after(body, toc_elem, toc_end)
             toc_p = toc_elem.find(f".//{qw('p')}")
             if toc_p is not None:
                 _set_page_break_before(toc_p)
@@ -618,9 +674,15 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
             if tag in OOXML_ORDER:
                 if normalize_children(el, OOXML_ORDER[tag]):
                     stats["order_fixed"] += 1
+            if el.tag == qw("r"):
+                rpr = el.find(qw("rPr"))
+                if rpr is not None and list(el).index(rpr) != 0:
+                    el.remove(rpr)
+                    el.insert(0, rpr)
+                    stats["order_fixed"] += 1
 
-    data["word/document.xml"] = ET.tostring(root, xml_declaration=True, encoding="UTF-8")
-    data["word/styles.xml"] = ET.tostring(styles_doc, xml_declaration=True, encoding="UTF-8")
+    data["word/document.xml"] = _serialize_xml_preserving_ns(root, data["word/document.xml"])
+    data["word/styles.xml"] = _serialize_xml_preserving_ns(styles_doc, data["word/styles.xml"])
 
     outpath.parent.mkdir(parents=True, exist_ok=True)
     tmp = outpath.with_suffix(".docx.tmp")
@@ -631,7 +693,18 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
     return stats
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description="Word (.docx) OOXML 后处理精修工具")
     ap.add_argument("input", type=Path, help="输入 .docx 路径")
     ap.add_argument("-o", "--out", type=Path, help="输出 .docx 路径（默认原地覆盖）")

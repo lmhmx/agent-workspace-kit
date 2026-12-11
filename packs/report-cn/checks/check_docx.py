@@ -29,16 +29,35 @@ def register_args(parser: argparse.ArgumentParser) -> None:
     register_shared_args(parser)
 
 try:
-    from docx_ooxml import OOXML_ORDER
+    from docx_ooxml import OOXML_ORDER, child_rank
 except ImportError:
     OOXML_ORDER = {
         "sectPr": ["headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange"],
         "pPr": ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"],
-        "rPr": ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"],
+        "rPr": ["ins", "del", "moveFrom", "moveTo", "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"],
         "tblPr": ["tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription", "tblPrChange"],
         "tcPr": ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange"],
         "trPr": ["cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden", "ins", "del", "trPrChange"],
     }
+
+    def child_rank(parent_tag: str, child_tag: str, order: list[str] | None = None) -> int | None:
+        if parent_tag == "sectPr":
+            if child_tag in ("headerReference", "footerReference"):
+                return 0
+            seq = order if order is not None else OOXML_ORDER["sectPr"]
+            return seq.index(child_tag) if child_tag in seq else None
+        if parent_tag == "trPr":
+            if child_tag in ("cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden"):
+                return 0
+            if child_tag == "ins":
+                return 1
+            if child_tag == "del":
+                return 2
+            if child_tag == "trPrChange":
+                return 3
+            return None
+        seq = order if order is not None else OOXML_ORDER.get(parent_tag, [])
+        return seq.index(child_tag) if child_tag in seq else None
 
 
 def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], list[str]]:
@@ -96,6 +115,24 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
         for st in styles.findall(".//w:style", ns)
     }
 
+    def _has_active_numpr(ppr_el: ET.Element | None) -> bool:
+        if ppr_el is None:
+            return False
+        np = ppr_el.find("w:numPr", ns)
+        if np is None:
+            return False
+        nid = np.find("w:numId", ns)
+        if nid is not None and nid.attrib.get(W + "val", "") == "0":
+            return False
+        return True
+
+    h3_style_has_numpr = any(
+        _has_active_numpr(st.find("w:pPr", ns))
+        for st in styles.findall(".//w:style", ns)
+        if (st.find("w:name", ns) is not None and st.find("w:name", ns).attrib.get(W + "val", "").strip().lower() == "heading 3")
+        or st.attrib.get(W + "styleId", "").lower() in ("heading3", "3")
+    )
+
     def all_text(el: ET.Element) -> str:
         return "".join(n.text for n in el.iter() if n.tag.split("}")[-1] == "t" and n.text)
 
@@ -123,8 +160,13 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
         full_txt = all_text(p_el).strip()
         zwsp_text += txt.count("\u200b")
 
-        if nm.lower() == "heading 3" and re.match(r"^\d+(?:\.\d+)*\s+", txt):
-            dup_num_h3.append(txt[:40])
+        if nm.lower() == "heading 3":
+            has_double_txt = bool(re.match(r"^\d+(?:\.\d+)*\s+\d+(?:\.\d+)*\s+", txt))
+            has_numpr_and_txt = bool(re.match(r"^\d+(?:\.\d+)*\s+", txt)) and (
+                h3_style_has_numpr or _has_active_numpr(pPr)
+            )
+            if has_double_txt or has_numpr_and_txt:
+                dup_num_h3.append(txt[:40])
         if nm.lower() in ("heading 1", "heading 2", "heading 3", "heading 4") and not full_txt:
             empty_headings.append(f"P{p_idx}:{nm}")
         if "equation" in nm.lower() and "&" in full_txt:
@@ -165,7 +207,7 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
         issues.append(f"[DOCX:{docx_path.name}] 空白标题段落 {len(empty_headings)} 处: {empty_headings[:5]}")
     if broken_eqs:
         issues.append(f"[DOCX:{docx_path.name}] 公式含原始 & 字符 {len(broken_eqs)} 处: {broken_eqs[:5]}")
-    t_iss, t_warn = check_terms_in_units(f"[DOCX:{docx_path.name}]", units, ctx)
+    t_iss, t_warn = check_terms_in_units(f"[DOCX:{docx_path.name}]", units, ctx, check_name=NAME)
     issues.extend(t_iss)
     warnings.extend(t_warn)
     if sci_hits:
@@ -251,9 +293,18 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
             tag = el.tag.split("}")[-1]
             if tag in OOXML_ORDER:
                 order = OOXML_ORDER[tag]
-                idxs = [order.index(c.tag.split("}")[-1]) for c in el if c.tag.split("}")[-1] in order]
+                idxs = [
+                    r
+                    for c in el
+                    if (r := child_rank(tag, c.tag.split("}")[-1], order)) is not None
+                ]
                 if idxs != sorted(idxs):
                     order_bad.append(f"{part_name}:<{tag}>")
+            if tag == "r":
+                for idx_c, c in enumerate(list(el)):
+                    if c.tag.split("}")[-1] == "rPr" and idx_c != 0:
+                        order_bad.append(f"{part_name}:<r>")
+                        break
             if tag == "tblW":
                 typ = el.attrib.get(W + "type")
                 wv = el.attrib.get(W + "w")

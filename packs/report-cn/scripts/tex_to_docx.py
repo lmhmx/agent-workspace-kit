@@ -101,10 +101,13 @@ end
 local function walk_block(b)
   if b.t == "Header" then
     local text = pandoc.utils.stringify(b.content)
+    local is_unnum = (b.classes and b.classes:includes("unnumbered"))
+      or text == "参考文献" or text == "References"
+      or text == "摘要" or text == "Abstract" or text == "致谢"
+    if is_unnum then
+      walk_inlines(b.content); return b
+    end
     if b.level == 1 then
-      if text == "参考文献" or text == "References" then
-        walk_inlines(b.content); return b
-      end
       h1 = h1 + 1; h2 = 0; h3 = 0; h4 = 0; fig = 0; tab = 0; eq = 0
       if ENABLE_CN_HEADING then
         b.content = prepend_inlines(b.content, cn_num(h1) .. "、")
@@ -277,7 +280,18 @@ def convert_tex_to_docx(
         return {}
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description="LaTeX -> Word (.docx) 转换编排工具")
     ap.add_argument("--tex", type=Path, required=True, help="输入 LaTeX 主文件")
     ap.add_argument("--out", type=Path, help="输出 .docx 路径（覆盖 --outdir/--name）")

@@ -80,6 +80,7 @@ OOXML_ORDER: dict[str, list[str]] = {
         "sectPr", "pPrChange",
     ],
     "rPr": [
+        "ins", "del", "moveFrom", "moveTo",
         "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps",
         "strike", "dstrike", "outline", "shadow", "emboss", "imprint",
         "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing",
@@ -122,23 +123,48 @@ def localname(tag: str) -> str:
     return tag.split("}", 1)[-1] if "}" in tag else tag
 
 
+def child_rank(parent_tag: str, child_tag: str, order: list[str] | None = None) -> int | None:
+    if parent_tag == "sectPr":
+        if child_tag in ("headerReference", "footerReference"):
+            return 0
+        seq = order if order is not None else OOXML_ORDER["sectPr"]
+        return seq.index(child_tag) if child_tag in seq else None
+    if parent_tag == "trPr":
+        if child_tag in ("cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden"):
+            return 0
+        if child_tag == "ins":
+            return 1
+        if child_tag == "del":
+            return 2
+        if child_tag == "trPrChange":
+            return 3
+        return None
+    seq = order if order is not None else OOXML_ORDER.get(parent_tag, [])
+    return seq.index(child_tag) if child_tag in seq else None
+
+
 def ordered_insert(parent: ET.Element, child: ET.Element, order: list[str]) -> None:
+    ptag = localname(parent.tag)
     tag = localname(child.tag)
-    pos = order.index(tag) if tag in order else len(order)
+    pos = child_rank(ptag, tag, order)
+    if pos is None:
+        pos = len(order)
     for idx, existing in enumerate(list(parent)):
         etag = localname(existing.tag)
-        if etag in order and order.index(etag) > pos:
+        erank = child_rank(ptag, etag, order)
+        if erank is not None and erank > pos:
             parent.insert(idx, child)
             return
     parent.append(child)
 
 
 def normalize_children(parent: ET.Element, order: list[str]) -> bool:
+    ptag = localname(parent.tag)
     kids = list(parent)
-    ordered = sorted(
-        kids,
-        key=lambda e: order.index(localname(e.tag)) if localname(e.tag) in order else len(order),
-    )
+    def _key(e: ET.Element) -> int:
+        r = child_rank(ptag, localname(e.tag), order)
+        return r if r is not None else len(order)
+    ordered = sorted(kids, key=_key)
     if kids == ordered:
         return False
     for k in kids:
@@ -201,7 +227,11 @@ def strip_math_zwsp(nodes: ET.Element | list[ET.Element]) -> int:
                     if npr is not None and npr.find(qm("supHide")) is None:
                         sh = ET.Element(qm("supHide"))
                         sh.set(qm("val"), "1")
-                        npr.append(sh)
+                        ctrl = npr.find(qm("ctrlPr"))
+                        if ctrl is not None:
+                            insert_before(npr, ctrl, sh)
+                        else:
+                            npr.append(sh)
             elif par.tag in (qm("oMath"), qm("e")) and len(par) > 1:
                 par.remove(mr)
     return removed
@@ -223,9 +253,19 @@ def audit_ooxml(docx_path: Path) -> list[str]:
                 tag = localname(el.tag)
                 if tag in OOXML_ORDER:
                     order = OOXML_ORDER[tag]
-                    idxs = [order.index(localname(c.tag)) for c in el if localname(c.tag) in order]
+                    idxs = [
+                        r
+                        for c in el
+                        if (r := child_rank(tag, localname(c.tag), order)) is not None
+                    ]
                     if idxs != sorted(idxs):
                         problems.append(f"{part}: <{tag}> 子元素顺序违规")
+                if el.tag == qw("r"):
+                    r_kids = list(el)
+                    for idx_c, c in enumerate(r_kids):
+                        if c.tag == qw("rPr") and idx_c != 0:
+                            problems.append(f"{part}: <r> 子元素顺序违规 (rPr 须置于首位)")
+                            break
                 if tag == "tblW":
                     typ = el.get(qw("type"))
                     wv = el.get(qw("w"))
@@ -234,7 +274,18 @@ def audit_ooxml(docx_path: Path) -> list[str]:
     return problems
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description="Word (.docx) OOXML 样式模板体检与合规审计")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

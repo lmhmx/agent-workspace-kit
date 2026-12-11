@@ -39,7 +39,8 @@ def _lint_single_pptx(
     R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
     CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
-    BARE_US_RE = re.compile(r"\b[A-Za-z0-9]+_[A-Za-z0-9_]+\b")
+    BARE_US_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+(?![A-Za-z0-9_])")
+    FILE_NAME_RE = re.compile(r"[A-Za-z0-9_./\\-]+\.(?:png|jpg|jpeg|pdf|svg|eps|tex|json|csv|py|docx|pptx|xlsx)\b", re.IGNORECASE)
 
     slide_targets: list[str] = []
     missing_media: list[str] = []
@@ -126,20 +127,22 @@ def _lint_single_pptx(
                 issues.append(f"[PPTX:{pptx_path.name}] S{s_idx} XML 解析失败: {exc}")
                 continue
 
-            slide_txt = "".join(t.text or "" for t in s_root.findall(f".//{{{A_NS}}}t"))
+            para_texts: list[str] = []
+            for p_el in s_root.findall(f".//{{{A_NS}}}p"):
+                pt = "".join(t.text or "" for t in p_el.findall(f".//{{{A_NS}}}t"))
+                if pt.strip():
+                    para_texts.append(pt)
+            slide_txt = "\n".join(para_texts)
             if slide_txt.strip():
                 units.append((f"S{s_idx}", slide_txt))
             if SCI_NOTATION_RE.search(slide_txt):
                 sci_slides.append(s_idx)
             if "\u200b" in slide_txt:
                 zwsp_slides.append(s_idx)
-            if "http://" not in slide_txt and "https://" not in slide_txt:
-                us_tokens = [
-                    tok for tok in BARE_US_RE.findall(slide_txt)
-                    if not tok.endswith((".png", ".jpg", ".pdf", ".tex", ".json", ".py", ".docx", ".pptx"))
-                ]
-                if us_tokens:
-                    bare_us_slides.append(s_idx)
+            cleaned_us_txt = re.sub(r"https?://\S+", "", slide_txt)
+            cleaned_us_txt = FILE_NAME_RE.sub("", cleaned_us_txt)
+            if BARE_US_RE.findall(cleaned_us_txt):
+                bare_us_slides.append(s_idx)
 
             for r_el in s_root.findall(f".//{{{A_NS}}}r"):
                 t_el = r_el.find(f"{{{A_NS}}}t")
@@ -161,7 +164,7 @@ def _lint_single_pptx(
 
     if missing_media:
         issues.append(f"[PPTX:{pptx_path.name}] 缺失内嵌媒体文件 {len(missing_media)} 处: {missing_media[:5]}")
-    t_iss, t_warn = check_terms_in_units(f"[PPTX:{pptx_path.name}]", units, ctx)
+    t_iss, t_warn = check_terms_in_units(f"[PPTX:{pptx_path.name}]", units, ctx, check_name=NAME)
     issues.extend(t_iss)
     warnings.extend(t_warn)
     if sci_slides:
