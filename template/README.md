@@ -9,7 +9,11 @@
 在项目根目录运行：
 
 ```powershell
-# 自动检查/补建基础镜像（含内容哈希校验）并启动本项目容器
+# 开工一键状态快照与治理门禁（宿主机直跑，纯标准库）
+python ai_src/lint.py --brief
+python ai_src/lint.py --only governance
+
+# 自动检查/补建基础镜像（含级联哈希校验）并启动本项目容器
 python ai_src/docker_ctl.py up
 # 可选：从已构建基础镜像导出 pip freeze 锁文件固化依赖版本
 python ai_src/docker_ctl.py freeze-base
@@ -17,7 +21,7 @@ python ai_src/docker_ctl.py freeze-base
 # 安装 Git pre-commit 自动治理门禁钩子（提交前自动检查 AGENTS/任务卡）
 python ai_src/lint.py --install-hook
 
-# 在容器内执行业务脚本与模块化质检
+# 在容器内执行业务脚本与全量模块化质检
 docker exec {{CONTAINER_NAME}} python /workspace/src/<script>.py
 docker exec {{CONTAINER_NAME}} python /workspace/ai_src/lint.py
 docker exec {{CONTAINER_NAME}} python /workspace/ai_src/lint.py --list
@@ -32,10 +36,10 @@ python ai_src/task_ctl.py new solver-a --files "src/solver/**" --goal "实现求
 python ai_src/task_ctl.py check --track solver-a
 python ai_src/task_ctl.py close solver-a
 
-# 结构化分级日志记账、查询与校验
-docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py tags
-docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py add --tool <工具名> -l C -a feat -t code -m "实现核心模块"
-docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py list -l M
+# 结构化分级日志记账、查询与校验（宿主机直跑，纯标准库）
+python ai_src/log_tool.py tags
+python ai_src/log_tool.py add --tool <工具名> -l C -a feat -t code -m "实现核心模块"
+python ai_src/log_tool.py list -l M
 
 # 关闭容器（项目文件完整保留）
 python ai_src/docker_ctl.py down
@@ -67,6 +71,6 @@ python ai_src/docker_ctl.py down
 
 ## 常用 AI 协作提示词速查（人工操作指南）
 
-- **单会话新任务开工**：`请先阅读 AGENTS.md 与 git status，确认容器运行状态后，按 B1 下一步开展 <任务描述>。`
+- **单会话新任务开工**：`请先阅读 AGENTS.md 并运行 python ai_src/lint.py --brief，确认状态后按 B1 下一步开展 <任务描述>。`
 - **开启多 AI / 多会话并行**：`本次进入并行模式，你的轨道名为 <track>，请先运行 python ai_src/task_ctl.py new <track> --files "<目录或文件glob>" --goal "<目标>" 认领任务卡，设置 AI_TRACK=<track> 并严格在边界内工作。`
 - **阶段收口与汇总**：`各并行轨道已提交，请运行 python ai_src/task_ctl.py close <track> 归档任务卡，并将待升格决策与最新交付状态统一汇总至 AGENTS.md B1 / ai_docs/decisions.md，最后运行 lint.py 校验。`

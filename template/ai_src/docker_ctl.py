@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -78,10 +79,50 @@ def read_docker_env(root: Path) -> dict[str, str]:
     return result
 
 
+def detect_worktree_suffix(root: Path) -> str | None:
+    """若当前处于 linked git worktree（.git 为文件而非目录），返回规范化的短后缀用于隔离容器。"""
+    git_entry = root / ".git"
+    if not git_entry.is_file():
+        return None
+    raw = re.sub(r"[^a-z0-9_-]+", "-", root.name.lower()).strip("-_")
+    if not raw:
+        raw = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:8]
+    return f"wt_{raw[:20]}"
+
+
+def _read_base_compose_names(root: Path) -> tuple[str | None, str | None]:
+    compose_path = root / ".docker" / "docker-compose.yml"
+    if not compose_path.is_file():
+        return None, None
+    txt = compose_path.read_text(encoding="utf-8")
+    m_proj = re.search(r"^name:\s*(\S+)", txt, re.MULTILINE)
+    m_cnt = re.search(r"^\s*container_name:\s*(\S+)", txt, re.MULTILINE)
+    proj_name = m_proj.group(1).strip() if m_proj else None
+    cnt_name = m_cnt.group(1).strip() if m_cnt else None
+    if cnt_name:
+        m_default = re.match(r"^\$\{CONTAINER_NAME:-(.+)\}$", cnt_name)
+        if m_default:
+            cnt_name = m_default.group(1).strip()
+    return proj_name, cnt_name
+
+
+def resolve_container_name(root: Path) -> str | None:
+    """解析当前有效容器名（优先 .docker/.env 的 CONTAINER_NAME，否则回退 docker-compose.yml）。"""
+    env_data = read_docker_env(root)
+    if env_data.get("CONTAINER_NAME"):
+        return env_data["CONTAINER_NAME"]
+    _, base_cnt = _read_base_compose_names(root)
+    suffix = detect_worktree_suffix(root)
+    if base_cnt and suffix:
+        return f"{base_cnt}_{suffix}"
+    return base_cnt
+
+
 def write_docker_env(
     root: Path,
     fonts_dir: str | None = None,
     uid_gid: tuple[int, int] | None = None,
+    container_name: str | None = None,
 ) -> Path:
     """将自动探测变量合并写入 .docker/.env，保留用户手动配置的 APT_MIRROR / PIP_INDEX_URL 等变量。"""
     env_path = root / ".docker" / ".env"
@@ -92,6 +133,8 @@ def write_docker_env(
     if uid_gid is not None:
         data["HOST_UID"] = str(uid_gid[0])
         data["HOST_GID"] = str(uid_gid[1])
+    if container_name:
+        data["CONTAINER_NAME"] = container_name
     lines = ["# AUTO-GENERATED/UPDATED by docker_ctl.py / create_project.py (machine-local, gitignored)"]
     for k, v in data.items():
         lines.append(f"{k}={v}")
@@ -156,9 +199,11 @@ def lock_filename_for_layer(layer: dict) -> str:
     return f"requirements.{stem}.lock"
 
 
-def compute_layer_hash(base_dir: Path, layer: dict) -> str:
-    """计算基础镜像层的规范化内容 SHA-256（前 8 位），用于检测 Dockerfile/依赖漂移。"""
+def compute_layer_hash(base_dir: Path, layer: dict, parent_hash: str = "") -> str:
+    """计算基础镜像层的规范化内容 SHA-256（前 8 位），级联父层哈希以检测上游依赖漂移。"""
     h = hashlib.sha256()
+    if parent_hash:
+        h.update(b"parent:" + parent_hash.encode("utf-8") + b"\0")
     rel_files: list[str] = []
     if layer.get("dockerfile"):
         rel_files.append(str(layer["dockerfile"]))
@@ -194,10 +239,12 @@ def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
     layers = load_base_stack(root)
     base_dir = root / ".docker" / "base"
     build_args = _build_arg_flags(root)
+    parent_hash = ""
     for layer in layers:
         image = layer["image"]
         dockerfile = base_dir / layer["dockerfile"]
-        expected_hash = compute_layer_hash(base_dir, layer)
+        expected_hash = compute_layer_hash(base_dir, layer, parent_hash=parent_hash)
+        parent_hash = expected_hash
         if not force_rebuild:
             chk = subprocess.run(
                 ["docker", "image", "inspect", "--format", '{{index .Config.Labels "template.content_hash"}}', image],
@@ -236,6 +283,11 @@ def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
 
 def _compose_cmd(root: Path, *extra: str) -> list[str]:
     cmd = ["docker", "compose"]
+    suffix = detect_worktree_suffix(root)
+    if suffix:
+        proj_name, _ = _read_base_compose_names(root)
+        if proj_name:
+            cmd.extend(["-p", f"{proj_name}-{suffix}"])
     compose_files = discover_compose_files(root)
     if not compose_files:
         compose_files = [root / ".docker" / "docker-compose.yml"]
@@ -321,7 +373,15 @@ def _cmd_up(args: argparse.Namespace) -> int:
         return rc
     fonts_dir = detect_host_fonts_dir() if compose_needs_host_fonts(root) else None
     uid_gid = detect_host_uid_gid()
-    env_path = write_docker_env(root, fonts_dir=fonts_dir, uid_gid=uid_gid)
+    isolated_cnt: str | None = None
+    suffix = detect_worktree_suffix(root)
+    if suffix:
+        _, base_cnt = _read_base_compose_names(root)
+        if base_cnt:
+            isolated_cnt = f"{base_cnt}_{suffix}"
+    env_path = write_docker_env(root, fonts_dir=fonts_dir, uid_gid=uid_gid, container_name=isolated_cnt)
+    if isolated_cnt:
+        print(f"[INFO] 检测到 git worktree，已自动隔离容器名: {isolated_cnt}")
     if fonts_dir:
         print(f"[INFO] 探测字体目录: {fonts_dir} -> {env_path}")
 

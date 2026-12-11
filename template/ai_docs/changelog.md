@@ -2,7 +2,7 @@
 # 变更日志（自动视图）
 
 > **底账与词表**：全量事件存于 [`events.jsonl`](events.jsonl)，受控分级与标签定义见 [`log_schema.json`](log_schema.json)。
-> **常用命令**：新增 `docker exec <容器名> python /workspace/ai_src/log_tool.py add --tool <工具名> -l <M|C|T> -a <action> -t <tag1,tag2> -m "<摘要>"`；检索 `list --tag <tag>`。
+> **常用命令**：新增 `python ai_src/log_tool.py add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"`；检索 `list --tag <tag>`。
 
 ## 破坏性变更与里程碑（[M] / ⚠️ breaking）
 
@@ -12,4 +12,4 @@
 
 - （暂无活跃 C 级变更）
 
-> 统计：总计 0 条（M=0, C=0, T=0）；T 级事务仅存底账，用 `python /workspace/ai_src/log_tool.py list -l T` 查阅。
+> 统计：总计 0 条（M=0, C=0）。

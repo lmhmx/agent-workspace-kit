@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -148,12 +149,191 @@ def _uninstall_pre_commit_hook(root: Path) -> int:
     return 0
 
 
+def _extract_b1_items(agents_path: Path) -> list[str]:
+    if not agents_path.is_file():
+        return []
+    lines = agents_path.read_text(encoding="utf-8").splitlines()
+    start: int | None = None
+    items: list[str] = []
+    for idx, line in enumerate(lines):
+        if line.startswith("## ") and "B1." in line:
+            start = idx + 1
+            continue
+        if start is not None:
+            if line.startswith("## ") or line.startswith("# "):
+                break
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                items.append(stripped[2:])
+    return items
+
+
+def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
+    tasks: dict[str, dict[str, Any]] = {}
+    task_ctl_path = AI_SRC_DIR / "task_ctl.py"
+    if task_ctl_path.is_file():
+        try:
+            spec = importlib.util.spec_from_file_location("_task_ctl_brief", task_ctl_path)
+            if spec and spec.loader:
+                tmod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(tmod)
+                state_dir = tmod._shared_state_dir(root)
+                active = tmod._collect_all_active(root, state_dir)
+                for trk, info in sorted(active.items()):
+                    tasks[trk] = {
+                        "track": trk,
+                        "tool": info.get("tool", ""),
+                        "files": info.get("files", []),
+                        "worktree": info.get("worktree", ""),
+                    }
+        except Exception:
+            pass
+    if not tasks:
+        tasks_dir = root / "ai_docs" / "tasks"
+        if tasks_dir.is_dir():
+            for fp in sorted(tasks_dir.glob("*.md")):
+                if not fp.name.startswith("_"):
+                    tasks[fp.stem] = {"track": fp.stem, "tool": "", "files": [], "worktree": str(root)}
+    return list(tasks.values())
+
+
+def _collect_brief_git(root: Path) -> dict[str, Any]:
+    if not (root / ".git").exists():
+        return {"is_git": False}
+    br = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    st = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    dirty = [l.strip() for l in st.stdout.splitlines() if l.strip()] if st.returncode == 0 else []
+    return {
+        "is_git": True,
+        "branch": br.stdout.strip() if br.returncode == 0 else "unknown",
+        "dirty_count": len(dirty),
+        "dirty_preview": dirty[:10],
+    }
+
+
+def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
+    ev_path = root / "ai_docs" / "events.jsonl"
+    if not ev_path.is_file():
+        return []
+    events: list[dict[str, Any]] = []
+    for raw in ev_path.read_text(encoding="utf-8").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                events.append(obj)
+        except json.JSONDecodeError:
+            continue
+    return events[-limit:]
+
+
+def _collect_brief_container(root: Path) -> dict[str, Any]:
+    cname: str | None = None
+    dctl_path = AI_SRC_DIR / "docker_ctl.py"
+    if dctl_path.is_file():
+        try:
+            spec = importlib.util.spec_from_file_location("_docker_ctl_brief", dctl_path)
+            if spec and spec.loader:
+                dmod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(dmod)
+                cname = dmod.resolve_container_name(root)
+        except Exception:
+            cname = None
+    if not cname:
+        return {"configured": False, "container": None, "status": "none"}
+    if not shutil.which("docker"):
+        return {"configured": True, "container": cname, "status": "docker_cli_unavailable"}
+    try:
+        res = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Status}}", cname],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        status = res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else "not_found"
+    except Exception:
+        status = "unavailable"
+    return {"configured": True, "container": cname, "status": status}
+
+
+def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
+    payload = {
+        "ok": True,
+        "root": str(root),
+        "b1": _extract_b1_items(agents_path),
+        "tasks": _collect_brief_tasks(root),
+        "git": _collect_brief_git(root),
+        "recent_events": _collect_brief_events(root, limit=3),
+        "container": _collect_brief_container(root),
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print("=== 开工状态快照 (lint --brief) ===")
+    print("[B1 交接]")
+    if payload["b1"]:
+        for item in payload["b1"]:
+            print(f"  - {item}")
+    else:
+        print("  - （未找到 B1 条目）")
+
+    tasks = payload["tasks"]
+    if tasks:
+        print(f"[并行任务卡 ({len(tasks)})]")
+        for t in tasks:
+            print(f"  - {t['track']} [{t.get('tool', '')}] files={t.get('files', [])}")
+    else:
+        print("[并行任务卡] 无活跃卡（串行模式）")
+
+    g = payload["git"]
+    if g.get("is_git"):
+        print(f"[Git] 分支={g['branch']}, 未提交改动={g['dirty_count']}")
+        for line in g["dirty_preview"]:
+            print(f"  - {line}")
+    else:
+        print("[Git] 非 Git 仓库")
+
+    c = payload["container"]
+    if c.get("configured"):
+        print(f"[容器] {c['container']} -> {c['status']}")
+    else:
+        print("[容器] 未配置")
+
+    evs = payload["recent_events"]
+    print(f"[最近事件 ({len(evs)})]")
+    if evs:
+        for ev in reversed(evs):
+            print(f"  - [{ev.get('level')}][{ev.get('action')}] {ev.get('ts')} · {ev.get('tool')} · {ev.get('summary')}")
+    else:
+        print("  - （暂无事件）")
+    return 0
+
+
 def main() -> int:
     checks = discover_checks(AI_SRC_DIR / "lint_checks")
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config", type=Path, default=ROOT / "ai_docs" / "lint_config.json", help="质检配置文件路径")
     ap.add_argument("--list", action="store_true", help="列出已安装的检查模块及启用状态")
+    ap.add_argument("--brief", action="store_true", help="输出开工状态快照（B1/任务卡/Git/容器/最近日志）")
     ap.add_argument("--only", action="append", default=[], help="仅运行指定模块（可重复或逗号分隔）")
     ap.add_argument("--skip", action="append", default=[], help="跳过指定模块（可重复或逗号分隔）")
     ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md", help="AGENTS.md 路径")
@@ -171,6 +351,8 @@ def main() -> int:
         return _install_pre_commit_hook(ROOT)
     if args.uninstall_hook:
         return _uninstall_pre_commit_hook(ROOT)
+    if args.brief:
+        return _run_brief(ROOT, resolve_path(ROOT, args.agents), args.json)
     config = load_config(resolve_path(ROOT, args.config))
     enabled_cfg = list(config.get("enabled", []))
 

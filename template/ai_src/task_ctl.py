@@ -274,6 +274,15 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_porcelain_path(line: str) -> str:
+    raw = line[3:].strip()
+    if " -> " in raw:
+        raw = raw.split(" -> ")[-1].strip()
+    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1]
+    return raw.replace("\\", "/")
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     root = args.root.resolve()
     state_dir = _shared_state_dir(root)
@@ -294,10 +303,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
             issues.append(f"未找到活跃任务卡: {target_track}")
         elif (root / ".git").exists():
             gs = subprocess.run(
-                ["git", "status", "--porcelain"],
+                ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             if gs.returncode == 0:
@@ -310,7 +320,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
                 for line in gs.stdout.splitlines():
                     if len(line) < 4:
                         continue
-                    rel = line[3:].strip().split(" -> ")[-1].replace("\\", "/")
+                    rel = _parse_porcelain_path(line)
                     if rel in ("AGENTS.md", "ai_docs/decisions.md"):
                         issues.append(f"并行禁止直接改动治理文档: {rel}")
                         continue
@@ -339,10 +349,11 @@ def _cmd_close(args: argparse.Namespace) -> int:
     meta = _parse_task_card(card_path)
     if (root / ".git").exists():
         gs = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
             cwd=str(root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if gs.returncode == 0:
@@ -351,7 +362,7 @@ def _cmd_close(args: argparse.Namespace) -> int:
             for line in gs.stdout.splitlines():
                 if len(line) < 4:
                     continue
-                rel = line[3:].strip().split(" -> ")[-1].replace("\\", "/")
+                rel = _parse_porcelain_path(line)
                 if allowed and _path_matches_patterns(rel, allowed):
                     dirty_in_scope.append(rel)
             if dirty_in_scope:

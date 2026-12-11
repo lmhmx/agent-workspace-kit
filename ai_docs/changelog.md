@@ -2,7 +2,7 @@
 # 变更日志（自动视图）
 
 > **底账与词表**：全量事件存于 [`events.jsonl`](events.jsonl)，受控分级与标签定义见 [`log_schema.json`](log_schema.json)。
-> **常用命令**：新增 `docker exec <容器名> python /workspace/ai_src/log_tool.py add --tool <工具名> -l <M|C|T> -a <action> -t <tag1,tag2> -m "<摘要>"`；检索 `list --tag <tag>`。
+> **常用命令**：新增 `python ai_src/log_tool.py add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"`；检索 `list --tag <tag>`。
 
 ## 破坏性变更与里程碑（[M] / ⚠️ breaking）
 
@@ -19,6 +19,7 @@
 - [M][#arch][#docker][feat] 2026-12-11 17:03 · Antigravity · 发布模板v0.5.0：pre-commit钩子、entrypoint.d多包编排、freeze-base、--remove-pack与人类操作速查（refs: D010）
 - ⚠️ [M][#arch][#docs][breaking] 2026-12-11 17:27 · Antigravity · 将 packs/doc-cn 拆分为 sci-compute（科学计算绘图）与 report-cn（中文报告/论文/PPT交付）（refs: D011）
 - [M][#arch][#tools][deliver] 2026-12-11 17:48 · Antigravity · 定版发布 v0.1.0：完成全量缺陷与硬编码清查、样式模板视觉核验及版本号归零定基（refs: D012）
+- ⚠️ [M][#arch][#tools][breaking] 2026-12-11 19:55 · Antigravity · 发布 v0.2.0：通用轻量默认底座、worktree/级联哈希修复、--brief 快照、TOOLS 分区与词表去领域化（refs: D013）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -38,4 +39,4 @@
 - [C][#tools][#docs][feat] 2026-12-10 22:48 · Antigravity · create_project.py 新增已有目录交互式存档至 legacy/ 与 AI 改造引导提示（保留 .git/）
 - [C][#docker][#arch][refine] 2026-12-10 22:02 · Antigravity · 将 Docker 镜像标签粒度调整为 MAJOR.MINOR (0.1)，并将 Dockerfile LABEL 移至末尾保护构建缓存
 
-> 统计：总计 32 条（M=13, C=19, T=0）；T 级事务仅存底账，用 `python /workspace/ai_src/log_tool.py list -l T` 查阅。
+> 统计：总计 33 条（M=14, C=19）。

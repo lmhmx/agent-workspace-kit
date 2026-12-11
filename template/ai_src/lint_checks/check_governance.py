@@ -203,6 +203,8 @@ def _lint_decisions(decisions_path: Path, max_lines: int) -> list[str]:
     actual_sorted = sorted(all_ids)
     if actual_sorted != expected:
         issues.append(f"decisions.md 决策编号不连续（应从 D001 起连续递增）: {[f'D{n:03d}' for n in actual_sorted]}")
+    elif [num for num, _ in sections] != expected:
+        issues.append("decisions.md 决策编号未按递增顺序排列")
 
     for num, body in sections:
         non_empty = [l for l in body.splitlines() if l.strip()]
@@ -338,10 +340,11 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
                 warnings.append(f"任务卡 ai_docs/tasks/{tf.name} 缺少文件边界声明（files: / 负责文件）")
         if (root / ".git").exists():
             gs = subprocess.run(
-                ["git", "status", "--porcelain", "--", "AGENTS.md", "ai_docs/decisions.md"],
+                ["git", "-c", "core.quotepath=false", "status", "--porcelain", "--", "AGENTS.md", "ai_docs/decisions.md"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             if gs.returncode == 0 and gs.stdout.strip():
@@ -361,10 +364,9 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
                 else:
                     issues.append(f"日志校验: {item}")
         else:
-            print(
-                f"[DOCS] 日志校验通过: events={stats['total']} "
-                f"(M={stats['M']}, C={stats['C']}, T={stats['T']}), changelog.md 已同步"
-            )
+            level_keys = [k for k in stats if k != "total"]
+            stat_detail = ", ".join(f"{k}={stats[k]}" for k in level_keys)
+            print(f"[DOCS] 日志校验通过: events={stats['total']} ({stat_detail}), changelog.md 已同步")
             if "尚无业务交付件。" in agents_txt:
                 events, _ = log_tool.load_events(root)
                 has_work = any(

@@ -73,3 +73,9 @@
 - **日期**：2026-12-11
 - **决策**：将前期演进清零定基，正式以 **`v0.1.0`**（`docker_series="0.1"`）作为首个发布基线；同步完成全量缺陷与硬编码清查（`requires_kit` 校验、`docx_polish` 动态版心制表位、`upgrade_project` 动态包反推、`KIT_TZ_OFFSET` 时区配置、`latex_to_omml` 索引修正及 `docx_template` 视觉排版精修）。
 - **原因**：以统一、无历史包袱的 `0.1.0` 基线对外交付，确保所有脚本、文档、镜像与样式模板经过机器与视觉双重核验。
+
+## D013
+
+- **日期**：2026-12-11
+- **决策**：发布 `v0.2.0`（`docker_series="0.2"`）：默认派生纯净轻量通用底座（`sci-compute`/`report-cn` 改为 `default=false` 按需装配），修复 `docker_ctl` 级联哈希与 linked worktree 容器隔离、`task_ctl` 中文路径及 `ai_docs/.gitattributes`；新增 `lint.py --brief`、拆分 `TOOLS.md` 受管/自定义区、补齐 `upgrade_project` 卸载与反推、取消 `T` 级日志并去领域化通用词表。
+- **原因**：消除通用工程项目被重型科研/排版包绑架、多 worktree 撞名、中文路径误报与合规仪式税过高等结构性短板。

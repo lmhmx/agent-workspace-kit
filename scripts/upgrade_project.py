@@ -33,6 +33,7 @@ from kit_common import (  # noqa: E402
     collect_managed_rel_paths,
     discover_packs,
     extract_part_a,
+    extract_tools_managed,
     get_kit_commit,
     get_pack_file_maps,
     get_tz,
@@ -67,10 +68,37 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
     if compose_path.is_file():
         m_cnt = re.search(r"container_name:\s*(\S+)", compose_path.read_text(encoding="utf-8"))
         if m_cnt:
-            container = m_cnt.group(1)
+            raw_cnt = m_cnt.group(1)
+            m_def = re.match(r"^\$\{CONTAINER_NAME:-([^}]+)\}$", raw_cnt)
+            container = m_def.group(1) if m_def else raw_cnt
 
     packs: dict[str, str] = {}
+    m_hdr_packs = re.search(r"能力包：`([^`]+)`", agents_txt)
+    if m_hdr_packs and m_hdr_packs.group(1).strip() != "无":
+        for tok in m_hdr_packs.group(1).split(","):
+            pname = tok.strip()
+            if pname in available_packs:
+                packs[pname] = available_packs[pname][1].get("version", "1.0.0")
+
+    schema_tags: set[str] = set()
+    schema_path = dest / "ai_docs" / "log_schema.json"
+    if schema_path.is_file():
+        try:
+            schema_tags = set(json.loads(schema_path.read_text(encoding="utf-8")).get("tags", {}).keys())
+        except Exception:
+            schema_tags = set()
+
+    req_pkgs: set[str] = set()
+    req_path = dest / ".docker" / "requirements.txt"
+    if req_path.is_file():
+        for raw in req_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#"):
+                req_pkgs.add(line)
+
     for pname, (_, pdata) in available_packs.items():
+        if pname in packs:
+            continue
         docker_cfg = pdata.get("docker", {})
         frag = docker_cfg.get("compose_fragment")
         p_managed, _ = get_pack_file_maps(pdata)
@@ -80,11 +108,17 @@ def _infer_legacy_project(dest: Path, available_packs: dict) -> dict:
         markers.extend(p_managed.values())
         if markers and any((dest / rel).is_file() for rel in markers):
             packs[pname] = pdata.get("version", "1.0.0")
+            continue
+        if not markers:
+            p_tags = set(pdata.get("log_tags", {}).keys())
+            p_reqs = set(pdata.get("project_requirements", []))
+            if (p_tags and p_tags.issubset(schema_tags)) or (p_reqs and p_reqs.issubset(req_pkgs)):
+                packs[pname] = pdata.get("version", "1.0.0")
 
     m_ver = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", agents_txt)
     inferred_ver = m_ver.group(1) if m_ver else "legacy"
 
-    base_image = "common-ai-base:0.1"
+    base_image = "common-ai-base:0.2"
     stack_path = dest / ".docker" / "base" / "stack.json"
     if stack_path.is_file():
         try:
@@ -172,6 +206,36 @@ def _append_part_b_bullets(agents_txt: str, section_marker: str, lines: list[str
     before = agents_txt[:insert_pos].rstrip("\n")
     after = agents_txt[insert_pos:]
     return before + "\n" + "\n".join(to_add) + "\n" + after
+
+
+def _strip_date_suffix(line: str) -> str:
+    return re.sub(r"（(?:\d{4}-\d{2}-\d{2}|\{\{INIT_DATE\}\})）[。.]?\s*$", "", line.strip()).strip()
+
+
+def _remove_part_b_bullets(agents_txt: str, templates: list[str]) -> str:
+    if not templates:
+        return agents_txt
+    norm_targets = {_strip_date_suffix(t) for t in templates if t.strip()}
+    out_lines: list[str] = []
+    for line in agents_txt.splitlines():
+        stripped = line.strip()
+        if "[U]" not in stripped and _strip_date_suffix(stripped) in norm_targets:
+            continue
+        out_lines.append(line)
+    return "\n".join(out_lines) + ("\n" if agents_txt.endswith("\n") else "")
+
+
+def _strip_pack_lines(path: Path, lines_to_remove: list[str]) -> bool:
+    if not path.is_file() or not lines_to_remove:
+        return False
+    remove_set = {l.strip() for l in lines_to_remove if l.strip()}
+    old_lines = path.read_text(encoding="utf-8").splitlines()
+    new_lines = [l for l in old_lines if l.strip() not in remove_set]
+    if new_lines == old_lines:
+        return False
+    content = ("\n".join(new_lines) + "\n") if new_lines else ""
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return True
 
 
 def main() -> int:
@@ -319,6 +383,29 @@ def main() -> int:
                 file_plans.append((rel, "conflict"))
                 conflicts.append(f"受管文件有本地改动: {rel} -> 生成 {rel}.new")
 
+        # 2b. TOOLS.md 受管区局部升级（保留项目自定义工具区）
+        tools_mode = "none"
+        tools_dst = dest / "ai_src" / "TOOLS.md"
+        tools_stage = stage / "ai_src" / "TOOLS.md"
+        new_tools_txt = tools_stage.read_text(encoding="utf-8")
+        new_tm = extract_tools_managed(new_tools_txt)
+        if not tools_dst.is_file():
+            tools_mode = "copy"
+            actions.append("新增工具索引: ai_src/TOOLS.md")
+        else:
+            cur_tools_txt = tools_dst.read_text(encoding="utf-8")
+            cur_tm = extract_tools_managed(cur_tools_txt)
+            if cur_tm is None:
+                if adopted_now or args.force:
+                    tools_mode = "overwrite"
+                    actions.append("更新工具索引受管区: ai_src/TOOLS.md")
+                else:
+                    tools_mode = "conflict"
+                    conflicts.append("ai_src/TOOLS.md 缺少 KIT:TOOLS-MANAGED 标记 -> 生成 ai_src/TOOLS.md.new")
+            elif new_tm is not None and cur_tm[0] != new_tm[0]:
+                tools_mode = "patch"
+                actions.append("更新 ai_src/TOOLS.md 受管工具表（保留项目自定义工具区）")
+
         # 3. 追加 / 卸载能力包
         new_pack_objs = [(n, pdir, pdata) for n, pdir, pdata in selected_packs if n in add_packs]
         for pname, _, _ in new_pack_objs:
@@ -326,7 +413,13 @@ def main() -> int:
 
         removed_pack_objs = [(n, *available_packs[n]) for n in remove_packs if n in available_packs]
         remaining_managed_set = set(collect_managed_rel_paths(selected_packs))
+        remaining_copy_dirs = {
+            dst_rel
+            for _, _, pd in selected_packs
+            for dst_rel in pd.get("docker", {}).get("copy_dirs", {}).values()
+        }
         remove_plans: list[tuple[str, str]] = []  # (rel, "delete"|"keep_modified")
+        remove_dirs: list[str] = []
         preserved_seeds: list[str] = []
         for pname, _, pdata in removed_pack_objs:
             actions.append(f"卸载能力包: {pname}")
@@ -353,6 +446,10 @@ def main() -> int:
                     actions.append(f"移除已卸载能力包受管文件: {rel}")
                 else:
                     remove_plans.append((rel, "keep_modified"))
+            for dst_rel in docker_cfg.get("copy_dirs", {}).values():
+                if dst_rel not in remaining_copy_dirs and (dest / dst_rel).is_dir():
+                    remove_dirs.append(dst_rel)
+                    actions.append(f"清理已卸载能力包空目录: {dst_rel}")
             for dst_rel in p_seed.values():
                 if (dest / dst_rel).is_file():
                     preserved_seeds.append(dst_rel)
@@ -470,7 +567,37 @@ def main() -> int:
             updated_agents = _append_part_b_bullets(updated_agents, "## B4.", b4)
             updated_agents = _append_part_b_bullets(updated_agents, "## B5.", b5)
 
+        if removed_pack_objs:
+            still_b2 = {l for _, _, pd in selected_packs for l in pd.get("agents_b2_append", [])}
+            still_b4 = {l for _, _, pd in selected_packs for l in pd.get("agents_b4_append", [])}
+            still_b5 = {l for _, _, pd in selected_packs for l in pd.get("agents_b5_append", [])}
+            rm_bullets = [
+                *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b2_append", []) if l not in still_b2],
+                *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b4_append", []) if l not in still_b4],
+                *[l for _, _, pd in removed_pack_objs for l in pd.get("agents_b5_append", []) if l not in still_b5],
+            ]
+            updated_agents = _remove_part_b_bullets(updated_agents, rm_bullets)
+
+            still_reqs = {r for _, _, pd in selected_packs for r in pd.get("project_requirements", [])}
+            still_apts = {a for _, _, pd in selected_packs for a in pd.get("project_apt_packages", [])}
+            rm_reqs = [r for _, _, pd in removed_pack_objs for r in pd.get("project_requirements", []) if r not in still_reqs]
+            rm_apts = [a for _, _, pd in removed_pack_objs for a in pd.get("project_apt_packages", []) if a not in still_apts]
+            _strip_pack_lines(dest / ".docker" / "requirements.txt", rm_reqs)
+            _strip_pack_lines(dest / ".docker" / "apt-packages.txt", rm_apts)
+
         (dest / "AGENTS.md").write_text(updated_agents, encoding="utf-8", newline="\n")
+
+        if tools_mode == "copy" or tools_mode == "overwrite":
+            tools_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tools_stage, tools_dst)
+        elif tools_mode == "patch" and new_tm is not None:
+            cur_tools_txt = tools_dst.read_text(encoding="utf-8")
+            cur_tm = extract_tools_managed(cur_tools_txt)
+            assert cur_tm is not None
+            patched_tools = cur_tools_txt[:cur_tm[1]] + new_tm[0] + cur_tools_txt[cur_tm[2]:]
+            tools_dst.write_text(patched_tools, encoding="utf-8", newline="\n")
+        elif tools_mode == "conflict":
+            shutil.copy2(tools_stage, dest / "ai_src" / "TOOLS.md.new")
 
         # 写入受管文件
         conflict_rels: set[str] = set()
@@ -493,6 +620,13 @@ def main() -> int:
             elif mode == "keep_modified":
                 print(f"[WARN] 保留本地修改过的已卸载能力包文件: {rel}")
 
+        for drel in remove_dirs:
+            dp = dest / drel
+            if dp.is_dir():
+                entries = [p for p in dp.iterdir() if p.name != ".gitkeep"]
+                if not entries:
+                    shutil.rmtree(dp)
+
         if removed_pack_objs:
             lint_cfg_path = dest / "ai_docs" / "lint_config.json"
             if lint_cfg_path.is_file():
@@ -505,6 +639,7 @@ def main() -> int:
                 lint_cfg_path.write_text(json.dumps(lcfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
             if preserved_seeds:
                 print(f"[INFO] 已保留以下能力包种子文档（如需清理请手动移除）: {sorted(set(preserved_seeds))}")
+            print("[INFO] 历史事件可能引用已卸载能力包标签，已保守保留 ai_docs/log_schema.json 中的既有 tags。")
 
         if extra_bridges:
             write_bridge_files(dest, extra_bridges)

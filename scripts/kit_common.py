@@ -35,7 +35,7 @@ BASE_MANAGED_FILES: tuple[str, ...] = (
     "ai_src/log_tool.py",
     "ai_src/task_ctl.py",
     "ai_src/docker_ctl.py",
-    "ai_src/TOOLS.md",
+    "ai_docs/.gitattributes",
     ".docker/docker-compose.yml",
     ".docker/base/stack.json",
     ".docker/base/Dockerfile.base",
@@ -63,6 +63,10 @@ LEFTOVER_RE = re.compile(
     r"\{\{(?:PROJECT_NAME|CONTAINER_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|BASE_IMAGE|PACKS)\}\}|<!--\s*PACK:[A-Z0-9_]+\s*-->"
 )
 PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
+TOOLS_MANAGED_RE = re.compile(
+    r"(<!--\s*KIT:TOOLS-MANAGED BEGIN\s*-->.*?<!--\s*KIT:TOOLS-MANAGED END\s*-->)",
+    re.DOTALL,
+)
 
 
 def get_tz() -> timezone:
@@ -114,6 +118,13 @@ def sha256_file(path: Path) -> str:
 
 def extract_part_a(agents_text: str) -> tuple[str, int, int] | None:
     m = PART_A_RE.search(agents_text)
+    if not m:
+        return None
+    return m.group(1), m.start(1), m.end(1)
+
+
+def extract_tools_managed(tools_text: str) -> tuple[str, int, int] | None:
+    m = TOOLS_MANAGED_RE.search(tools_text)
     if not m:
         return None
     return m.group(1), m.start(1), m.end(1)

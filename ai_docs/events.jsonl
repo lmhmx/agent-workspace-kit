@@ -30,3 +30,4 @@
 {"ts": "2026-12-11 17:33", "level": "C", "action": "refine", "tags": ["tools", "docs"], "tool": "Antigravity", "summary": "create_project 默认装配全部默认能力包，支持 none、自由多选与 -pack 排除语法"}
 {"ts": "2026-12-11 17:44", "level": "C", "action": "feat", "tags": ["tools", "docs"], "tool": "Antigravity", "summary": "report-cn 新增 docx_template.py，一键生成可视化 Word 样式模板供 Pandoc 复用"}
 {"ts": "2026-12-11 17:48", "level": "M", "action": "deliver", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "定版发布 v0.1.0：完成全量缺陷与硬编码清查、样式模板视觉核验及版本号归零定基", "refs": ["D012"]}
+{"ts": "2026-12-11 19:55", "level": "M", "action": "breaking", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "发布 v0.2.0：通用轻量默认底座、worktree/级联哈希修复、--brief 快照、TOOLS 分区与词表去领域化", "refs": ["D013"]}

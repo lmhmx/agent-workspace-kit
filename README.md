@@ -8,8 +8,8 @@
 
 - **通用底座 + 能力包 v2 组合**：`template/` 只保留领域无关的治理规范、轻量容器底座与插件化质检调度器；能力包（`packs/sci-compute/` 科研计算绘图、`packs/report-cn/` 中文报告/论文/PPT 交付）通过 `compose.<pack>.yml` 片段与 `managed_files`/`seed_files` 清单注入，支持多包冲突检测。
 - **插件化质检与硬门禁**：`ai_src/lint.py` 支持各 `check_*.py` 自注册 CLI 参数及 `--json` 输出；`check_governance.py` 机检 Part A 🔒 哈希防篡改、B4/B5 上限、`decisions.md` 结构、`topics/` 前缀与孤儿文件、桥接文件及 `.gitignore` 密钥规则。
-- **声明式双层共用镜像 + 内容哈希校验 + 可组合入口**：共用层封顶两级（`common-ai-base:0.1` 与 `common-ai-report:0.1`），`docker_ctl.py` 校验 Dockerfile/依赖内容哈希自动触发重建，支持 `freeze-base` 导出锁文件与 Linux `HOST_UID`/`HOST_GID` 映射；容器通过 `/etc/kit-entrypoint.d/*.sh` 顺序执行各能力包启动脚本，避免 `command:` 互相覆盖。
-- **串并双模 + `task_ctl.py` 任务卡闭环**：`task_ctl.py` 提供开卡、跨 worktree 文件边界碰撞检测与收口归档；`log_tool.py --track` 默认延迟渲染 `changelog.md` 防止多分支合并冲突；`lint.py --install-hook` 可一键安装 Git `pre-commit` 自动门禁。
+- **声明式双层共用镜像 + 级联哈希校验 + 可组合入口**：共用层封顶两级（`common-ai-base:0.2` 与 `common-ai-report:0.2`），`docker_ctl.py` 级联校验父层与当前层内容哈希自动触发重建，支持 `freeze-base` 导出锁文件、linked `git worktree` 自动隔离容器名及 Linux `HOST_UID`/`HOST_GID` 映射；容器通过 `/etc/kit-entrypoint.d/*.sh` 顺序执行各能力包启动脚本。
+- **串并双模 + `task_ctl.py` + `lint --brief`**：`lint.py --brief` 一键输出开工快照；`task_ctl.py` 提供开卡、跨 worktree 文件边界碰撞检测（含中文路径支持）与收口归档；`log_tool.py --track` 默认延迟渲染 `changelog.md` 防止合并冲突（配 `ai_docs/.gitattributes` `merge=union`）；`lint.py --install-hook` 一键安装 Git `pre-commit` 自动门禁。
 - **可控升级与存量接管**：`ai_docs/kit_manifest.json` 记录模板基线与受管文件哈希，通过 `scripts/upgrade_project.py` 安全升级（默认阻断脏工作区，支持 `--add-pack` / `--remove-pack` / `--adopt` 接管无清单存量项目）。
 
 ## 目录结构
@@ -51,11 +51,11 @@
 # 查看可用能力包
 python scripts/create_project.py --list-packs
 
-# 1. 默认派生：自动装配全部默认能力包（sci-compute + report-cn），开箱即用
-python scripts/create_project.py --dest D:\Projects\my_report --name my_report --container my_report_box --title "我的科研项目"
+# 1. 默认派生：纯净通用轻量底座（common-ai-base:0.2），适用于通用软件与 AI 工程项目
+python scripts/create_project.py --dest D:\Projects\my_tool --name my_tool --container my_tool_box --title "我的工程项目"
 
-# 2. 纯净通用底座项目（不装任何能力包，轻量 common-ai-base:0.1）
-python scripts/create_project.py --dest D:\Projects\my_tool --name my_tool --container my_tool_box --packs none
+# 2. 科研计算绘图 / 中文报告全套能力包（sci-compute + report-cn）
+python scripts/create_project.py --dest D:\Projects\my_report --name my_report --container my_report_box --packs all
 
 # 3. 自由多选或排除能力包（支持逗号分隔、重复 --packs，以及 -pack 排除语法）
 python scripts/create_project.py --dest D:\Projects\my_calc --name my_calc --container my_calc_box --packs sci-compute

@@ -169,6 +169,9 @@ class TemplateRegressionTests(unittest.TestCase):
         self.assertFalse((TEMPLATE_DIR / "CLAUDE.md").exists())
         self.assertIn("AGENTS.md", (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
         self.assertFalse((TEMPLATE_DIR / ".gitattributes").exists())
+        self.assertTrue((TEMPLATE_DIR / "ai_docs" / ".gitattributes").is_file())
+        self.assertIn("merge=union", (TEMPLATE_DIR / "ai_docs" / ".gitattributes").read_text(encoding="utf-8"))
+        self.assertIn("KIT:TOOLS-MANAGED", (TEMPLATE_DIR / "ai_src" / "TOOLS.md").read_text(encoding="utf-8"))
         tpl_agents_txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("KIT:PART-A BEGIN", tpl_agents_txt)
         self.assertIn("KIT:PART-A END", tpl_agents_txt)
@@ -300,6 +303,27 @@ class TemplateRegressionTests(unittest.TestCase):
             h3 = mod.compute_layer_hash(base_dir, layer)
             self.assertNotEqual(h2, h3)
 
+            # 父层哈希级联：父层哈希变更必然引起上层哈希联动变化
+            child_layer = {"image": f"common-ai-report:{series}", "dockerfile": "Dockerfile.report", "extra_files": []}
+            (base_dir / "Dockerfile.report").write_text(f"FROM common-ai-base:{series}\n", encoding="utf-8")
+            ch1 = mod.compute_layer_hash(base_dir, child_layer, parent_hash=h2)
+            ch2 = mod.compute_layer_hash(base_dir, child_layer, parent_hash=h3)
+            self.assertNotEqual(ch1, ch2)
+
+            # linked git worktree（.git 为文件）自动隔离 Compose 栈与 CONTAINER_NAME
+            wt_root = root / "wt-feature"
+            (wt_root / ".docker").mkdir(parents=True)
+            (wt_root / ".git").write_text("gitdir: ../.git/worktrees/wt-feature\n", encoding="utf-8")
+            (wt_root / ".docker" / "docker-compose.yml").write_text(
+                "name: demo\nservices:\n  toolbox:\n    container_name: ${CONTAINER_NAME:-demo_box}\n",
+                encoding="utf-8",
+            )
+            self.assertIsNotNone(mod.detect_worktree_suffix(wt_root))
+            wt_cmd = mod._compose_cmd(wt_root, "up", "-d")
+            self.assertIn("-p", wt_cmd)
+            self.assertTrue(any(tok.startswith("demo-wt_") for tok in wt_cmd))
+            self.assertTrue(str(mod.resolve_container_name(wt_root)).startswith("demo_box_wt_"))
+
             req_path, added1 = mod.add_packages(root, ["scikit-learn", "httpx", "scikit-learn"], is_apt=False)
             self.assertEqual(added1, ["scikit-learn", "httpx"])
             _, added2 = mod.add_packages(root, ["httpx", "pydantic"], is_apt=False)
@@ -379,6 +403,15 @@ class TemplateRegressionTests(unittest.TestCase):
             lint_res = _run([sys.executable, str(dest / "ai_src" / "lint.py")])
             self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
 
+            brief_res = _run([sys.executable, str(dest / "ai_src" / "lint.py"), "--brief"])
+            self.assertEqual(brief_res.returncode, 0, msg=brief_res.stdout + brief_res.stderr)
+            self.assertIn("开工状态快照", brief_res.stdout)
+            brief_json_res = _run([sys.executable, str(dest / "ai_src" / "lint.py"), "--brief", "--json"])
+            self.assertEqual(brief_json_res.returncode, 0, msg=brief_json_res.stdout + brief_json_res.stderr)
+            brief_data = json.loads(brief_json_res.stdout)
+            self.assertTrue(brief_data["ok"])
+            self.assertIn("container", brief_data)
+
             # 传递未安装模块的参数应由 argparse 报 unrecognized arguments
             missing_mod_res = _run([sys.executable, str(dest / "ai_src" / "lint.py"), "--tex", "docs/a.tex"])
             self.assertNotEqual(missing_mod_res.returncode, 0)
@@ -449,13 +482,32 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertIn("[@solver-a]", (dest / "ai_docs" / "changelog.md").read_text(encoding="utf-8"))
             self.assertEqual(_run([sys.executable, str(dest_log_tool), "validate"]).returncode, 0)
 
-            # task_ctl.py **/*.py 零层深匹配验证
+            # task_ctl.py **/*.py 零层深匹配与中文路径边界校验
             t_spec = importlib.util.spec_from_file_location("task_ctl", dest_task_tool)
             assert t_spec is not None and t_spec.loader is not None
             t_mod = importlib.util.module_from_spec(t_spec)
             t_spec.loader.exec_module(t_mod)
             self.assertTrue(t_mod._path_matches_patterns("src/main.py", ["src/**/*.py"]))
             self.assertTrue(t_mod._patterns_overlap("src/**/*.py", "src/main.py"))
+
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "add", "-A"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "chore: baseline"], cwd=dest).returncode, 0)
+            self.assertEqual(
+                _run([sys.executable, str(dest_task_tool), "new", "cn-doc", "--tool", "Codex", "--files", "docs/**", "--goal", "中文路径"]).returncode,
+                0,
+            )
+            (dest / "docs" / "技术报告.md").write_text("# 测试\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(dest_task_tool), "check", "--track", "cn-doc"]).returncode, 0)
+            (dest / "src" / "越界.py").write_text("x = 1\n", encoding="utf-8")
+            cn_bad = _run([sys.executable, str(dest_task_tool), "check", "--track", "cn-doc"])
+            self.assertNotEqual(cn_bad.returncode, 0)
+            self.assertIn("越界修改", cn_bad.stdout + cn_bad.stderr)
+            (dest / "src" / "越界.py").unlink()
+            (dest / "docs" / "技术报告.md").unlink()
+            self.assertEqual(_run([sys.executable, str(dest_task_tool), "close", "cn-doc"]).returncode, 0)
 
             # 断链任务卡阻断
             task_card = dest / "ai_docs" / "tasks" / "broken-t.md"
@@ -530,14 +582,14 @@ class TemplateRegressionTests(unittest.TestCase):
             lint_tool = dest / "ai_src" / "lint.py"
             self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
 
-            # 1. Markdown：频次阈值 + 白名单 + 硬禁词 + 上下文片段输出
+            # 1. Markdown：频次阈值 + 白名单 + 硬禁词 + 上下文片段输出 + 学科词不误报
             lint_cfg["options"]["banned_terms"] = ["自定义禁词XYZ"]
-            lint_cfg["options"]["allowed_terms"] = ["表观"]
+            lint_cfg["options"]["allowed_terms"] = ["高度吻合"]
             cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
             ok_md = dest / "docs" / "ok.md"
             ok_md.write_text(
-                "# 标题\n\n消融一次；消融二次。表观、表观、表观、表观四次均在白名单。\n",
+                "# 标题\n\n筑底一次；筑底二次。消融实验、表观参数与重现性正常使用，高度吻合、高度吻合、高度吻合在白名单。\n",
                 encoding="utf-8",
             )
             ok_md_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--md", str(ok_md)])
@@ -545,12 +597,12 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertNotIn("[WARN]", ok_md_res.stdout)
 
             warn_md = dest / "docs" / "warn.md"
-            warn_md.write_text("# 标题\n\n第一次消融，第二次消融，第三次消融超限。\n", encoding="utf-8")
+            warn_md.write_text("# 标题\n\n第一次筑底，第二次筑底，第三次筑底超限。\n", encoding="utf-8")
             warn_md_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--md", str(warn_md)])
             self.assertEqual(warn_md_res.returncode, 0, msg=warn_md_res.stdout + warn_md_res.stderr)
             self.assertIn("[WARN]", warn_md_res.stdout)
             self.assertIn("共出现 3 次（上限 2", warn_md_res.stdout)
-            self.assertIn("【消融】", warn_md_res.stdout)
+            self.assertIn("【筑底】", warn_md_res.stdout)
 
             hard_md = dest / "docs" / "hard.md"
             hard_md.write_text("# 标题\n\n此处出现自定义禁词XYZ，误差 1.5e-4。\n", encoding="utf-8")
@@ -564,7 +616,7 @@ class TemplateRegressionTests(unittest.TestCase):
             cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
             err_md_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--md", str(warn_md)])
             self.assertEqual(err_md_res.returncode, 1)
-            self.assertIn("【消融】", err_md_res.stdout)
+            self.assertIn("【筑底】", err_md_res.stdout)
 
             # 2. 多文件 LaTeX (\input) 跨章引用 + 英文引号不误报 + 中文语境引号/子文件/缺图校验
             lint_cfg["options"]["ai_terms_level"] = "warn"
@@ -580,7 +632,7 @@ class TemplateRegressionTests(unittest.TestCase):
             bad_tex_dir = dest / "docs" / "tex_bad"
             bad_tex_dir.mkdir(parents=True)
             (bad_tex_dir / "ch1.tex").write_text(
-                "\\section{第一章}\n消融一、消融二、消融三。中文错位''。\n\\includegraphics{missing_sub_fig}\n",
+                "\\section{第一章}\n筑底一、筑底二、筑底三。中文错位''。\n\\includegraphics{missing_sub_fig}\n",
                 encoding="utf-8",
             )
             bad_main = bad_tex_dir / "main.tex"
@@ -589,7 +641,7 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertEqual(bad_tex_res.returncode, 1)
             self.assertIn("缺失引用的子 TeX 文件", bad_tex_res.stdout)
             self.assertIn("ch1.tex:L2", bad_tex_res.stdout)
-            self.assertIn("【消融】", bad_tex_res.stdout)
+            self.assertIn("【筑底】", bad_tex_res.stdout)
             self.assertIn("错位双单引号", bad_tex_res.stdout)
             self.assertIn("缺失插图文件", bad_tex_res.stdout)
 
@@ -990,6 +1042,13 @@ class TemplateRegressionTests(unittest.TestCase):
                 0,
             )
 
+            # 在 TOOLS.md 自定义区登记项目脚本，升级时应无冲突保留
+            tools_p = dest / "ai_src" / "TOOLS.md"
+            tools_p.write_text(
+                tools_p.read_text(encoding="utf-8") + "| 自定义任务 | `my_helper.py` | 业务辅助 | `python ai_src/my_helper.py` |\n",
+                encoding="utf-8",
+            )
+
             # 在 Part B 写入自定义内容，验证升级严格保留
             agents_p = dest / "AGENTS.md"
             agents_txt = agents_p.read_text(encoding="utf-8")
@@ -1012,6 +1071,10 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertTrue((dest / "CLAUDE.md").is_file())
             self.assertTrue((dest / "ai_src" / "log_tool.py.new").is_file())
             self.assertIn("# local custom tweak", log_p.read_text(encoding="utf-8"))
+            self.assertFalse((dest / "ai_src" / "TOOLS.md.new").exists())
+            tools_after = tools_p.read_text(encoding="utf-8")
+            self.assertIn("my_helper.py", tools_after)
+            self.assertIn("docx_polish.py", tools_after)
 
             # 验证 Part A 标记块未因行首变长而偏移错位、Dockerfile FROM 已同步、seed_files 占位符已渲染
             self.assertEqual(_run([sys.executable, str(dest / "ai_src" / "lint.py"), "--only", "governance"]).returncode, 0)
@@ -1036,10 +1099,10 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertNotIn("docx", json.loads((dest / "ai_docs" / "lint_config.json").read_text(encoding="utf-8"))["enabled"])
             self.assertEqual(_run([sys.executable, str(dest / "ai_src" / "lint.py")]).returncode, 0)
 
-            # 模拟无清单的存量项目，测试 --adopt 接管（含动态能力包反推）
+            # 模拟无清单的存量项目，测试 --adopt 接管（含纯配置包 sci-compute 反推与卸载清理）
             legacy = tmp_dir / "legacy_proj"
             self.assertEqual(
-                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(legacy), "--name", "legacy_proj", "--container", "leg_box", "--packs", "report-cn"]).returncode,
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(legacy), "--name", "legacy_proj", "--container", "leg_box", "--packs", "sci-compute,report-cn"]).returncode,
                 0,
             )
             (legacy / "ai_docs" / "kit_manifest.json").unlink()
@@ -1048,7 +1111,14 @@ class TemplateRegressionTests(unittest.TestCase):
             self.assertTrue((legacy / "ai_docs" / "kit_manifest.json").is_file())
             adopted_manifest = json.loads((legacy / "ai_docs" / "kit_manifest.json").read_text(encoding="utf-8"))
             self.assertIn("report-cn", adopted_manifest["packs"])
+            self.assertIn("sci-compute", adopted_manifest["packs"])
             self.assertEqual(_run([sys.executable, str(legacy / "ai_src" / "lint.py")]).returncode, 0)
+
+            # 卸载 sci-compute 应清理其注入的 requirements 与 AGENTS B2/B4 条目
+            rm_sci = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(legacy), "--remove-pack", "sci-compute"])
+            self.assertEqual(rm_sci.returncode, 0, msg=rm_sci.stdout + rm_sci.stderr)
+            self.assertNotIn("numpy", (legacy / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
+            self.assertNotIn("300 DPI", (legacy / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_multi_pack_conflict_detection(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
@@ -1179,7 +1249,28 @@ class TemplateRegressionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            # 1. 省略 --packs 时默认安装全部默认能力包（sci-compute + report-cn）
+            _, series = _tpl_version_and_series()
+
+            # 1. 省略 --packs 时默认生成纯净通用轻量底座（common-ai-base:0.2）
+            def_dest = tmp_dir / "default_base"
+            def_res = _run(
+                [
+                    sys.executable,
+                    str(CREATE_SCRIPT),
+                    "--dest",
+                    str(def_dest),
+                    "--name",
+                    "default_base",
+                    "--container",
+                    "def_box",
+                ]
+            )
+            self.assertEqual(def_res.returncode, 0, msg=def_res.stdout + def_res.stderr)
+            self.assertIn(f"FROM common-ai-base:{series}", (def_dest / ".docker" / "Dockerfile").read_text(encoding="utf-8"))
+            self.assertNotIn("numpy", (def_dest / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
+            self.assertFalse((def_dest / ".docker" / "compose.report-cn.yml").exists())
+
+            # 2. --packs all 装配全部能力包（sci-compute + report-cn）
             dest = tmp_dir / "default_combo"
             res = _run(
                 [
@@ -1191,10 +1282,11 @@ class TemplateRegressionTests(unittest.TestCase):
                     "default_combo",
                     "--container",
                     "combo_box",
+                    "--packs",
+                    "all",
                 ]
             )
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
-            _, series = _tpl_version_and_series()
             self.assertIn("numpy", (dest / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
             self.assertIn("matplotlib", (dest / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
             self.assertIn(f"FROM common-ai-report:{series}", (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8"))

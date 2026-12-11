@@ -1,15 +1,15 @@
 # 0. 阅读须知
 
-> **模板基线** 🔒：`v0.1.0`｜基础镜像：`{{BASE_IMAGE}}`｜能力包：`{{PACKS}}`
+> **模板基线** 🔒：`v0.2.0`｜基础镜像：`{{BASE_IMAGE}}`｜能力包：`{{PACKS}}`
 
 1. 开始任务前完整阅读本文档，重点看 [B1 项目概览与当前交接](#b1-项目概览与当前交接) 与 [B2 项目约定](#b2-项目约定按主题分组)。
 2. **优先级**：用户当次明确指令 > A3 安全红线（不可被 Part B 覆盖） > Part B 中带 `[U]` 的用户条目 > Part A 通用规则 > Part B 其他条目 > 工具默认行为；发生冲突时按优先级执行，并在回复中指出。
 3. **权限标记**：`🔒` 只读（AI 不得修改，仅可在回复中提“建议修改 AGENTS.md：…”由用户确认后改）；`✏️` 可维护（按 [A4](#a4-多工具协作交接与文档自维护) 主动更新）；`[U]` 用户条目（AI 不得删改，仅可建议）。
-4. **串行 / 并行开工必检（高优先级）**：开工前先运行 `python ai_src/task_ctl.py list` 检查活跃并行任务卡。**处于并行状态时必须严格遵守 [A4 并行分槽规范](#a4-多工具协作交接与文档自维护)**；若当前执行者是由父 AI 派发的子 Agent，严禁改写任何治理文档或调用 `log_tool.py` / `task_ctl.py`。
+4. **串行 / 并行开工必检（高优先级）**：开工前运行 `python ai_src/lint.py --brief`（汇总 B1、活跃任务卡、Git 与容器状态）。**处于并行状态时必须严格遵守 [A4 并行分槽规范](#a4-多工具协作交接与文档自维护)**；若当前执行者是由父 AI 派发的子 Agent，严禁改写任何治理文档或调用 `log_tool.py` / `task_ctl.py`。
 
 ---
 
-<!-- KIT:PART-A BEGIN v0.1.0 -->
+<!-- KIT:PART-A BEGIN v0.2.0 -->
 # Part A · 通用规则 🔒
 
 ## A1. 工作流程、修改原则与沟通文风
@@ -74,9 +74,9 @@
 - **扇出与扇入**：父 AI 派发子任务须明确禁写治理文档约束、划定不重叠写边界、将临时产物隔离至 `.ai-tmp/sub-<sub-id>/`（或 `.ai-tmp/<track>/<sub-id>/`）；子 Agent 仅返回改动清单、验证输出与建议决策，由父 AI 统一验收与记账。
 
 ### 常规开工、收工与文档自维护
-- **开工**：先读 B1、`task_ctl.py list` 与 `git status`，并检查项目 Docker 容器运行状态（未运行则提示或按 B3 启动），摸清当前有效产物、活跃并行轨道与待决项。
+- **开工**：先读 B1 并运行 `python ai_src/lint.py --brief`（宿主机直跑），一次摸清活跃并行轨道、Git 脏文件、容器状态与最近日志（未启动容器则按 B3 启动）。
 - **收工（按粒度触发）**：
-  - 产生实质代码/文档变更或阶段推进时：按固定要素（最新有效产物 / 本次完成与验证 / 阻塞与待决 / 下一步）**覆盖重写** B1 交接状态，并用 `python /workspace/ai_src/log_tool.py add --tool <工具名>` 记入对应级别事件（`M` / `C` / `T`）。
+  - 产生实质代码/文档变更或阶段推进时：按固定要素（最新有效产物 / 本次完成与验证 / 阻塞与待决 / 下一步）**覆盖重写** B1 交接状态，并用 `python ai_src/log_tool.py add --tool <工具名>` 记入对应级别事件（`M` / `C`；`decisions.md` 记“为什么”以防后续推翻，`events.jsonl` 记阶段状态流并可用 `--refs DXXX` 关联，不重复解释原因）。
   - **纯问答、只读排查或不改变阶段状态/产物的微小改动，无需更新 B1 与日志**。
 - **跨工具核对与尊重决策**：新建或重写核心规划/目录/台账文档后，须对照 `AGENTS.md` 与上游基准复核专有名词、章节编号与硬约束；不擅自推翻 `ai_docs/decisions.md` 中的既定决策（确需变更先征得同意，替代时不删原记录，追加新编号并在原条目标注“已被 DXXX 替代”）。
 - **何时必须更新本文档**：
@@ -94,8 +94,8 @@
 
 ## A5. Docker 容器沙箱规范
 
-- **默认容器内执行**：业务脚本、测试与质检一律通过 `docker exec <容器名> ...` 在容器内执行；禁止私自在宿主机直接运行项目业务 Python 或安装包（`ai_src/docker_ctl.py` 以及经用户明确许可仅宿主机独有软件的除外）。
-- **安全边界定位**：AI 工具本体运行于宿主机，本容器沙箱提供的是**项目运行时环境固化与业务脚本爆炸半径隔离**（`reference/` 以 `:ro` 只读挂载），而非对 AI 自身的强安全隔离。
+- **宿主机治理 vs 容器业务执行**：纯标准库治理脚本（`lint.py --brief`、`lint.py --only governance`、`task_ctl.py`、`log_tool.py`、`docker_ctl.py`）统一在**宿主机**直接运行，以保持与 Git / `git worktree` / `pre-commit` 一致；项目业务代码、依赖测试与重型文档转换/质检一律通过 `docker exec <容器名> ...` 在容器内执行（禁止私自在宿主机运行业务 Python 或安装包）。
+- **Worktree 与安全边界**：在 linked `git worktree` 中执行 `docker_ctl.py up` 会自动按目录名隔离 Compose 栈与 `CONTAINER_NAME`；容器提供运行时固化与爆炸半径隔离（`reference/` `:ro` 只读挂载），AI 工具本体仍运行于宿主机。
 - **路径映射铁律**：宿主机项目根目录固定映射至容器 `/workspace`；脚本与配置内**严禁硬编码 Windows 绝对路径**（如 `C:\...`、`/mnt/c/...`），统一使用相对路径或 `/workspace/...`。
 - **依赖固化闭环**：禁止仅在容器内临时 `pip install` 或 `apt-get install` 而不入库；确需新增依赖时，先征得用户同意，写入 `.docker/requirements.txt` 或 `.docker/apt-packages.txt` 并执行 `python ai_src/docker_ctl.py up --build`。
 <!-- KIT:PART-A END -->
@@ -143,11 +143,11 @@
 
 - **容器环境**：项目镜像 `{{PROJECT_NAME}}-box:local`（基于 `{{BASE_IMAGE}}` 增量叠加）、容器 `{{CONTAINER_NAME}}`。
 - **常用命令**：
-  - 容器启停与加包：`python ai_src/docker_ctl.py up` | `down` | `up --build` | `add-pkg <包名>`
-  - 容器内执行：`docker exec {{CONTAINER_NAME}} python /workspace/src/<script>.py`
-  - 模块化质检：`docker exec {{CONTAINER_NAME}} python /workspace/ai_src/lint.py` | `--list` | `--json`
-  - 并行任务卡：`python ai_src/task_ctl.py new <track> --files "<glob>" --goal "<摘要>"` | `check` | `close <track>`
-  - 日志记账与查询：`docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py add --tool <工具名> -l <M|C|T> -a <action> -t <tags> -m "<摘要>"` | `list -l M`
+  - 开工快照与治理门禁（宿主机）：`python ai_src/lint.py --brief` | `python ai_src/lint.py --only governance`
+  - 容器启停与加包（宿主机）：`python ai_src/docker_ctl.py up` | `down` | `up --build` | `add-pkg <包名>`
+  - 容器内业务与质检：`docker exec {{CONTAINER_NAME}} python /workspace/src/<script>.py` | `lint.py --json`
+  - 并行任务卡（宿主机）：`python ai_src/task_ctl.py new <track> --files "<glob>" --goal "<摘要>"` | `check` | `close <track>`
+  - 日志记账与查询（宿主机）：`python ai_src/log_tool.py add --tool <工具名> -l <M|C> -a <action> -t <tags> -m "<摘要>"` | `list -l M`
 
 ## B4. 注意事项与已知坑（≤ 8 条，根治了即删）
 
