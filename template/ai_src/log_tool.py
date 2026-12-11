@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 """结构化分级标签日志工具（跨项目通用版，零第三方依赖）。
 
-用法示例（建议在 Docker 容器内执行）：
-    docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py tags
-    docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py add --tool <工具名> -l C -a refine -t report,docs -m "摘要"
-    docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py list -l M
-    docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py list -t env
-    docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py render
-    docker exec {{CONTAINER_NAME}} python /workspace/ai_src/log_tool.py validate
+用法示例（在宿主机项目根目录执行）：
+    python ai_src/log_tool.py tags
+    python ai_src/log_tool.py add --tool <工具名> -l C -a refine -t docs -m "摘要"
+    python ai_src/log_tool.py list -l M
+    python ai_src/log_tool.py list -t env
+    python ai_src/log_tool.py render
+    python ai_src/log_tool.py validate
 """
 from __future__ import annotations
 

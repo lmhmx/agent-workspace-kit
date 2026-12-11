@@ -90,7 +90,7 @@ def main() -> int:
         "--packs",
         action="append",
         default=None,
-        help="可选：选择能力包（默认安装全部默认包；传 none 为纯净轻量底座；支持逗号分隔或重复传参自由多选，如 sci-compute,report-cn，亦支持 all,-report-cn 排除语法）",
+        help="可选：选择能力包（默认生成纯净轻量通用底座；传 all 安装全部包；支持逗号分隔或重复传参自由多选，如 sci-compute,report-cn，亦支持 all,-report-cn 排除语法）",
     )
     ap.add_argument("--bridges", default="", help="可选：生成多工具极薄桥接文件（默认不生成；可选 all 或 claude,gemini,copilot）")
     ap.add_argument("--tags", help="可选：自定义日志领域标签，逗号分隔（支持 tag 或 tag:说明）")

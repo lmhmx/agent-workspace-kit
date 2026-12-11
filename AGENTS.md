@@ -36,7 +36,7 @@
    ```
 3. **决策与日志记账**：实质性架构调整或功能变更，须追加记录至外层 `ai_docs/decisions.md`（编号按当前末尾顺延，每条 ≤ 5 行），并调用 `template/ai_src/log_tool.py`（注意 `--root` 须置于子命令之前）写入外层 `ai_docs/events.jsonl`：
    ```powershell
-   python template/ai_src/log_tool.py --root . add --tool <工具名> -l <M|C|T> -a <action> -t <tag1,tag2> -m "<摘要>"
+   python template/ai_src/log_tool.py --root . add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"
    ```
 
 ## 4. 安全与 Git 规范

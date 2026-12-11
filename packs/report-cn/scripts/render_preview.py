@@ -12,6 +12,7 @@ import argparse
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,16 +30,19 @@ def render_to_pngs(src: Path, out_dir: Path, dpi: int) -> list[Path]:
     if ext == ".pdf":
         pdf_path = src
     elif ext in (".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls"):
-        cmd = [
-            "libreoffice",
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            str(out_dir),
-            str(src),
-        ]
-        subprocess.run(cmd, check=True)
+        with tempfile.TemporaryDirectory(prefix="lo_profile_") as lo_profile:
+            profile_uri = Path(lo_profile).resolve().as_uri()
+            cmd = [
+                "libreoffice",
+                "--headless",
+                f"-env:UserInstallation={profile_uri}",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(out_dir),
+                str(src),
+            ]
+            subprocess.run(cmd, check=True)
         pdf_path = out_dir / f"{src.stem}.pdf"
         if not pdf_path.is_file():
             raise RuntimeError(f"LibreOffice 未生成预期 PDF: {pdf_path}")

@@ -639,6 +639,8 @@ def main() -> int:
                 lint_cfg_path.write_text(json.dumps(lcfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
             if preserved_seeds:
                 print(f"[INFO] 已保留以下能力包种子文档（如需清理请手动移除）: {sorted(set(preserved_seeds))}")
+            if any(pd.get("gitignore_append") for _, _, pd in removed_pack_objs):
+                print("[INFO] 已保守保留 .gitignore 中由已卸载能力包追加的忽略规则（如需清理请手动编辑）。")
             print("[INFO] 历史事件可能引用已卸载能力包标签，已保守保留 ai_docs/log_schema.json 中的既有 tags。")
 
         if extra_bridges:

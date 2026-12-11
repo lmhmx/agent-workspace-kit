@@ -23,6 +23,7 @@
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#tools][#docs][fix] 2026-12-11 20:03 · Antigravity · 修复 render_preview 并行锁、check_tex graphicspath/裸美元符过严与旧文案残留
 - [C][#tools][#docs][feat] 2026-12-11 17:44 · Antigravity · report-cn 新增 docx_template.py，一键生成可视化 Word 样式模板供 Pandoc 复用
 - [C][#tools][#docs][refine] 2026-12-11 17:33 · Antigravity · create_project 默认装配全部默认能力包，支持 none、自由多选与 -pack 排除语法
 - [C][#rules][#docs][refine] 2026-12-11 17:17 · Antigravity · 优化人类协作体验：Part B文首增[U]规则入口、[U]条目免格式告警、README补维护分工表
@@ -37,6 +38,5 @@
 - [C][#arch][#docs][refine] 2026-12-10 23:02 · Antigravity · 扁平化 packs/doc-cn 目录为 docker/checks/scripts/specs，消除与业务 ai_src/ai_docs 撞名
 - [C][#arch][#docs][refine] 2026-12-10 22:53 · Antigravity · 移除 template_version.json，将模板基线版本标记内联至 AGENTS.md 文首只读区
 - [C][#tools][#docs][feat] 2026-12-10 22:48 · Antigravity · create_project.py 新增已有目录交互式存档至 legacy/ 与 AI 改造引导提示（保留 .git/）
-- [C][#docker][#arch][refine] 2026-12-10 22:02 · Antigravity · 将 Docker 镜像标签粒度调整为 MAJOR.MINOR (0.1)，并将 Dockerfile LABEL 移至末尾保护构建缓存
 
-> 统计：总计 33 条（M=14, C=19）。
+> 统计：总计 34 条（M=14, C=20）。

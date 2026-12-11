@@ -622,12 +622,30 @@ class TemplateRegressionTests(unittest.TestCase):
             lint_cfg["options"]["ai_terms_level"] = "warn"
             cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
             tex_dir = dest / "docs" / "tex_ok"
-            tex_dir.mkdir(parents=True)
-            (tex_dir / "ch1.tex").write_text("\\section{第一章}\\label{sec:ch1}\nAbstract: ``hello world''.\n", encoding="utf-8")
-            (tex_dir / "ch2.tex").write_text("\\section{第二章}\n参见第\\ref{sec:ch1}节。\n", encoding="utf-8")
+            (tex_dir / "figs").mkdir(parents=True)
+            (tex_dir / "figs" / "demo.png").write_bytes(b"png")
+            (tex_dir / "ch1.tex").write_text(
+                "\\section{第一章}\\label{sec:ch1}\nAbstract: ``hello world''.\n\\includegraphics{demo}\n",
+                encoding="utf-8",
+            )
+            (tex_dir / "ch2.tex").write_text("\\section{第二章}\n参见第\\ref{sec:ch1}节，变量 $x + y$。\n", encoding="utf-8")
             ok_main = tex_dir / "main.tex"
-            ok_main.write_text("\\input{ch1}\n\\input{ch2}\n", encoding="utf-8")
-            self.assertEqual(_run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(ok_main)]).returncode, 0)
+            ok_main.write_text("\\graphicspath{{figs/}}\n\\input{ch1}\n\\input{ch2}\n", encoding="utf-8")
+            ok_tex_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(ok_main)])
+            self.assertEqual(ok_tex_res.returncode, 0, msg=ok_tex_res.stdout + ok_tex_res.stderr)
+            self.assertIn("裸美元符", ok_tex_res.stdout)
+
+            # 启用 tex_forbid_dollar 时裸 $ 阻断
+            lint_cfg["options"]["tex_forbid_dollar"] = True
+            cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            strict_tex_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(ok_main)])
+            self.assertEqual(strict_tex_res.returncode, 1)
+            self.assertIn("裸美元符", strict_tex_res.stdout)
+            lint_cfg["options"]["tex_forbid_dollar"] = False
+            cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # render_preview 使用独立 UserInstallation 防止并行 LibreOffice 撞锁
+            self.assertIn("UserInstallation", (dest / "ai_src" / "render_preview.py").read_text(encoding="utf-8"))
 
             bad_tex_dir = dest / "docs" / "tex_bad"
             bad_tex_dir.mkdir(parents=True)

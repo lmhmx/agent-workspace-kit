@@ -30,13 +30,34 @@ TEX_FORMAT_REDLINES: list[tuple[str, str]] = [
     (r"(?:[\u4e00-\u9fff]''|''[\u4e00-\u9fff])", "中文语境错位双单引号 ''"),
     (r"\\begin\{verbatim\}", "残留 verbatim 代码块"),
     (r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+", "代码式科学计数法"),
-    (r"(?<!\\)\$", "裸美元符 $（建议统一用 \\(...\\)）"),
     (r"×", "Unicode 乘号 ×（请用 \\times）"),
     (r"^\s*\\(?:section|subsection|subsubsection)\*?\{[^}]*[（(][^}]*\}", "小节标题含括号"),
     (r"\\caption(?:\[[^\]]*\])?\{[^}]*（[^}]*\}", "图表题注含中文括号"),
     (r"[\u4e00-\u9fff]\s*---\s*[\u4e00-\u9fff]", "中文正文破折号 ---"),
     (r"\\!", "LaTeX 负空格 \\!（转 Word OMML 可能产生 U+200B 乱码框）"),
 ]
+
+
+def _collect_graphics_paths(tex_files: list[Path], entry_parent: Path, root: Path) -> list[Path]:
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    for fp in tex_files:
+        if not fp.is_file():
+            continue
+        for line in fp.read_text(encoding="utf-8").splitlines():
+            if line.lstrip().startswith("%"):
+                continue
+            for block in re.findall(r"\\graphicspath\{((?:\{[^{}]*\}\s*)+)\}", line):
+                for sub in re.findall(r"\{([^{}]+)\}", block):
+                    sub = sub.strip()
+                    if not sub:
+                        continue
+                    for base in (fp.parent, entry_parent, root):
+                        cand = (base / sub).resolve()
+                        if cand.is_dir() and cand not in seen:
+                            seen.add(cand)
+                            dirs.append(cand)
+    return dirs
 
 
 def _strip_tex_for_paren_check(line: str) -> str:
@@ -96,7 +117,11 @@ def _collect_tex_labels(tex_files: list[Path]) -> set[str]:
 
 
 def _scan_single_tex(
-    fp: Path, entry_parent: Path, root: Path
+    fp: Path,
+    entry_parent: Path,
+    root: Path,
+    graphics_paths: list[Path] | None = None,
+    forbid_dollar: bool = False,
 ) -> tuple[list[str], list[str], int, int]:
     issues: list[str] = []
     warnings: list[str] = []
@@ -146,6 +171,14 @@ def _scan_single_tex(
         if hits:
             issues.append(f"[TEX:{fp.name}] 格式红线 [{name}] 出现于 L{hits[:5]}")
 
+    dollar_hits = [i for i, l in enumerate(lines, 1) if not l.strip().startswith("%") and re.search(r"(?<!\\)\$", l)]
+    if dollar_hits:
+        msg = f"[TEX:{fp.name}] 存在裸美元符 $（建议统一用 \\(...\\)）出现于 L{dollar_hits[:5]}"
+        if forbid_dollar:
+            issues.append(msg)
+        else:
+            warnings.append(msg)
+
     long_parens = [
         i for i, l in enumerate(lines, 1)
         if not l.strip().startswith("%") and LONG_CN_PAREN_RE.search(_strip_tex_for_paren_check(l))
@@ -188,7 +221,7 @@ def _scan_single_tex(
                 continue
             seen_imgs.add(img_ref)
             found = False
-            for base_dir in (fp.parent, entry_parent, root):
+            for base_dir in [fp.parent, entry_parent, root, *(graphics_paths or [])]:
                 cand = base_dir / img_ref
                 if cand.is_file():
                     found = True
@@ -227,11 +260,13 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         shared_labels.update(_collect_tex_labels(tree_files))
 
     seen_checked: set[Path] = set()
+    forbid_dollar = bool(ctx.options(NAME).get("tex_forbid_dollar", False))
     for tp, tree_files in trees.items():
         refs: set[str] = set()
         tree_units: list[tuple[str, str]] = []
         total_figs = 0
         total_tables = 0
+        graphics_paths = _collect_graphics_paths(tree_files, tp.parent, ctx.root)
         for fp in tree_files:
             for ln, line in enumerate(fp.read_text(encoding="utf-8").splitlines(), 1):
                 if not line.lstrip().startswith("%"):
@@ -240,7 +275,9 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
             r_fp = fp.resolve()
             if r_fp not in seen_checked:
                 seen_checked.add(r_fp)
-                f_iss, f_warn, figs, tbls = _scan_single_tex(fp, tp.parent, ctx.root)
+                f_iss, f_warn, figs, tbls = _scan_single_tex(
+                    fp, tp.parent, ctx.root, graphics_paths=graphics_paths, forbid_dollar=forbid_dollar
+                )
                 issues.extend(f_iss)
                 warnings.extend(f_warn)
                 total_figs += figs
