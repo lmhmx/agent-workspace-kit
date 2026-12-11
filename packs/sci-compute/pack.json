@@ -1,0 +1,49 @@
+{
+  "schema_version": 2,
+  "name": "sci-compute",
+  "version": "1.0.0",
+  "requires_kit": ">=0.1.0",
+  "description": "科学计算、数据分析与科研绘图能力包（复用轻量基础镜像，增量装配 NumPy/SciPy/Pandas/Matplotlib 等依赖及同源绘图规范）",
+  "docker": {},
+  "managed_files": {},
+  "seed_files": {},
+  "lint_enable": [],
+  "lint_options": {},
+  "log_tags": {
+    "calc": "数值计算、仿真模型与基准数据（src/、results/）",
+    "plot": "科研图表绘制、可视化脚本与图像产出"
+  },
+  "project_requirements": [
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "seaborn",
+    "plotly",
+    "sympy",
+    "openpyxl",
+    "ipython",
+    "nbformat",
+    "nbconvert"
+  ],
+  "project_apt_packages": [],
+  "gitignore_append": [
+    "# 科研中间数据与缓存",
+    "*.npy",
+    "*.npz",
+    "*.h5",
+    "*.mat",
+    "*.parquet",
+    "*.pkl",
+    ".ipynb_checkpoints/"
+  ],
+  "agents_b2_append": [
+    "- 科研数值计算与基线结果须固化至结构化数据文件（如 results/*.json 或 csv），图表与下游文档共享同一份数据源（{{INIT_DATE}}）。",
+    "- 科研插图统一 300 DPI、紧凑画布放大字号（缩至版心等效 ≥ 8–9 pt），清除代码变量名、裸下划线与内部代号（{{INIT_DATE}}）。"
+  ],
+  "agents_b4_append": [
+    "- 容器内无 GUI 后端 → Matplotlib 脚本开头统一设 matplotlib.use(\"Agg\")（{{INIT_DATE}}）。"
+  ],
+  "agents_b5_append": [],
+  "tools_index_append": []
+}

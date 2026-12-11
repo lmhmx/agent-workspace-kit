@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""通用 LaTeX 公式 -> PowerPoint 原生 OMML (<a:p>...<m:oMathPara>) 转换器（零第三方依赖）。
+
+用法示例（建议在 Docker 容器内执行）：
+    python ai_src/latex_to_omml.py --latex "E = mc^2"
+    python ai_src/latex_to_omml.py --input docs/equations.json --output .ai-tmp/omml_cache.json --sizes 11,12
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+ET.register_namespace("m", M_NS)
+ET.register_namespace("a", A_NS)
+ET.register_namespace("w", W_NS)
+
+
+def build_omml_via_pandoc(eq_dict: dict[str, str], pandoc_exe: str | None = None) -> dict[str, ET.Element]:
+    pandoc = pandoc_exe or shutil.which("pandoc")
+    if not pandoc:
+        raise RuntimeError("未找到 pandoc 可执行文件（请在容器内运行或通过 --pandoc 指定）")
+
+    with tempfile.TemporaryDirectory(prefix="latex_omml_") as td:
+        td_path = Path(td)
+        md_path = td_path / "eqs.md"
+        docx_path = td_path / "eqs.docx"
+        keys = list(eq_dict.keys())
+        lines: list[str] = []
+        for k in keys:
+            lines.append(f"KEYMARKER:{k}")
+            lines.append("")
+            lines.append(f"$$ {eq_dict[k]} $$")
+            lines.append("")
+        md_path.write_text("\n".join(lines), encoding="utf-8")
+
+        res = subprocess.run(
+            [pandoc, str(md_path), "-f", "markdown", "-t", "docx", "-o", str(docx_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"pandoc 转换失败（exit {res.returncode}）: {res.stderr}")
+
+        with zipfile.ZipFile(docx_path, "r") as zf:
+            doc_xml = zf.read("word/document.xml").decode("utf-8")
+
+    root = ET.fromstring(doc_xml)
+    body = root.find(f"{{{W_NS}}}body")
+    if body is None:
+        raise RuntimeError("pandoc 输出缺少 w:body")
+
+    omaths_by_key: dict[str, ET.Element] = {}
+    cur_key: str | None = None
+    for child in body:
+        texts = [t.text for t in child.iter(f"{{{W_NS}}}t") if t.text]
+        joined = "".join(texts).strip()
+        if joined.startswith("KEYMARKER:"):
+            cur_key = joined.split("KEYMARKER:", 1)[1].strip()
+            continue
+        om = child.find(f".//{{{M_NS}}}oMath")
+        if om is not None and cur_key is not None:
+            omaths_by_key[cur_key] = om
+
+    if len(omaths_by_key) != len(keys):
+        raise RuntimeError(f"公式解析数量不匹配: {len(omaths_by_key)}/{len(keys)}")
+    return omaths_by_key
+
+
+def strip_w_and_inject_arpr(
+    omath_elem: ET.Element,
+    sz_pt: int,
+    color: str = "1A1A1A",
+    cjk_font: str = "微软雅黑",
+) -> str:
+    om = copy.deepcopy(omath_elem)
+
+    for parent in list(om.iter()):
+        for ch in list(parent):
+            if ch.tag.startswith(f"{{{W_NS}}}"):
+                parent.remove(ch)
+
+    sz_val = str(int(sz_pt) * 100)
+    for mr in om.iter(f"{{{M_NS}}}r"):
+        arpr = ET.Element(f"{{{A_NS}}}rPr", {"lang": "en-US", "sz": sz_val, "dirty": "0"})
+        sf = ET.SubElement(arpr, f"{{{A_NS}}}solidFill")
+        ET.SubElement(sf, f"{{{A_NS}}}srgbClr", {"val": color})
+        ET.SubElement(arpr, f"{{{A_NS}}}latin", {"typeface": "Cambria Math"})
+        ET.SubElement(arpr, f"{{{A_NS}}}ea", {"typeface": cjk_font})
+        ET.SubElement(arpr, f"{{{A_NS}}}cs", {"typeface": "Cambria Math"})
+        mrpr = mr.find(f"{{{M_NS}}}rPr")
+        if mrpr is not None:
+            idx = list(mr).index(mrpr) + 1
+            mr.insert(idx, arpr)
+        else:
+            mr.insert(0, arpr)
+
+    raw_om = ET.tostring(om, encoding="unicode")
+    raw_om = re.sub(r'\s+xmlns:[a-z0-9]+="[^"]+"', "", raw_om)
+    if "w:" in raw_om:
+        raise RuntimeError(f"OMML 中残留非法 w: 前缀: {raw_om[:200]}")
+
+    ap_xml = (
+        '<a:p><a:pPr algn="ctr"><a:lnSpc><a:spcPct val="108000"/></a:lnSpc>'
+        '<a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft>'
+        '<a:buNone/></a:pPr>'
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:Choice Requires="a14" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">'
+        '<a14:m><m:oMathPara><m:oMathParaPr><m:jc m:val="center"/></m:oMathParaPr>'
+        f"{raw_om}"
+        "</m:oMathPara></a14:m></mc:Choice></mc:AlternateContent></a:p>"
+    )
+    test_wrap = (
+        '<root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        f"{ap_xml}</root>"
+    )
+    ET.fromstring(test_wrap)
+    return ap_xml
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--input", type=Path, help="输入公式映射 JSON 文件（{key: latex}）")
+    ap.add_argument("--latex", help="单条 LaTeX 公式字符串（与 --input 二选一）")
+    ap.add_argument("--output", type=Path, help="输出 OMML 缓存 JSON 路径（--input 时必填）")
+    ap.add_argument("--sizes", default="11,12", help="输出字号列表（逗号分隔整数 pt，默认 11,12）")
+    ap.add_argument("--color", default="1A1A1A", help="公式 RGB Hex 颜色（默认 1A1A1A）")
+    ap.add_argument("--cjk-font", default="微软雅黑", help="公式东亚字体名称（默认 微软雅黑）")
+    ap.add_argument("--pandoc", help="显式指定 pandoc 可执行文件路径")
+    args = ap.parse_args()
+
+    if bool(args.input) == bool(args.latex):
+        print("[FAIL] 请二选一提供 --input 或 --latex", file=sys.stderr)
+        return 1
+
+    sizes = [int(s.strip()) for s in args.sizes.split(",") if s.strip()]
+    if not sizes:
+        print("[FAIL] --sizes 不能为空", file=sys.stderr)
+        return 1
+
+    if args.input:
+        if not args.output:
+            print("[FAIL] 使用 --input 时必须指定 --output", file=sys.stderr)
+            return 1
+        eq_dict = json.loads(args.input.read_text(encoding="utf-8"))
+        omaths = build_omml_via_pandoc(eq_dict, pandoc_exe=args.pandoc)
+        cache = {
+            k: {str(sz): strip_w_and_inject_arpr(om, sz, color=args.color, cjk_font=args.cjk_font) for sz in sizes}
+            for k, om in omaths.items()
+        }
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(cache, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        print(f"[OK] 已生成 {len(cache)} 条 OMML 公式 ({sizes}pt) -> {args.output}")
+        return 0
+
+    omaths = build_omml_via_pandoc({"expr": args.latex}, pandoc_exe=args.pandoc)
+    result = {str(sz): strip_w_and_inject_arpr(omaths["expr"], sz, color=args.color, cjk_font=args.cjk_font) for sz in sizes}
+    out_text = json.dumps(result, ensure_ascii=False, indent=2)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(out_text + "\n", encoding="utf-8", newline="\n")
+        print(f"[OK] 已输出 OMML -> {args.output}")
+    else:
+        print(out_text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

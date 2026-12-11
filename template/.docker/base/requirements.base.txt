@@ -1,0 +1,16 @@
+# Docker Image: common-ai-base:0.1 (aligned with template 0.1.x)
+# 仅改规范/脚本（PATCH）复用当前镜像；新增或升级此公共底座依赖时须递增 MINOR（如 0.2.0 / common-ai-base:0.2）。
+
+requests
+httpx
+aiohttp
+PyYAML
+ruamel.yaml
+jsonschema
+pydantic
+python-dateutil
+tqdm
+tabulate
+Pygments
+psutil
+pytest

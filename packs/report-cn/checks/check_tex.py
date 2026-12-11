@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""LaTeX 多文件树（\\input / \\include）质量检查模块。"""
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+
+from lint_checks import LintContext, resolve_path
+from lint_checks._doc_common import (
+    ISOLATED_YANJIU_RE,
+    LONG_CN_PAREN_RE,
+    check_terms_in_units,
+    cjk_char_len,
+    register_shared_args,
+)
+
+NAME = "tex"
+DESCRIPTION = "检查 LaTeX 多文件树（\\input/\\include）引用、缺图、禁词与格式红线"
+CLI_TRIGGERS = ("tex",)
+
+
+def register_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--tex", type=Path, action="append", default=[], help="待检查的 LaTeX 文件")
+    register_shared_args(parser)
+
+
+TEX_FORMAT_REDLINES: list[tuple[str, str]] = [
+    (r"(?:[\u4e00-\u9fff]''|''[\u4e00-\u9fff])", "中文语境错位双单引号 ''"),
+    (r"\\begin\{verbatim\}", "残留 verbatim 代码块"),
+    (r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+", "代码式科学计数法"),
+    (r"(?<!\\)\$", "裸美元符 $（建议统一用 \\(...\\)）"),
+    (r"×", "Unicode 乘号 ×（请用 \\times）"),
+    (r"^\s*\\(?:section|subsection|subsubsection)\*?\{[^}]*[（(][^}]*\}", "小节标题含括号"),
+    (r"\\caption(?:\[[^\]]*\])?\{[^}]*（[^}]*\}", "图表题注含中文括号"),
+    (r"[\u4e00-\u9fff]\s*---\s*[\u4e00-\u9fff]", "中文正文破折号 ---"),
+    (r"\\!", "LaTeX 负空格 \\!（转 Word OMML 可能产生 U+200B 乱码框）"),
+]
+
+
+def _strip_tex_for_paren_check(line: str) -> str:
+    s = re.sub(r"\\\(.*?\\\)", "", line)
+    s = re.sub(r"\\(?:eq)?ref\{[^{}]*\}", "", s)
+    s = re.sub(r"\\(?:text|mathrm|textbf|emph)\{[^{}]*\}", "", s)
+    return s
+
+
+def _collect_tex_tree(tex_path: Path, root: Path, seen: set[Path] | None = None) -> tuple[list[Path], list[str]]:
+    if seen is None:
+        seen = set()
+    resolved = tex_path.resolve()
+    if resolved in seen or not tex_path.is_file():
+        return [], []
+    seen.add(resolved)
+    files: list[Path] = [tex_path]
+    missing: list[str] = []
+
+    for line in tex_path.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("%"):
+            continue
+        for inc_raw in re.findall(r"\\(?:input|include)\{([^}]+)\}", line):
+            inc_ref = inc_raw.strip()
+            if not inc_ref:
+                continue
+            found: Path | None = None
+            for base_dir in (tex_path.parent, root):
+                cand = base_dir / inc_ref
+                if cand.is_file():
+                    found = cand
+                    break
+                if not cand.suffix:
+                    cand_tex = base_dir / f"{inc_ref}.tex"
+                    if cand_tex.is_file():
+                        found = cand_tex
+                        break
+            if found is None:
+                missing.append(inc_ref)
+            else:
+                sub_files, sub_missing = _collect_tex_tree(found, root, seen)
+                files.extend(sub_files)
+                missing.extend(sub_missing)
+    return files, missing
+
+
+def _collect_tex_labels(tex_files: list[Path]) -> set[str]:
+    labels: set[str] = set()
+    for fp in tex_files:
+        if not fp.is_file():
+            continue
+        for line in fp.read_text(encoding="utf-8").splitlines():
+            if line.lstrip().startswith("%"):
+                continue
+            labels.update(re.findall(r"\\label\{([^}]+)\}", line))
+    return labels
+
+
+def _scan_single_tex(
+    fp: Path, entry_parent: Path, root: Path
+) -> tuple[list[str], list[str], int, int]:
+    issues: list[str] = []
+    warnings: list[str] = []
+    txt = fp.read_text(encoding="utf-8")
+    lines = txt.splitlines()
+
+    pat = re.compile(r"^\s*\\(chapter|section|subsection|subsubsection)\*?\{(.*)\}")
+    singletons: list[str] = []
+    cur_sub: str | None = None
+    cnt = 0
+    for ln, line in enumerate(lines, 1):
+        m = pat.match(line)
+        if not m:
+            continue
+        lvl, title = m.group(1), m.group(2)
+        if lvl in ("chapter", "section", "subsection"):
+            if cur_sub is not None and cnt == 1:
+                singletons.append(cur_sub)
+            cur_sub = f"L{ln}:{title[:24]}" if lvl == "subsection" else None
+            cnt = 0
+        elif lvl == "subsubsection" and cur_sub is not None:
+            cnt += 1
+    if cur_sub is not None and cnt == 1:
+        singletons.append(cur_sub)
+    if singletons:
+        issues.append(f"[TEX:{fp.name}] 独生子四级标题 {len(singletons)} 处: {singletons}")
+
+    in_lt = False
+    has_efh = False
+    lt_start = 0
+    missing_efh: list[int] = []
+    for ln, line in enumerate(lines, 1):
+        if r"\begin{longtable}" in line:
+            in_lt, has_efh, lt_start = True, False, ln
+        elif in_lt:
+            if r"\endfirsthead" in line:
+                has_efh = True
+            if r"\end{longtable}" in line:
+                if not has_efh:
+                    missing_efh.append(lt_start)
+                in_lt = False
+    if missing_efh:
+        issues.append(f"[TEX:{fp.name}] longtable 缺少 \\endfirsthead: L{missing_efh}")
+
+    for pat_str, name in TEX_FORMAT_REDLINES:
+        hits = [i for i, l in enumerate(lines, 1) if not l.strip().startswith("%") and re.search(pat_str, l)]
+        if hits:
+            issues.append(f"[TEX:{fp.name}] 格式红线 [{name}] 出现于 L{hits[:5]}")
+
+    long_parens = [
+        i for i, l in enumerate(lines, 1)
+        if not l.strip().startswith("%") and LONG_CN_PAREN_RE.search(_strip_tex_for_paren_check(l))
+    ]
+    if long_parens:
+        warnings.append(f"[TEX:{fp.name}] 超长中文括号（≥25字）共 {len(long_parens)} 行（L{long_parens[:5]}）")
+
+    paren_chains = [
+        i for i, l in enumerate(lines, 1)
+        if not l.strip().startswith(("%", "\\", "其中", "式中"))
+        and "&" not in l and "\\\\" not in l
+        and _strip_tex_for_paren_check(l).count("（") >= 4
+    ]
+    if paren_chains:
+        warnings.append(f"[TEX:{fp.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 行（L{paren_chains[:5]}）")
+
+    long_paras = [
+        i for i, l in enumerate(lines, 1)
+        if not l.strip().startswith(("%", "\\")) and cjk_char_len(_strip_tex_for_paren_check(l)) > 350
+    ]
+    if long_paras:
+        warnings.append(f"[TEX:{fp.name}] 超长自然段（>350字）共 {len(long_paras)} 行（L{long_paras[:5]}）")
+
+    isolated = [
+        i for i, l in enumerate(lines, 1)
+        if not l.strip().startswith("%") and ISOLATED_YANJIU_RE.search(l)
+    ]
+    if isolated:
+        warnings.append(f"[TEX:{fp.name}] 疑似孤立“研究”主语残痕共 {len(isolated)} 行（L{isolated[:5]}）")
+
+    missing_imgs: list[str] = []
+    seen_imgs: set[str] = set()
+    img_exts = (".png", ".pdf", ".jpg", ".jpeg", ".eps")
+    for line in lines:
+        if line.strip().startswith("%"):
+            continue
+        for img_raw in re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", line):
+            img_ref = img_raw.strip()
+            if not img_ref or img_ref in seen_imgs:
+                continue
+            seen_imgs.add(img_ref)
+            found = False
+            for base_dir in (fp.parent, entry_parent, root):
+                cand = base_dir / img_ref
+                if cand.is_file():
+                    found = True
+                    break
+                if not cand.suffix and any((base_dir / f"{img_ref}{ext}").is_file() for ext in img_exts):
+                    found = True
+                    break
+            if not found:
+                missing_imgs.append(img_ref)
+    if missing_imgs:
+        issues.append(f"[TEX:{fp.name}] 缺失插图文件 {len(missing_imgs)} 处: {missing_imgs[:5]}")
+
+    tables = len(re.findall(r"\\begin\{(?:table|longtable)\}", txt))
+    figs = len(re.findall(r"\\begin\{figure\}", txt))
+    return issues, warnings, figs, tables
+
+
+def run(ctx: LintContext) -> tuple[list[str], list[str]]:
+    issues: list[str] = []
+    warnings: list[str] = []
+    tex_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "tex", [])]
+    if not tex_files:
+        return issues, warnings
+
+    trees: dict[Path, list[Path]] = {}
+    shared_labels: set[str] = set()
+
+    for tp in tex_files:
+        if not tp.is_file():
+            issues.append(f"TeX 文件不存在: {tp}")
+            continue
+        tree_files, missing_includes = _collect_tex_tree(tp, ctx.root)
+        if missing_includes:
+            issues.append(f"[TEX:{tp.name}] 缺失引用的子 TeX 文件 {len(missing_includes)} 处: {missing_includes[:5]}")
+        trees[tp] = tree_files
+        shared_labels.update(_collect_tex_labels(tree_files))
+
+    seen_checked: set[Path] = set()
+    for tp, tree_files in trees.items():
+        refs: set[str] = set()
+        tree_units: list[tuple[str, str]] = []
+        total_figs = 0
+        total_tables = 0
+        for fp in tree_files:
+            for ln, line in enumerate(fp.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.lstrip().startswith("%"):
+                    refs.update(re.findall(r"\\(?:eq)?ref\{([^}]+)\}", line))
+                    tree_units.append((f"{fp.name}:L{ln}", line))
+            r_fp = fp.resolve()
+            if r_fp not in seen_checked:
+                seen_checked.add(r_fp)
+                f_iss, f_warn, figs, tbls = _scan_single_tex(fp, tp.parent, ctx.root)
+                issues.extend(f_iss)
+                warnings.extend(f_warn)
+                total_figs += figs
+                total_tables += tbls
+
+        t_iss, t_warn = check_terms_in_units(f"[TEX:{tp.name}]", tree_units, ctx)
+        issues.extend(t_iss)
+        warnings.extend(t_warn)
+
+        broken = sorted(refs - shared_labels)
+        if broken:
+            issues.append(f"[TEX:{tp.name}] 断链引用 {len(broken)} 处: {broken[:5]}")
+
+        print(
+            f"[TEX] {tp.name}: 文件数={len(tree_files)}, 图={total_figs}, 表={total_tables}, "
+            f"标签={len(_collect_tex_labels(tree_files))}, 引用={len(refs)}"
+        )
+    return issues, warnings

@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""从 template/ 与可选 packs/ 一键派生新业务项目的生成器（零第三方依赖）。
+
+用法示例：
+    python scripts/create_project.py --list-packs
+    python scripts/create_project.py --dest ../my_proj --name my_proj --container my_box
+    python scripts/create_project.py --dest ../my_proj --name my_proj --container my_box --packs none
+    python scripts/create_project.py --dest ../my_proj --name my_proj --container my_box --packs sci-compute,report-cn --title "科研报告项目"
+    python scripts/create_project.py --dest ../my_proj --name my_proj --container my_box --bridges all
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from kit_common import (  # noqa: E402
+    CONTAINER_RE,
+    GITKEEP_DIRS,
+    LEFTOVER_RE,
+    NAME_RE,
+    REPO_ROOT,
+    STANDARD_DIRS,
+    TEMPLATE_DIR,
+    append_lines,
+    build_manifest,
+    check_pack_conflicts,
+    discover_packs,
+    get_kit_commit,
+    get_pack_file_maps,
+    get_tz,
+    load_docker_ctl,
+    parse_bridges,
+    parse_kit_version,
+    resolve_pack_selection,
+    validate_pack_manifest,
+    write_bridge_files,
+    write_manifest,
+)
+
+TEXT_EXTS = {".md", ".yml", ".yaml", ".py", ".json", ".txt"}
+BJ_TZ = get_tz()
+
+
+def _parse_tags(raw_tags: str, existing: dict[str, str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for item in raw_tags.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if ":" in item:
+            k, desc = item.split(":", 1)
+            k, desc = k.strip(), desc.strip() or "待补充该领域说明"
+        else:
+            k = item
+            desc = existing.get(k, "待补充该领域说明")
+        if not re.match(r"^[a-z0-9_-]+$", k):
+            raise ValueError(f"非法标签名 {k!r}（仅允许小写字母、数字、下划线或连字符）")
+        result[k] = desc
+    if not result:
+        raise ValueError("--tags 解析后不能为空")
+    return result
+
+
+def _replace_pack_slot(text: str, marker: str, lines: list[str]) -> str:
+    if lines:
+        return text.replace(marker, "\n".join(lines))
+    return re.sub(rf"\r?\n?{re.escape(marker)}", "", text)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--list-packs", action="store_true", help="列出所有可用能力包并退出")
+    ap.add_argument("--dest", type=Path, help="新项目目标目录路径（若已存在，可交互确认或传 --archive-existing 存档后初始化）")
+    ap.add_argument("--name", help="新项目名称 / Compose 栈名（小写字母/数字/_/-）")
+    ap.add_argument("--container", help="新 Docker 容器名（字母/数字/_/-/.）")
+    ap.add_argument("--title", help="项目展示标题（默认同 --name）")
+    ap.add_argument("--desc", default="待补充项目一句话介绍。", help="项目一句话介绍")
+    ap.add_argument(
+        "--packs",
+        action="append",
+        default=None,
+        help="可选：选择能力包（默认安装全部默认包；传 none 为纯净轻量底座；支持逗号分隔或重复传参自由多选，如 sci-compute,report-cn，亦支持 all,-report-cn 排除语法）",
+    )
+    ap.add_argument("--bridges", default="", help="可选：生成多工具极薄桥接文件（默认不生成；可选 all 或 claude,gemini,copilot）")
+    ap.add_argument("--tags", help="可选：自定义日志领域标签，逗号分隔（支持 tag 或 tag:说明）")
+    ap.add_argument("--archive-existing", action="store_true", help="目标目录已存在时自动存档原有内容，不交互询问")
+    ap.add_argument("--archive-dir", default="legacy", help="已有内容存档子目录名（默认 legacy）")
+    ap.add_argument("--dry-run", action="store_true", help="仅预演将执行的操作，不实际创建目录或写入文件")
+    args = ap.parse_args()
+
+    available_packs = discover_packs()
+    if args.list_packs:
+        print("=== 可用能力包 (packs/) ===")
+        if not available_packs:
+            print("  （暂无能力包）")
+        for pname, (_, pdata) in available_packs.items():
+            base_img = pdata.get("docker", {}).get("base_layer", {}).get("image", "复用基础镜像")
+            ver = pdata.get("version", "1.0.0")
+            tag = "默认" if pdata.get("default", True) else "可选"
+            print(f"  - {pname} (v{ver}, {tag}) [镜像: {base_img}]: {pdata.get('description', '')}")
+        return 0
+
+    if not args.dest or not args.name or not args.container:
+        print("[FAIL] 必须提供 --dest、--name 与 --container（或使用 --list-packs）", file=sys.stderr)
+        return 1
+    if not NAME_RE.match(args.name):
+        print(f"[FAIL] 非法 --name {args.name!r}（须以小写字母或数字开头，仅含 a-z/0-9/_/-）", file=sys.stderr)
+        return 1
+    if not CONTAINER_RE.match(args.container):
+        print(f"[FAIL] 非法 --container {args.container!r}（须以字母或数字开头，仅含字母/数字/_/./-）", file=sys.stderr)
+        return 1
+    if not CONTAINER_RE.match(args.archive_dir) or args.archive_dir == ".git":
+        print(f"[FAIL] 非法 --archive-dir {args.archive_dir!r}（须为有效子目录名且不能为 .git）", file=sys.stderr)
+        return 1
+    if not TEMPLATE_DIR.is_dir():
+        print(f"[FAIL] 未找到模板目录: {TEMPLATE_DIR}", file=sys.stderr)
+        return 1
+
+    try:
+        bridges = parse_bridges(args.bridges)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        selected_names = resolve_pack_selection(args.packs, available_packs)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
+    selected_packs = [(name, *available_packs[name]) for name in selected_names]
+    pack_errs: list[str] = []
+    for _, pdir, pdata in selected_packs:
+        pack_errs.extend(validate_pack_manifest(pdir, pdata))
+    pack_errs.extend(check_pack_conflicts(selected_packs))
+    if pack_errs:
+        for e in pack_errs:
+            print(f"[FAIL] {e}", file=sys.stderr)
+        return 1
+
+    tpl_version = parse_kit_version()
+    kit_commit = get_kit_commit()
+    base_stack = json.loads((TEMPLATE_DIR / ".docker" / "base" / "stack.json").read_text(encoding="utf-8"))
+    base_image = base_stack["layers"][-1]["image"]
+    needs_host_fonts = False
+    for _, _, pdata in selected_packs:
+        docker_cfg = pdata.get("docker", {})
+        if docker_cfg.get("needs_host_fonts"):
+            needs_host_fonts = True
+        bl = docker_cfg.get("base_layer")
+        if bl and bl.get("image"):
+            base_image = bl["image"]
+
+    repo_resolved = REPO_ROOT.resolve()
+    dest_resolved = args.dest.resolve()
+    if dest_resolved == repo_resolved or repo_resolved in dest_resolved.parents:
+        print(f"[FAIL] 目标路径不得位于模板仓库内: {dest_resolved}", file=sys.stderr)
+        return 1
+    if dest_resolved.exists() and not dest_resolved.is_dir():
+        print(f"[FAIL] 目标路径是已存在的文件，无法初始化: {dest_resolved}", file=sys.stderr)
+        return 1
+
+    title = args.title or args.name
+    now_bj = datetime.now(BJ_TZ)
+    today = now_bj.strftime("%Y-%m-%d")
+    now_ts = now_bj.strftime("%Y-%m-%d %H:%M")
+
+    existing_entries: list[Path] = []
+    planned_archive_name = ""
+    if dest_resolved.is_dir():
+        existing_entries = [p for p in sorted(dest_resolved.iterdir()) if p.name != ".git"]
+        if existing_entries:
+            planned_archive_name = args.archive_dir
+            if (dest_resolved / planned_archive_name).exists():
+                planned_archive_name = f"{args.archive_dir}_{now_bj.strftime('%Y%m%d-%H%M%S')}"
+
+    schema = json.loads((TEMPLATE_DIR / "ai_docs" / "log_schema.json").read_text(encoding="utf-8"))
+    for _, _, pdata in selected_packs:
+        schema["tags"].update(pdata.get("log_tags", {}))
+    if args.tags:
+        try:
+            schema["tags"] = _parse_tags(args.tags, schema.get("tags", {}))
+        except ValueError as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
+
+    docker_ctl = load_docker_ctl()
+    detected_fonts = docker_ctl.detect_host_fonts_dir() if needs_host_fonts else ""
+
+    if args.dry_run:
+        print(f"[DRY-RUN] 预演派生新项目 -> {dest_resolved}")
+        if existing_entries:
+            print(f"  - 存档原有 {len(existing_entries)} 项内容 -> {planned_archive_name}/（根目录 .git/ 将保留）")
+        print(f"  - 复制底座 {TEMPLATE_DIR} (v{tpl_version}, 基础镜像 {base_image}) -> {dest_resolved}")
+        print(f"  - 能力包: {selected_names or ['(无)']}")
+        print(f"  - 工具桥接文件: {bridges or ['(不生成)']}")
+        print(f"  - 创建标准目录: {', '.join(STANDARD_DIRS)}")
+        print(f"  - 生成受管清单: ai_docs/kit_manifest.json")
+        if needs_host_fonts:
+            print(f"  - 探测宿主机字体目录: {detected_fonts} -> .docker/.env")
+        print(f"  - 日志 tags: {list(schema['tags'])}")
+        return 0
+
+    archive_name_used = ""
+    archived_count = 0
+    if existing_entries:
+        if not args.archive_existing:
+            print(f"[WARN] 目标目录已存在（含 {len(existing_entries)} 项原有内容，.git/ 将保留在根目录）: {dest_resolved}")
+            try:
+                ans = input(f"是否将原有内容存档至 {planned_archive_name}/ 并初始化模板？[y/N]: ")
+            except EOFError:
+                print("[CANCEL] 已取消初始化（检测到无交互输入）；如确认需要存档原目录，请追加 --archive-existing 参数重新运行。")
+                return 1
+            except KeyboardInterrupt:
+                print("\n[CANCEL] 已取消初始化，原目录未做任何改动。")
+                return 1
+            if ans.strip().lower() not in ("y", "yes"):
+                print("[CANCEL] 已取消初始化，原目录未做任何改动。")
+                return 1
+        archive_path = dest_resolved / planned_archive_name
+        archive_path.mkdir(parents=True, exist_ok=True)
+        for item in existing_entries:
+            shutil.move(str(item), str(archive_path / item.name))
+        archive_name_used = planned_archive_name
+        archived_count = len(existing_entries)
+
+    shutil.copytree(
+        TEMPLATE_DIR,
+        dest_resolved,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+    )
+    for rel_dir in STANDARD_DIRS:
+        (dest_resolved / rel_dir).mkdir(parents=True, exist_ok=True)
+    for rel_dir in GITKEEP_DIRS:
+        gk = dest_resolved / rel_dir / ".gitkeep"
+        if not gk.exists():
+            gk.write_text("", encoding="utf-8")
+
+    stack_path = dest_resolved / ".docker" / "base" / "stack.json"
+    stack_data = json.loads(stack_path.read_text(encoding="utf-8"))
+    lint_cfg_path = dest_resolved / "ai_docs" / "lint_config.json"
+    lint_cfg = json.loads(lint_cfg_path.read_text(encoding="utf-8"))
+
+    b2_lines: list[str] = []
+    b4_lines: list[str] = []
+    b5_lines: list[str] = []
+    tools_lines: list[str] = []
+    req_lines: list[str] = []
+    apt_lines: list[str] = []
+
+    for _, pdir, pdata in selected_packs:
+        docker_cfg = pdata.get("docker", {})
+        bl = docker_cfg.get("base_layer")
+        if bl:
+            df_src = pdir / bl["dockerfile"]
+            df_dst = dest_resolved / ".docker" / "base" / df_src.name
+            shutil.copy2(df_src, df_dst)
+            extra_names: list[str] = []
+            for extra in bl.get("extra_files", []):
+                ex_src = pdir / extra
+                shutil.copy2(ex_src, dest_resolved / ".docker" / "base" / ex_src.name)
+                extra_names.append(ex_src.name)
+            if not any(l.get("image") == bl["image"] for l in stack_data["layers"]):
+                layer_entry: dict = {"image": bl["image"], "dockerfile": df_src.name}
+                if extra_names:
+                    layer_entry["extra_files"] = extra_names
+                stack_data["layers"].append(layer_entry)
+
+        if docker_cfg.get("compose_fragment"):
+            frag_src = pdir / docker_cfg["compose_fragment"]
+            shutil.copy2(frag_src, dest_resolved / ".docker" / frag_src.name)
+
+        for src_rel, dst_rel in docker_cfg.get("copy_dirs", {}).items():
+            dst_dir = dest_resolved / dst_rel
+            if dst_dir.exists():
+                shutil.rmtree(dst_dir)
+            shutil.copytree(pdir / src_rel, dst_dir)
+
+        managed_map, seed_map = get_pack_file_maps(pdata)
+        for src_rel, dst_rel in list(managed_map.items()) + list(seed_map.items()):
+            dst_file = dest_resolved / dst_rel
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(pdir / src_rel, dst_file)
+
+        for mod_name in pdata.get("lint_enable", []):
+            if mod_name not in lint_cfg["enabled"]:
+                lint_cfg["enabled"].append(mod_name)
+        lint_cfg.setdefault("options", {}).update(pdata.get("lint_options", {}))
+
+        req_lines.extend(pdata.get("project_requirements", []))
+        apt_lines.extend(pdata.get("project_apt_packages", []))
+        append_lines(dest_resolved / ".gitignore", pdata.get("gitignore_append", []))
+        b2_lines.extend(pdata.get("agents_b2_append", []))
+        b4_lines.extend(pdata.get("agents_b4_append", []))
+        b5_lines.extend(pdata.get("agents_b5_append", []))
+        tools_lines.extend(pdata.get("tools_index_append", []))
+
+    stack_path.write_text(json.dumps(stack_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    lint_cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (dest_resolved / "ai_docs" / "log_schema.json").write_text(
+        json.dumps(schema, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    append_lines(dest_resolved / ".docker" / "requirements.txt", req_lines)
+    append_lines(dest_resolved / ".docker" / "apt-packages.txt", apt_lines)
+
+    agents_path = dest_resolved / "AGENTS.md"
+    agents_txt = agents_path.read_text(encoding="utf-8")
+    agents_txt = _replace_pack_slot(agents_txt, "<!-- PACK:B2 -->", b2_lines)
+    agents_txt = _replace_pack_slot(agents_txt, "<!-- PACK:B4 -->", b4_lines)
+    agents_txt = _replace_pack_slot(agents_txt, "<!-- PACK:B5 -->", b5_lines)
+    if archive_name_used:
+        agents_txt = re.sub(
+            r"^(- \*\*下一步\*\*：).*$",
+            rf"\g<1>启动容器，将 `{archive_name_used}/` 中的原有文件按 A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`。",
+            agents_txt,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    agents_path.write_text(agents_txt, encoding="utf-8", newline="\n")
+
+    tools_path = dest_resolved / "ai_src" / "TOOLS.md"
+    if tools_path.is_file():
+        tools_txt = _replace_pack_slot(tools_path.read_text(encoding="utf-8"), "<!-- PACK:TOOLS -->", tools_lines)
+        tools_path.write_text(tools_txt, encoding="utf-8", newline="\n")
+
+    replacements = {
+        "{{PROJECT_NAME}}": args.name,
+        "{{CONTAINER_NAME}}": args.container,
+        "{{PROJECT_TITLE}}": title,
+        "{{PROJECT_DESC}}": args.desc,
+        "{{INIT_DATE}}": today,
+        "{{BASE_IMAGE}}": base_image,
+        "{{PACKS}}": ", ".join(selected_names) if selected_names else "无",
+    }
+
+    leftovers: list[str] = []
+    for fp in dest_resolved.rglob("*"):
+        if not fp.is_file():
+            continue
+        rel_parts = fp.relative_to(dest_resolved).parts
+        if ".git" in rel_parts or (archive_name_used and rel_parts[0] == archive_name_used):
+            continue
+        if fp.suffix.lower() not in TEXT_EXTS and fp.name not in (".gitignore", "Dockerfile"):
+            continue
+        txt = fp.read_text(encoding="utf-8")
+        for k, v in replacements.items():
+            txt = txt.replace(k, v)
+        fp.write_text(txt, encoding="utf-8", newline="\n")
+        hits = LEFTOVER_RE.findall(txt)
+        if hits:
+            leftovers.append(f"{fp.relative_to(dest_resolved)}: {sorted(set(hits))}")
+
+    if leftovers:
+        print(f"[FAIL] 存在未替换的模板占位符或插槽: {leftovers}", file=sys.stderr)
+        return 1
+
+    if needs_host_fonts:
+        docker_ctl.write_docker_env(dest_resolved, fonts_dir=detected_fonts, uid_gid=docker_ctl.detect_host_uid_gid())
+
+    written_bridges = write_bridge_files(dest_resolved, bridges)
+
+    packs_desc = ", ".join(selected_names) if selected_names else "无（纯净通用底座）"
+    archive_note = f"；原有 {archived_count} 项内容已存档至 `{archive_name_used}/`" if archive_name_used else ""
+    decisions_txt = (
+        "# 关键决策记录\n\n"
+        "> 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。\n\n"
+        "## D001\n\n"
+        f"- **日期**：{today}\n"
+        f"- **决策**：基于模板 v{tpl_version}（基础镜像 `{base_image}`，能力包：{packs_desc}）初始化 `{args.name}`，采用容器 `{args.container}` 与 `AGENTS.md` + `ai_docs/` 协作体系{archive_note}。\n"
+        "- **原因**：隔离运行环境、固化依赖并保障多 AI 协作交接一致性。\n"
+    )
+    (dest_resolved / "ai_docs" / "decisions.md").write_text(decisions_txt, encoding="utf-8", newline="\n")
+
+    allowed_tags = list(schema.get("tags", {}))
+    init_tags = [t for t in ("docs", "env") if t in allowed_tags][:2]
+    if not init_tags:
+        init_tags = allowed_tags[:1]
+    ev_summary = f"基于模板 v{tpl_version} 初始化 {args.name}（packs: {','.join(selected_names) or 'none'}）"
+    if archive_name_used:
+        ev_summary = f"基于模板 v{tpl_version} 接管初始化 {args.name}（旧内容已存档至 {archive_name_used}/）"
+    if len(ev_summary) > 100:
+        ev_summary = ev_summary[:97] + "..."
+    init_event = {
+        "ts": now_ts,
+        "level": "M",
+        "action": "feat",
+        "tags": init_tags,
+        "tool": "create_project",
+        "summary": ev_summary,
+        "refs": ["D001"],
+    }
+    (dest_resolved / "ai_docs" / "events.jsonl").write_text(
+        json.dumps(init_event, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    subprocess.run(
+        [sys.executable, str(dest_resolved / "ai_src" / "log_tool.py"), "render"],
+        check=True,
+    )
+
+    manifest = build_manifest(
+        dest=dest_resolved,
+        kit_version=tpl_version,
+        kit_commit=kit_commit,
+        project_name=args.name,
+        container_name=args.container,
+        project_title=title,
+        project_desc=args.desc,
+        base_image=base_image,
+        selected_packs=selected_packs,
+        bridges=bridges,
+    )
+    write_manifest(dest_resolved, manifest)
+
+    print(f"[OK] 新项目已生成 (模板 v{tpl_version}, packs={selected_names or ['none']}): {dest_resolved}")
+    if written_bridges:
+        print(f"[INFO] 已生成工具桥接文件: {written_bridges}")
+    if archive_name_used:
+        print(f"[INFO] 原目录 {archived_count} 项内容已原封不动存档至: {dest_resolved / archive_name_used}")
+        print(
+            f"\n你可以手动将 `{archive_name_used}/` 中的文件按 AGENTS.md A2 整理至 src/、docs/、reference/、deliverables/，"
+            "或复制以下提示词发给任意 AI 工具协助改造：\n"
+            "------------------------------------------------------------\n"
+            f"请先阅读本项目 AGENTS.md。原项目的历史文件已原样存档在 `{archive_name_used}/` 目录下。\n"
+            f"请你先盘点 `{archive_name_used}/` 的全部内容并给出迁移方案（确认后再动手）：\n"
+            "1. 按 AGENTS.md A2 的文件归属规则，将代码、文档、原始只读参考资料与交付件分别归位至 src/、docs/、reference/、deliverables/；\n"
+            "2. 提取原有环境依赖至 .docker/requirements.txt 或 .docker/apt-packages.txt；\n"
+            "3. 刷新 AGENTS.md 的 B1–B3 项目说明与交付线映射，并运行 `python ai_src/lint.py` 校验通过；\n"
+            f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
+            "------------------------------------------------------------"
+        )
+    print(
+        "\n后续步骤：\n"
+        f"  1) 启动容器：cd {dest_resolved} && python ai_src/docker_ctl.py up\n"
+        f"  2) 运行基线体检：docker exec {args.container} python /workspace/ai_src/lint.py"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

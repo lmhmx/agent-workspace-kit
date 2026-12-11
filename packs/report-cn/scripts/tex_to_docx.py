@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""通用 LaTeX -> Word (.docx) 转换编排工具（Pandoc + Lua filter + 可选 XeLaTeX）。
+
+职责边界（编排层）：
+  - 调用 Pandoc + 内嵌中文编号 Lua filter 将 `.tex` 转为 `.docx`；
+  - 可选调用 `latexmk`/`xelatex` 同步编译 PDF；
+  - 组合调用 `docx_ooxml.check_template`、`docx_polish.finalize_docx`、`docx_ooxml.audit_ooxml`。
+
+用法示例（建议在 Docker 容器内执行）：
+    python ai_src/tex_to_docx.py --tex docs/main.tex
+    python ai_src/tex_to_docx.py --tex docs/main.tex --template docs/templates/style.docx --with-pdf
+    python ai_src/tex_to_docx.py --tex docs/main.tex --no-polish
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from docx_ooxml import audit_ooxml, check_template  # noqa: E402
+from docx_polish import finalize_docx  # noqa: E402
+
+BJ_TZ = timezone(timedelta(hours=int(os.environ.get("KIT_TZ_OFFSET", "8"))))
+
+LUA_FILTER = r"""
+local ENABLE_CN_HEADING = __ENABLE_CN_HEADING__
+local h1, h2, h3, h4 = 0, 0, 0, 0
+local fig, tab, eq = 0, 0, 0
+local reference_numbers = {}
+
+local CN = {"零","一","二","三","四","五","六","七","八","九"}
+local function cn_num(n)
+  if n <= 10 then return n == 10 and "十" or CN[n+1] end
+  if n < 20 then return "十" .. CN[n-10+1] end
+  local tens, ones = math.floor(n/10), n % 10
+  return CN[tens+1] .. "十" .. (ones > 0 and CN[ones+1] or "")
+end
+
+local function item_number(n)
+  return string.format("%d.%d.%d", h1, h2, n)
+end
+
+local function prepend_inlines(inlines, text)
+  local res = {pandoc.Str(text)}
+  for _, el in ipairs(inlines or {}) do
+    table.insert(res, el)
+  end
+  return res
+end
+
+local function prepend_caption(blocks, text)
+  if not blocks or #blocks == 0 then
+    return {pandoc.Plain({pandoc.Str(text)})}
+  end
+  local first = blocks[1]
+  if first and (first.t == "Plain" or first.t == "Para") then
+    first.content = prepend_inlines(first.content, text)
+    return blocks
+  end
+  return prepend_inlines(blocks, text)
+end
+
+local function walk_inlines(inlines)
+  if not inlines then return inlines end
+  for _, el in ipairs(inlines) do
+    if el.t == "Math" and el.mathtype == "DisplayMath" and el.text then
+      eq = eq + 1
+      local lbl = el.text:match("\\label%{([^%}]+)%}")
+      if lbl and lbl ~= "" then
+        reference_numbers[lbl] = string.format("(%d.%d.%d)", h1, h2, eq)
+        el.text = el.text:gsub("\\label%{[^%}]+%}", "")
+      end
+      if el.text:find("\\begin{equation}", 1, true) then
+        el.text = el.text:gsub("\\begin{equation}", ""):gsub("\\end{equation}", "")
+                         :gsub("^%s+", ""):gsub("%s+$", "")
+      end
+    elseif el.t == "Str" then
+      if el.text:find("图\u{00a0}", 1, true) then el.text = el.text:gsub("图\u{00a0}", "图") end
+      if el.text:find("表\u{00a0}", 1, true) then el.text = el.text:gsub("表\u{00a0}", "表") end
+    elseif el.t == "Link" then
+      walk_inlines(el.content)
+    elseif el.t == "Image" then
+      walk_inlines(el.caption)
+    elseif el.t == "Cite" then
+      walk_inlines(el.content)
+    end
+  end
+  return inlines
+end
+
+local function walk_block(b)
+  if b.t == "Header" then
+    local text = pandoc.utils.stringify(b.content)
+    if b.level == 1 then
+      if text == "参考文献" or text == "References" then
+        walk_inlines(b.content); return b
+      end
+      h1 = h1 + 1; h2 = 0; h3 = 0; h4 = 0; fig = 0; tab = 0; eq = 0
+      if ENABLE_CN_HEADING then
+        b.content = prepend_inlines(b.content, cn_num(h1) .. "、")
+      end
+    elseif b.level == 2 then
+      h2 = h2 + 1; h3 = 0; h4 = 0; fig = 0; tab = 0; eq = 0
+      if ENABLE_CN_HEADING then
+        b.content = prepend_inlines(b.content, string.format("%d.%d ", h1, h2))
+      end
+    elseif b.level == 3 then
+      h3 = h3 + 1; h4 = 0
+      if ENABLE_CN_HEADING then
+        b.content = prepend_inlines(b.content, string.format("%d.%d.%d ", h1, h2, h3))
+      end
+    elseif b.level == 4 then
+      h4 = h4 + 1
+      if ENABLE_CN_HEADING then
+        b.content = prepend_inlines(b.content, string.format("（%d）", h4))
+      end
+    end
+    walk_inlines(b.content)
+  elseif b.t == "Para" then
+    local is_fig_para = false
+    for _, el in ipairs(b.content) do
+      if el.t == "Image" and (el.identifier or ""):match("^fig:") then is_fig_para = true end
+    end
+    if is_fig_para then
+      fig = fig + 1
+      for _, el in ipairs(b.content) do
+        if el.t == "Image" then
+          local number = item_number(fig)
+          if el.identifier and el.identifier ~= "" then reference_numbers[el.identifier] = number end
+          el.caption = prepend_inlines(el.caption, "图" .. number .. " ")
+        end
+      end
+    end
+    walk_inlines(b.content)
+  elseif b.t == "Figure" then
+    fig = fig + 1
+    local number = item_number(fig)
+    if b.identifier and b.identifier ~= "" then reference_numbers[b.identifier] = number end
+    if b.caption and b.caption.long then
+      b.caption.long = prepend_caption(b.caption.long, "图" .. number .. " ")
+      for _, sb in ipairs(b.caption.long) do walk_block(sb) end
+    end
+    if b.content then for _, sb in ipairs(b.content) do walk_block(sb) end end
+  elseif b.t == "Table" then
+    tab = tab + 1
+    local number = item_number(tab)
+    if b.identifier and b.identifier ~= "" then reference_numbers[b.identifier] = number end
+    local prefix = "表" .. number .. " "
+    if b.caption and b.caption.long then
+      b.caption.long = prepend_caption(b.caption.long, prefix)
+      for _, sb in ipairs(b.caption.long) do walk_block(sb) end
+    elseif b.caption and type(b.caption) == "table" then
+      b.caption = walk_inlines(prepend_inlines(b.caption, prefix))
+    end
+  elseif b.t == "BlockQuote" or b.t == "Div" then
+    if b.content then for _, sb in ipairs(b.content) do walk_block(sb) end end
+  end
+  return b
+end
+
+function Pandoc(doc)
+  local kept = {}
+  for _, b in ipairs(doc.blocks) do
+    table.insert(kept, walk_block(b))
+  end
+  doc.blocks = kept
+  return doc:walk {
+    Link = function(el)
+      local ref = el.attributes["reference"] or ""
+      local rtype = el.attributes["reference-type"] or ""
+      if (rtype == "ref" or rtype == "eqref") and reference_numbers[ref] then
+        el.content = {pandoc.Str(reference_numbers[ref])}
+      end
+      return el
+    end
+  }
+end
+"""
+
+
+def _run_cmd(cmd: list[str], cwd: Path) -> None:
+    res = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    if res.returncode != 0:
+        raise RuntimeError(f"命令失败（exit {res.returncode}）: {' '.join(cmd)}\n{res.stdout[-2000:]}")
+
+
+def convert_tex_to_docx(
+    tex_path: Path,
+    out_docx: Path,
+    template_path: Path | None = None,
+    bib_path: Path | None = None,
+    csl_path: Path | None = None,
+    with_pdf: bool = False,
+    pdf_out: Path | None = None,
+    cn_heading: bool = True,
+    toc: bool = True,
+    polish: bool = True,
+    pandoc_exe: str | None = None,
+) -> dict[str, int]:
+    pandoc = pandoc_exe or shutil.which("pandoc")
+    if not pandoc:
+        raise RuntimeError("未找到 pandoc 可执行文件（请在容器内运行或通过 --pandoc 指定）")
+    if template_path is not None:
+        missing, _ = check_template(template_path)
+        if missing:
+            print(f"[WARN] 样式模板缺少以下样式（将回退默认值）: {missing}")
+
+    if with_pdf and pdf_out is not None:
+        track = os.environ.get("AI_TRACK", "").strip()
+        tmp_base = tex_path.resolve().parent.parent / ".ai-tmp"
+        tmp_tex_dir = (tmp_base / track / "tex_build") if track else (tmp_base / "tex_build")
+        tmp_tex_dir.mkdir(parents=True, exist_ok=True)
+        latexmk = shutil.which("latexmk")
+        if latexmk:
+            _run_cmd(
+                [latexmk, "-xelatex", "-interaction=nonstopmode", f"-output-directory={tmp_tex_dir}", tex_path.name],
+                cwd=tex_path.parent,
+            )
+        else:
+            xelatex = shutil.which("xelatex")
+            if not xelatex:
+                raise RuntimeError("未找到 latexmk 或 xelatex，无法编译 PDF")
+            _run_cmd([xelatex, "-interaction=nonstopmode", f"-output-directory={tmp_tex_dir}", tex_path.name], cwd=tex_path.parent)
+            _run_cmd([xelatex, "-interaction=nonstopmode", f"-output-directory={tmp_tex_dir}", tex_path.name], cwd=tex_path.parent)
+        built_pdf = tmp_tex_dir / f"{tex_path.stem}.pdf"
+        if not built_pdf.is_file():
+            raise RuntimeError(f"PDF 编译完成但未找到产物: {built_pdf}")
+        pdf_out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(built_pdf), str(pdf_out))
+
+    with tempfile.TemporaryDirectory(prefix="tex_to_docx_") as td:
+        td_path = Path(td)
+        lua_path = td_path / "format_lua.lua"
+        lua_src = LUA_FILTER.replace("__ENABLE_CN_HEADING__", "true" if cn_heading else "false")
+        lua_path.write_text(lua_src, encoding="utf-8")
+        stage_docx = td_path / "stage.docx"
+
+        cmd = [pandoc, str(tex_path), "-f", "latex", "-t", "docx"]
+        if toc:
+            cmd.append("--toc")
+        if bib_path is not None and bib_path.is_file():
+            cmd.extend(["--citeproc", "--bibliography", str(bib_path)])
+        if csl_path is not None and csl_path.is_file():
+            cmd.extend(["--csl", str(csl_path)])
+        if template_path is not None:
+            cmd.extend(["--reference-doc", str(template_path)])
+        cmd.extend(["--lua-filter", str(lua_path), "-o", str(stage_docx)])
+        _run_cmd(cmd, cwd=tex_path.parent)
+        if polish:
+            return finalize_docx(stage_docx, out_docx)
+        out_docx.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(stage_docx, out_docx)
+        return {}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="LaTeX -> Word (.docx) 转换编排工具")
+    ap.add_argument("--tex", type=Path, required=True, help="输入 LaTeX 主文件")
+    ap.add_argument("--out", type=Path, help="输出 .docx 路径（覆盖 --outdir/--name）")
+    ap.add_argument("--outdir", type=Path, default=Path("deliverables"), help="输出目录（默认 deliverables/）")
+    ap.add_argument("--name", help="输出文件名前缀（默认当前北京时间 YYYYMMDD-HHMMSS）")
+    ap.add_argument("--template", type=Path, help="可选：Pandoc 样式参考模板 .docx")
+    ap.add_argument("--bib", type=Path, help="可选：参考文献库 .bib")
+    ap.add_argument("--csl", type=Path, help="可选：引用样式 .csl")
+    ap.add_argument("--with-pdf", action="store_true", help="同时编译输出 PDF（临时文件放 .ai-tmp/）")
+    ap.add_argument("--no-cn-heading", action="store_true", help="关闭 Lua filter 自动中文标题编号")
+    ap.add_argument("--no-toc", action="store_true", help="不自动生成目录")
+    ap.add_argument("--no-polish", action="store_true", help="跳过 docx_polish 后处理精修")
+    ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在输出文件")
+    ap.add_argument("--pandoc", help="显式指定 pandoc 可执行文件路径")
+    args = ap.parse_args()
+
+    stamp = args.name or datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
+    out_docx = args.out or (args.outdir / f"{stamp}_{args.tex.stem}.docx")
+    pdf_out = args.outdir / f"{stamp}_{args.tex.stem}.pdf"
+    if not args.overwrite and out_docx.exists():
+        print(f"[FAIL] 输出文件已存在（传 --overwrite 允许覆盖）: {out_docx}", file=sys.stderr)
+        return 1
+
+    tpl_path = args.template.resolve() if args.template else None
+    if tpl_path is None:
+        tpl_names = ("样式模板.docx", "style.docx")
+        cand_dirs = (Path("docs/templates"), args.tex.resolve().parent.parent / "docs" / "templates")
+        for d in cand_dirs:
+            for nm in tpl_names:
+                cand = d / nm
+                if cand.is_file():
+                    tpl_path = cand.resolve()
+                    print(f"[INFO] 自动加载样式模板: {tpl_path}")
+                    break
+            if tpl_path is not None:
+                break
+
+    stats = convert_tex_to_docx(
+        tex_path=args.tex.resolve(),
+        out_docx=out_docx.resolve(),
+        template_path=tpl_path,
+        bib_path=args.bib.resolve() if args.bib else None,
+        csl_path=args.csl.resolve() if args.csl else None,
+        with_pdf=args.with_pdf,
+        pdf_out=pdf_out.resolve() if args.with_pdf else None,
+        cn_heading=not args.no_cn_heading,
+        toc=not args.no_toc,
+        polish=not args.no_polish,
+        pandoc_exe=args.pandoc,
+    )
+    problems = audit_ooxml(out_docx)
+    print(f"[OK] 生成完成 -> {out_docx}: {stats}")
+    if problems:
+        print(f"[FAIL] OOXML 体检发现 {len(problems)} 处问题: {problems[:5]}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

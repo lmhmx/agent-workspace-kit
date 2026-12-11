@@ -1,0 +1,15 @@
+# 临时目录
+.ai-tmp/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+
+# 外部工具运行时钩子
+.github/modernize/
+
+# 系统文件
+.DS_Store
+Thumbs.db

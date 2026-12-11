@@ -1,0 +1,111 @@
+{
+  "schema_version": 2,
+  "name": "report-cn",
+  "version": "1.0.0",
+  "requires_kit": ">=0.1.0",
+  "description": "中文技术报告、论文与演示文稿（LaTeX/Word/PPT/PDF）交付与去 AI 化自检能力包",
+  "docker": {
+    "base_layer": {
+      "image": "common-ai-report:0.1",
+      "dockerfile": "docker/Dockerfile.report",
+      "extra_files": [
+        "docker/requirements.report.txt",
+        "docker/entrypoint-fonts.sh"
+      ]
+    },
+    "compose_fragment": "docker/compose.report-cn.yml",
+    "copy_dirs": {
+      "docker/empty_fonts": ".docker/empty_fonts"
+    },
+    "needs_host_fonts": true
+  },
+  "managed_files": {
+    "scripts/render_preview.py": "ai_src/render_preview.py",
+    "scripts/docx_ooxml.py": "ai_src/docx_ooxml.py",
+    "scripts/docx_polish.py": "ai_src/docx_polish.py",
+    "scripts/docx_template.py": "ai_src/docx_template.py",
+    "scripts/tex_to_docx.py": "ai_src/tex_to_docx.py",
+    "scripts/latex_to_omml.py": "ai_src/latex_to_omml.py",
+    "checks/_doc_common.py": "ai_src/lint_checks/_doc_common.py",
+    "checks/terms/general.json": "ai_src/lint_checks/terms/general.json",
+    "checks/check_markdown.py": "ai_src/lint_checks/check_markdown.py",
+    "checks/check_tex.py": "ai_src/lint_checks/check_tex.py",
+    "checks/check_docx.py": "ai_src/lint_checks/check_docx.py",
+    "checks/check_pptx.py": "ai_src/lint_checks/check_pptx.py"
+  },
+  "seed_files": {
+    "specs/specification-技术报告写作与自检规范.md": "ai_docs/topics/specification-技术报告写作与自检规范.md"
+  },
+  "lint_enable": [
+    "markdown",
+    "tex",
+    "docx",
+    "pptx"
+  ],
+  "lint_options": {
+    "ai_terms_level": "warn",
+    "ai_terms_max_count": 2,
+    "term_max_counts": {},
+    "allowed_terms": [],
+    "banned_terms": []
+  },
+  "log_tags": {
+    "report": "技术报告、论文与排版文档（docs/）",
+    "ppt": "汇报演示文稿与专用图表"
+  },
+  "project_requirements": [],
+  "project_apt_packages": [],
+  "gitignore_append": [
+    "# LaTeX 中间产物",
+    "*.aux",
+    "*.fdb_latexmk",
+    "*.fls",
+    "*.log",
+    "*.out",
+    "*.synctex.gz",
+    "*.toc",
+    "*.bbl",
+    "*.blg",
+    "",
+    "# Office 与图片交付产物",
+    "*.docx",
+    "*.xlsx",
+    "*.pptx",
+    "*.doc",
+    "*.ppt",
+    "*.pdf",
+    "*.jpg",
+    "*.jpeg",
+    "*.png",
+    "",
+    "# 保留手工维护的模板、原始参考资料与非代码生成底图（白名单）",
+    "!reference/",
+    "!reference/**",
+    "!docs/templates/",
+    "!docs/templates/**",
+    "!docs/assets/",
+    "!docs/assets/**"
+  ],
+  "agents_b2_append": [
+    "- 中文报告与图表优先使用挂载的宿主机字体（`/usr/local/share/fonts/hostfonts`，XeLaTeX 用 `fontset=windows`）或回退 `Noto CJK`（{{INIT_DATE}}）。",
+    "- 撰写或润色正式报告、摘要、图表文案及 PPT 时，严格执行 `specification-技术报告写作与自检规范.md` 去 AI 化与格式红线（{{INIT_DATE}}）。",
+    "- 报告图与 PPT 图分轨同源（按纵版/16:9 分别脚本绘图，共享同一份基线数据）；研究局限性与待核验项集中单列维护，不散落正文各节末尾（{{INIT_DATE}}）。",
+    "- Word/PPT 交付与预览工具按 `ai_src/TOOLS.md` 索引按需调用（LaTeX->Word、OOXML 精修与审计、OMML 公式、逐页抽检）（{{INIT_DATE}}）。"
+  ],
+  "agents_b4_append": [
+    "- 容器内 `pymupdf` 2.x 导入 `fitz` 会触发 `FutureWarning` → 新脚本统一使用 `import pymupdf`（{{INIT_DATE}}）。",
+    "- Windows 宿主机若用 Word/PowerPoint 打开了 `deliverables/` 文件（存在 `~$` 锁文件），覆盖写入会报错 → 提醒用户先关闭再重试（{{INIT_DATE}}）。",
+    "- 复杂 Word/PPT/PDF 交付件不能仅看命令退出码为 0 → 须经 `render_preview.py` 导出逐页 PNG 抽检排版、公式与图表边界（{{INIT_DATE}}）。"
+  ],
+  "agents_b5_append": [
+    "| 撰写或润色技术报告正文、摘要、图表与汇报 PPT 文案 | [specification-技术报告写作与自检规范](ai_docs/topics/specification-技术报告写作与自检规范.md) |"
+  ],
+  "tools_index_append": [
+    "| 生成可视化 Word 样式模板 | `docx_template.py` | 一键生成含全部 Pandoc 样式示范的 `样式模板.docx`，供在 Word 中直观调样式 | `python ai_src/docx_template.py`（纯标准库） |",
+    "| LaTeX 编译为 Word（含可选 PDF） | `tex_to_docx.py` | Pandoc + 中文编号 Lua filter 转换，并串接 OOXML 精修与审计 | `python ai_src/tex_to_docx.py --tex docs/main.tex`（容器内 pandoc） |",
+    "| 对已有 Word 执行 OOXML 精修 | `docx_polish.py` | 公式居中右编号、表头加粗、补框线、分节页码、清理 U+200B 与子元素排序 | `python ai_src/docx_polish.py deliverables/raw.docx -o deliverables/out.docx`（纯标准库） |",
+    "| 校验 Word 模板与 OOXML 合规 | `docx_ooxml.py` | 检查样式模板缺失项，或审计 `.docx` 子元素顺序与 `tblW` 属性 | `python ai_src/docx_ooxml.py audit deliverables/out.docx`（纯标准库） |",
+    "| 生成 PPT 原生可编辑公式 | `latex_to_omml.py` | 将 LaTeX 数学式转为 PowerPoint 原生 OMML 节点（基于 Pandoc） | `python ai_src/latex_to_omml.py --latex \"E = mc^2\"`（容器内 pandoc） |",
+    "| 导出文档逐页 PNG 抽检 | `render_preview.py` | 将 `.docx`/`.pptx`/`.pdf` 转为逐页 PNG 供视觉核验 | `python ai_src/render_preview.py deliverables/out.docx`（LibreOffice + pdftoppm） |"
+  ]
+}

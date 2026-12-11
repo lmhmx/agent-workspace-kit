@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""声明式基础镜像检查、内容哈希校验、宿主机字体探测、UID/GID 映射与 Docker Compose 多片段编排助手（零第三方依赖）。
+
+用法示例（在项目根目录执行）：
+    python ai_src/docker_ctl.py up
+    python ai_src/docker_ctl.py up --build
+    python ai_src/docker_ctl.py build-base
+    python ai_src/docker_ctl.py add-pkg scikit-learn
+    python ai_src/docker_ctl.py add-pkg --apt graphviz
+    python ai_src/docker_ctl.py down
+    python ai_src/docker_ctl.py status
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable, Mapping
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def detect_host_fonts_dir(
+    system: str | None = None,
+    env: Mapping[str, str] | None = None,
+    exists_fn: Callable[[str], bool] | None = None,
+) -> str:
+    """自动探测宿主机字体目录；未命中时安全回退至 ./empty_fonts。"""
+    sys_name = system or platform.system()
+    env_map = env if env is not None else os.environ
+    exists = exists_fn or (lambda p: Path(p).is_dir())
+
+    candidates: list[str] = []
+    if sys_name == "Windows":
+        win_dir = env_map.get("WINDIR", "C:/Windows").replace("\\", "/").rstrip("/")
+        candidates.extend([f"{win_dir}/Fonts", "C:/Windows/Fonts"])
+    elif sys_name == "Darwin":
+        candidates.extend(["/Library/Fonts", "/System/Library/Fonts"])
+    elif sys_name == "Linux":
+        candidates.extend(["/mnt/c/Windows/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"])
+
+    seen: set[str] = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if exists(cand):
+            return cand
+    return "./empty_fonts"
+
+
+def detect_host_uid_gid(system: str | None = None) -> tuple[int, int]:
+    """在 Linux / macOS 宿主机探测当前 UID/GID，避免容器产物变成 root 属主；Windows 返回 (0, 0)。"""
+    sys_name = system or platform.system()
+    if sys_name in ("Linux", "Darwin") and hasattr(os, "getuid") and hasattr(os, "getgid"):
+        return int(os.getuid()), int(os.getgid())
+    return 0, 0
+
+
+def read_docker_env(root: Path) -> dict[str, str]:
+    """读取 .docker/.env 中的键值对（忽略注释与空行）。"""
+    env_path = root / ".docker" / ".env"
+    result: dict[str, str] = {}
+    if not env_path.is_file():
+        return result
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        result[k.strip()] = v.strip()
+    return result
+
+
+def write_docker_env(
+    root: Path,
+    fonts_dir: str | None = None,
+    uid_gid: tuple[int, int] | None = None,
+) -> Path:
+    """将自动探测变量合并写入 .docker/.env，保留用户手动配置的 APT_MIRROR / PIP_INDEX_URL 等变量。"""
+    env_path = root / ".docker" / ".env"
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    data = read_docker_env(root)
+    if fonts_dir is not None:
+        data["HOST_FONTS_DIR"] = fonts_dir
+    if uid_gid is not None:
+        data["HOST_UID"] = str(uid_gid[0])
+        data["HOST_GID"] = str(uid_gid[1])
+    lines = ["# AUTO-GENERATED/UPDATED by docker_ctl.py / create_project.py (machine-local, gitignored)"]
+    for k, v in data.items():
+        lines.append(f"{k}={v}")
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return env_path
+
+
+def discover_compose_files(root: Path) -> list[Path]:
+    """按基础层 -> 能力包片段（按 kit_manifest 顺序） -> compose.local.yml 顺序发现 Compose 文件。"""
+    docker_dir = root / ".docker"
+    files: list[Path] = []
+    main_compose = docker_dir / "docker-compose.yml"
+    if main_compose.is_file():
+        files.append(main_compose)
+
+    pack_order: list[str] = []
+    manifest_path = root / "ai_docs" / "kit_manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            pack_order = list(manifest.get("packs", {}).keys())
+        except Exception:
+            pack_order = []
+
+    seen: set[Path] = set()
+    for pname in pack_order:
+        frag = docker_dir / f"compose.{pname}.yml"
+        if frag.is_file() and frag not in seen:
+            files.append(frag)
+            seen.add(frag)
+
+    for frag in sorted(docker_dir.glob("compose.*.yml")):
+        if frag.name == "compose.local.yml" or frag in seen:
+            continue
+        files.append(frag)
+        seen.add(frag)
+
+    local_compose = docker_dir / "compose.local.yml"
+    if local_compose.is_file():
+        files.append(local_compose)
+    return files
+
+
+def compose_needs_host_fonts(root: Path) -> bool:
+    for cp in discover_compose_files(root):
+        if "HOST_FONTS_DIR" in cp.read_text(encoding="utf-8"):
+            return True
+    return False
+
+
+def load_base_stack(root: Path) -> list[dict]:
+    stack_path = root / ".docker" / "base" / "stack.json"
+    if not stack_path.is_file():
+        return []
+    data = json.loads(stack_path.read_text(encoding="utf-8"))
+    return list(data.get("layers", []))
+
+
+def lock_filename_for_layer(layer: dict) -> str:
+    df_name = Path(str(layer.get("dockerfile", "Dockerfile.base"))).name
+    stem = df_name.split(".", 1)[-1] if "." in df_name else df_name
+    return f"requirements.{stem}.lock"
+
+
+def compute_layer_hash(base_dir: Path, layer: dict) -> str:
+    """计算基础镜像层的规范化内容 SHA-256（前 8 位），用于检测 Dockerfile/依赖漂移。"""
+    h = hashlib.sha256()
+    rel_files: list[str] = []
+    if layer.get("dockerfile"):
+        rel_files.append(str(layer["dockerfile"]))
+    for extra in layer.get("extra_files", []):
+        rel_files.append(Path(str(extra)).name)
+    lock_name = lock_filename_for_layer(layer)
+    if (base_dir / lock_name).is_file() and lock_name not in rel_files:
+        rel_files.append(lock_name)
+
+    for fname in sorted(dict.fromkeys(rel_files)):
+        fp = base_dir / fname
+        h.update(fname.encode("utf-8"))
+        h.update(b"\0")
+        if fp.is_file():
+            normalized = fp.read_text(encoding="utf-8").replace("\r\n", "\n")
+            h.update(normalized.encode("utf-8"))
+        h.update(b"\0")
+    return h.hexdigest()[:8]
+
+
+def _build_arg_flags(root: Path) -> list[str]:
+    env_data = read_docker_env(root)
+    flags: list[str] = []
+    for key in ("APT_MIRROR", "PIP_INDEX_URL"):
+        if key in env_data:
+            flags.extend(["--build-arg", f"{key}={env_data[key]}"])
+        elif key in os.environ:
+            flags.extend(["--build-arg", f"{key}={os.environ[key]}"])
+    return flags
+
+
+def ensure_base_images(root: Path, force_rebuild: bool = False) -> int:
+    layers = load_base_stack(root)
+    base_dir = root / ".docker" / "base"
+    build_args = _build_arg_flags(root)
+    for layer in layers:
+        image = layer["image"]
+        dockerfile = base_dir / layer["dockerfile"]
+        expected_hash = compute_layer_hash(base_dir, layer)
+        if not force_rebuild:
+            chk = subprocess.run(
+                ["docker", "image", "inspect", "--format", '{{index .Config.Labels "template.content_hash"}}', image],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if chk.returncode == 0:
+                actual_hash = chk.stdout.strip()
+                if actual_hash == expected_hash:
+                    print(f"[INFO] 共用基础镜像已就绪: {image} (hash={expected_hash})")
+                    continue
+                print(
+                    f"[WARN] 共用基础镜像 {image} 内容哈希不一致"
+                    f"（现存={actual_hash or '无'}，预期={expected_hash}），将自动重建..."
+                )
+        if not dockerfile.is_file():
+            print(f"[FAIL] 缺少基础镜像 Dockerfile: {dockerfile}", file=sys.stderr)
+            return 1
+        hashed_tag = f"{image}-{expected_hash}"
+        print(f"[INFO] 正在构建共用基础镜像 {image} (tag={hashed_tag}, 来自 {dockerfile.name})...")
+        cmd = [
+            "docker", "build",
+            "-f", str(dockerfile),
+            "-t", image,
+            "-t", hashed_tag,
+            "--label", f"template.content_hash={expected_hash}",
+            *build_args,
+            str(base_dir),
+        ]
+        res = subprocess.run(cmd, cwd=str(root), check=False)
+        if res.returncode != 0:
+            return res.returncode
+    return 0
+
+
+def _compose_cmd(root: Path, *extra: str) -> list[str]:
+    cmd = ["docker", "compose"]
+    compose_files = discover_compose_files(root)
+    if not compose_files:
+        compose_files = [root / ".docker" / "docker-compose.yml"]
+    for cf in compose_files:
+        cmd.extend(["-f", str(cf)])
+    env_path = root / ".docker" / ".env"
+    if env_path.is_file():
+        cmd.extend(["--env-file", str(env_path)])
+    cmd.extend(extra)
+    return cmd
+
+
+def add_packages(root: Path, packages: list[str], is_apt: bool = False) -> tuple[Path, list[str]]:
+    target = root / ".docker" / ("apt-packages.txt" if is_apt else "requirements.txt")
+    existing_lines = target.read_text(encoding="utf-8").splitlines() if target.is_file() else []
+    existing_pkgs = {
+        line.strip()
+        for line in existing_lines
+        if line.strip() and not line.strip().startswith("#")
+    }
+    added: list[str] = []
+    for raw in packages:
+        pkg = raw.strip()
+        if not pkg or pkg in existing_pkgs:
+            continue
+        existing_pkgs.add(pkg)
+        existing_lines.append(pkg)
+        added.append(pkg)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(existing_lines) + "\n", encoding="utf-8", newline="\n")
+    return target, added
+
+
+def _cmd_detect(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    fonts_dir = detect_host_fonts_dir()
+    uid_gid = detect_host_uid_gid()
+    print(f"HOST_FONTS_DIR={fonts_dir}")
+    print(f"HOST_UID={uid_gid[0]} HOST_GID={uid_gid[1]}")
+    if args.write_env:
+        env_path = write_docker_env(root, fonts_dir=fonts_dir, uid_gid=uid_gid)
+        print(f"[OK] 已写入 {env_path}")
+    return 0
+
+
+def _cmd_build_base(args: argparse.Namespace) -> int:
+    return ensure_base_images(args.root.resolve(), force_rebuild=True)
+
+
+def _cmd_freeze_base(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    layers = load_base_stack(root)
+    if not layers:
+        print("[FAIL] .docker/base/stack.json 未定义任何基础镜像层", file=sys.stderr)
+        return 1
+    target_layers = layers if args.all else [layers[-1]]
+    base_dir = root / ".docker" / "base"
+    for layer in target_layers:
+        image = layer["image"]
+        lock_path = base_dir / lock_filename_for_layer(layer)
+        res = subprocess.run(
+            ["docker", "run", "--rm", image, "pip", "freeze"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            print(f"[FAIL] 无法从镜像 {image} 导出 pip freeze: {res.stderr.strip()}", file=sys.stderr)
+            return res.returncode or 1
+        lines = [
+            f"# AUTO-GENERATED by docker_ctl.py freeze-base from {image}",
+            *[l.strip() for l in res.stdout.splitlines() if l.strip()],
+        ]
+        lock_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        print(f"[OK] 已导出依赖锁文件: {lock_path.relative_to(root)}")
+    return 0
+
+
+def _cmd_up(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    rc = ensure_base_images(root, force_rebuild=False)
+    if rc != 0:
+        return rc
+    fonts_dir = detect_host_fonts_dir() if compose_needs_host_fonts(root) else None
+    uid_gid = detect_host_uid_gid()
+    env_path = write_docker_env(root, fonts_dir=fonts_dir, uid_gid=uid_gid)
+    if fonts_dir:
+        print(f"[INFO] 探测字体目录: {fonts_dir} -> {env_path}")
+
+    if args.build:
+        build_cmd = _compose_cmd(root, "build", *_build_arg_flags(root))
+        b_res = subprocess.run(build_cmd, cwd=str(root), check=False)
+        if b_res.returncode != 0:
+            return b_res.returncode
+    return subprocess.run(_compose_cmd(root, "up", "-d"), cwd=str(root), check=False).returncode
+
+
+def _cmd_add_pkg(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    target, added = add_packages(root, args.packages, is_apt=args.apt)
+    if added:
+        print(f"[OK] 已写入 {target.relative_to(root)}: {added}")
+    else:
+        print(f"[INFO] 所传包均已存在于 {target.relative_to(root)}")
+    if args.no_build:
+        return 0
+    up_args = argparse.Namespace(root=root, build=True)
+    return _cmd_up(up_args)
+
+
+def _cmd_down(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    return subprocess.run(_compose_cmd(root, "down"), cwd=str(root), check=False).returncode
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    return subprocess.run(_compose_cmd(root, "ps"), cwd=str(root), check=False).returncode
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--root", type=Path, default=ROOT, help="项目根目录（默认当前仓库根目录）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_det = sub.add_parser("detect-fonts", help="探测宿主机字体目录与 UID/GID")
+    p_det.add_argument("--write-env", action="store_true", help="将结果写入 .docker/.env")
+    p_det.set_defaults(func=_cmd_detect)
+
+    sub.add_parser("build-base", help="显式强制重建 .docker/base/stack.json 中的共用基础镜像").set_defaults(func=_cmd_build_base)
+
+    p_frz = sub.add_parser("freeze-base", help="从已构建基础镜像导出 pip freeze 锁文件至 .docker/base/")
+    p_frz.add_argument("--all", action="store_true", help="导出 stack.json 中的全部基础镜像层（默认仅顶层）")
+    p_frz.set_defaults(func=_cmd_freeze_base)
+
+    p_up = sub.add_parser("up", help="确保基础镜像就绪并启动本项目容器")
+    p_up.add_argument("--build", action="store_true", help="增量重建本项目镜像后启动")
+    p_up.set_defaults(func=_cmd_up)
+
+    p_add = sub.add_parser("add-pkg", help="追加项目增量依赖并重建本项目容器")
+    p_add.add_argument("packages", nargs="+", help="待追加的 Python 包名或 APT 软件名")
+    p_add.add_argument("--apt", action="store_true", help="写入 .docker/apt-packages.txt（默认写入 requirements.txt）")
+    p_add.add_argument("--no-build", action="store_true", help="仅写入清单，暂不重建容器")
+    p_add.set_defaults(func=_cmd_add_pkg)
+
+    sub.add_parser("down", help="停止并移除容器").set_defaults(func=_cmd_down)
+    sub.add_parser("status", help="查看容器状态").set_defaults(func=_cmd_status)
+    return ap
+
+
+def main() -> int:
+    ap = build_parser()
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,25 @@
+# AI 临时目录
+.ai-tmp/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+
+# 敏感配置与密钥兜底
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# 机器本地容器环境变量与局部编排覆写
+.docker/.env
+.docker/compose.local.yml
+
+# Office 临时锁文件 & 系统文件
+~$*
+.DS_Store
+Thumbs.db
