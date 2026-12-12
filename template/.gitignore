@@ -24,6 +24,7 @@ secrets/
 # 机器本地容器环境变量与局部编排覆写
 .docker/.env
 .docker/compose.local.yml
+.docker/compose.override.yml
 compose.local.yml
 compose.override.yml
 docker-compose.override.yml

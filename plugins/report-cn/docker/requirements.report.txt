@@ -1,0 +1,28 @@
+# Docker Image: common-ai-report:0.6 (aligned with template 0.6.x)
+# 仅改规范/脚本（PATCH）复用当前镜像；新增或升级此公共层依赖时须递增 MINOR（如 0.6.0 / common-ai-report:0.6）。
+
+# Office & Document Processing
+python-docx
+python-pptx
+docxtpl
+openpyxl
+xlsxwriter
+xlrd
+
+# PDF, SVG & Image Processing
+pymupdf
+pypdf
+pdfplumber
+reportlab
+pdf2image
+pillow
+CairoSVG
+
+# Parsing, Templates & Markdown
+lxml
+beautifulsoup4
+defusedxml
+Jinja2
+markdown
+mistune
+pandocfilters

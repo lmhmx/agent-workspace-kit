@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,t
 # Allow Git operations on bind-mounted /workspace without dubious ownership errors
 RUN git config --system safe.directory '*'
 
-# Composable entrypoint directory for multi-pack startup hooks
+# Composable entrypoint directory for plugin startup hooks
 RUN mkdir -p /etc/kit-entrypoint.d && \
     printf '#!/bin/sh\nset -eu\nfor f in /etc/kit-entrypoint.d/*.sh; do\n  [ -r "$f" ] && sh "$f" || true\ndone\nexec "$@"\n' > /usr/local/bin/kit-entrypoint.sh && \
     chmod +x /usr/local/bin/kit-entrypoint.sh
@@ -54,4 +54,4 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/kit-entrypoint.sh"]
 CMD ["sleep", "infinity"]
 
-LABEL template.docker_series="0.5"
+LABEL template.docker_series="0.6"

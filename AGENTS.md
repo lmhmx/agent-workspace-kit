@@ -1,14 +1,15 @@
 # AI 项目管理模板维护指南
 
-本仓库是 **AI 项目管理规范与容器化模板产品**（采用“外层维护项目 + 内层通用底座 `template/` + 可选能力包 `packs/`”结构）。此处**不存放具体业务代码或业务数据**。
+本仓库是 **AI 项目管理规范与容器化模板产品**（采用“外层维护项目 + 内层通用底座 `template/` + VS Code 风格自包含插件目录 `plugins/`”结构）。此处**不存放具体业务代码或业务数据**。
 
 ## 1. 权限与角色边界
 
-- **维护者视角**：与派生后的业务项目不同，在本仓库中 **AI 被允许**按用户指令修改 `template/`（含 `AGENTS.md` 的 `Part A 🔒`）与 `packs/` 下的全部文件。
-- **职责隔离**：外层维护工作与业务项目运行容器完全解耦；回归测试 `tests/test_template.py` 仅使用宿主机 Python 标准库运行，不耦合 Docker。派生项目采用根目录 `compose.yml` + 原生 `docker compose`（无 `docker_ctl.py` / `stack.json`），支持可选 `--container` / `--devcontainer`、4 个默认关闭（`default: false`）的能力包（`sci-compute`、`report-cn`、`parallel`、`changelog`）、按需 `.agents/skills/*/SKILL.md` 技能路由，以及可见 `ai_src/` & `ai_docs/` + 隐藏清单 `ai_docs/.kit-manifest.json`。
-- **不污染载荷**：任何面向模板自身的架构说明、决策记录、演进日志与测试脚本，一律放在外层目录，禁止写入 `template/` 或 `packs/`。
-- **低耦合与渐进式披露**：`template/ai_src/` 与 `packs/*/scripts/` 坚持单职责低耦合拆分，并通过 `template/ai_src/TOOLS.md` + `--help` 分层索引，避免 AI 预读全部脚本源码。
-- **默认闭合（fail-closed）与编码一致**：受管门禁在关键文件缺失、配置损坏或 Git 异常时必须显式阻断或告警，严禁静默放行；子进程与 JSON/IO 统一显式使用 `utf-8` / `utf-8-sig`。
+- **维护者视角**：与派生后的业务项目不同，在本仓库中 **AI 被允许**按用户指令修改 `template/`（含 `AGENTS.md` 的 `Part A 🔒`）与 `plugins/` 下的全部文件。
+- **职责隔离**：外层维护工作与业务项目运行容器完全解耦；纯标准库回归测试拆分至 `tests/test_governance.py`、`tests/test_plugins.py`、`tests/test_report_cn.py`、`tests/test_project_lifecycle.py`（由 `tests/test_template.py` 聚合兼容运行，不耦合 Docker），另提供可选 `tests/test_docker_smoke.py`。派生项目根目录保持极简 3 文件（`AGENTS.md`、`README.md`、`.gitignore`），容器编排与机器本机环境全量收拢至 `.docker/`（`.docker/compose.yml` 顶层 `name:` 防撞名、`box` 不硬编码 `image:`、`.docker/Dockerfile.dockerignore` 严格白名单自动汇总 `ai_plugins/*/{requirements.txt,apt-packages.txt}`、`.docker/.env` 存本机参数与 `DOCKER_TARGET=local|remote-ssh`、重型插件走独立 sidecar `include: ../ai_plugins/<id>/...`）；提供可选 `--devcontainer`、底座通用钩子事件总线 `ai_src/hook_bus.py`、单一真源插件运行时 `ai_src/lint_checks/_plugin_runtime.py`、5 个自包含可选插件（`sci-compute`、`report-cn`、`changelog`、`agent-hooks`、`remote-docker`，遵循 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)）、零侵入 `AGENTS.md`/`TOOLS.md`（通过 `.agents/skills/<id>/SKILL.md` 薄桩与 `lint.py --brief`/`--tools` 动态懒加载），以及 `ai_docs/.kit-manifest.json`（`schema_version: 2`）。
+- **模块化引擎与统一 CLI**：派生/升级/插件核心位于纯标准库包 `scripts/kit/`（`common.py`、`plugins.py` 单源复用 `template/ai_src/lint_checks/_plugin_runtime.py`、`migrations.py`、`creator.py`、`upgrader.py` Plan-Apply 单一真源、`cli.py`），通过 `pyproject.toml` 暴露零依赖 `awkit` 短命令 CLI（`init`/`upgrade`/`check`/`scan`/`doctor`/`plugin list|new|add|remove|validate|sync`），并保留 `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py` 薄垫片。
+- **不污染载荷**：任何面向模板自身的架构说明、决策记录、演进日志与测试脚本，一律放在外层目录，禁止写入 `template/` 或 `plugins/`。
+- **低耦合与渐进式披露**：`template/ai_src/` 与 `plugins/*/scripts/` 坚持单职责低耦合拆分；AI 默认不预读插件内容，按 `lint.py --brief`、`--tools` 与 `.agents/skills/` 薄桩按需进入对应 `ai_plugins/<id>/SKILL.md`。
+- **默认闭合（fail-closed）与编码一致**：受管门禁在关键文件缺失、插件契约违背、配置损坏、非法 hook JSON 或 Git 异常时必须显式阻断或告警，严禁静默放行；子进程与 JSON/IO 统一显式使用 `utf-8` / `utf-8-sig`。
 
 ## 2. 架构联动修改矩阵
 
@@ -16,29 +17,32 @@
 
 | 修改位置 | 必须同步核查的联动点 |
 |---|---|
-| `template/AGENTS.md`（B1 字段、Part A 标记块、插槽或占位符） | `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`packs/*/pack.json`、`template/ai_src/lint_checks/check_governance.py` |
-| `packs/changelog/seed/log_schema.json` 或日志格式 | `packs/changelog/scripts/log_tool.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`packs/*/pack.json` |
-| `template/compose.yml`、`template/.docker/`、`packs/*/docker/` 或 `--devcontainer` | `template/README.md`、`template/AGENTS.md`、`scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`tests/test_template.py` |
-| `packs/*/skills/` 或 `.agents/skills/*/SKILL.md` 技能路由 | `packs/*/pack.json`、`template/ai_src/lint_checks/check_governance.py`、`template/ai_docs/lint_config.json`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`tests/test_template.py` |
-| `packs/report-cn/checks/terms/general.json` 或写作规范 | `packs/report-cn/specs/specification-*.md`、`packs/report-cn/checks/_doc_common.py` |
-| `template/AGENTS.md` 文首模板基线版本号 | `template/compose.yml`、`template/.docker/base/*`、`packs/*/docker/*`、`packs/*/pack.json`、`tests/test_template.py` |
-| `template/ai_src/` 或 `packs/*/scripts/` 工具增删或 CLI 变更 | `template/ai_src/TOOLS.md`、`scripts/kit_common.py`、`packs/*/pack.json`、外层 `AGENTS.md` / `README.md`、`template/README.md`、`tests/test_template.py` |
+| `template/AGENTS.md`（B1 字段、Part A 标记块或占位符） | `scripts/kit/common.py`、`scripts/kit/creator.py`、`scripts/kit/upgrader.py`、`template/ai_src/lint_checks/check_governance.py` |
+| `PLUGIN_CONTRACT.md` 或 `plugins/*/plugin.json` 契约 | `template/ai_src/lint_checks/_plugin_runtime.py`、`scripts/kit/plugins.py`、`template/ai_src/lint.py`、`template/ai_src/lint_checks/check_governance.py`、`tests/test_plugins.py` |
+| `plugins/changelog/seed/log_schema.json` 或日志格式 | `plugins/changelog/scripts/log_tool.py`、`scripts/kit/creator.py`、`scripts/kit/plugins.py`、`plugins/*/plugin.json` |
+| `template/.docker/compose.yml`、`template/.docker/Dockerfile.dockerignore`、`template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/` 或 `--devcontainer` | `template/README.md`、`template/AGENTS.md`、`scripts/kit/common.py`、`scripts/kit/plugins.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
+| `template/ai_src/hook_bus.py`、`plugins/agent-hooks/` 或 `plugins/remote-docker/` 运行时护栏与钩子协议 | `PLUGIN_CONTRACT.md`、`plugins/agent-hooks/`、`plugins/remote-docker/`、`tests/test_plugins.py` |
+| `plugins/report-cn/checks/terms/general.json` 或写作规范 | `plugins/report-cn/specs/specification-*.md`、`plugins/report-cn/checks/_doc_common.py`、`tests/test_report_cn.py` |
+| `template/AGENTS.md` 文首模板基线版本号 | `pyproject.toml`、`template/.docker/compose.yml`、`template/.docker/*`、`plugins/*/docker/*`、`plugins/*/plugin.json`、`tests/test_governance.py`、`tests/test_project_lifecycle.py` |
+| `scripts/kit/`、`pyproject.toml` 或兼容垫片 | `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`.github/workflows/ci.yml`、外层 `AGENTS.md` / `README.md`、`tests/test_project_lifecycle.py` |
+| `template/ai_src/` 或 `plugins/*/scripts/` 工具增删或 CLI 变更 | `template/ai_src/TOOLS.md`、`plugins/*/plugin.json`、外层 `AGENTS.md` / `README.md`、`template/README.md`、`tests/` 对应测试模块 |
 
-> **版本粒度约定**：修订号 `PATCH`（如 `0.1.0` → `0.1.1`）仅改文档或脚本时复用 `0.1` 系列共用镜像；修改 `.docker/base/` 或 `packs/*/docker/` 时递增 `MINOR`（如 `0.2.0`）并同步 `docker_series`（`0.2`）。
+> **版本粒度约定**：修订号 `PATCH`（如 `0.6.0` → `0.6.1`）仅改文档或脚本时复用 `0.6` 系列共用镜像并同步 `pyproject.toml` 版本号；修改 `.docker/base/` 或 `plugins/*/docker/` 时递增 `MINOR`（如 `0.7.0`）并同步 `docker_series`（`0.7`）。
 
 ## 3. 验收与交接规范
 
-1. **回归门禁**：每次修改 `template/`、`packs/` 或 `scripts/` 后，必须运行并确认全通过：
+1. **回归门禁**：每次修改 `template/`、`plugins/` 或 `scripts/` 后，必须运行并确认全通过：
    ```powershell
    python tests/test_template.py -v
+   python -m scripts.kit.cli plugin list
    ```
 2. **模板基线自检**：确认通用底座自身可过基线体检：
    ```powershell
    python template/ai_src/lint.py
    ```
-3. **决策与日志记账**：实质性架构调整或功能变更，须追加记录至外层 `ai_docs/decisions.md`（编号按当前末尾顺延，每条 ≤ 5 行），并调用 `packs/changelog/scripts/log_tool.py`（注意 `--root` 须置于子命令之前）写入外层 `ai_docs/events.jsonl`：
+3. **决策与日志记账**：实质性架构调整或功能变更，须追加记录至外层 `ai_docs/decisions.md`（编号按当前末尾顺延，每条 ≤ 5 行），并调用 `plugins/changelog/scripts/log_tool.py`（注意 `--root` 须置于子命令之前）写入外层 `ai_docs/events.jsonl`：
    ```powershell
-   python packs/changelog/scripts/log_tool.py --root . add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"
+   python plugins/changelog/scripts/log_tool.py --root . add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"
    ```
 
 ## 4. 安全与 Git 规范
@@ -50,9 +54,11 @@
 
 | 用途 | 路径 |
 |---|---|
-| 体系总览、壳核结构、能力包与派生指南 | [README.md](README.md) |
+| 体系总览、壳核结构、自包含插件与派生指南 | [README.md](README.md) |
+| 插件契约 v1 规范与第三方插件开发指南 | [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md) |
 | 关键架构决策账本 | [ai_docs/decisions.md](ai_docs/decisions.md) |
 | 模板演进变更日志（自动视图 / 词表） | [ai_docs/changelog.md](ai_docs/changelog.md) / [ai_docs/log_schema.json](ai_docs/log_schema.json) |
-| 新项目一键派生 / 升级脚本 | [create_project.py](scripts/create_project.py) / [upgrade_project.py](scripts/upgrade_project.py) |
-| 纯标准库回归测试 / 可选容器冒烟 | [tests/test_template.py](tests/test_template.py) / [tests/test_docker_smoke.py](tests/test_docker_smoke.py) |
+| 统一 CLI 与包元数据 | [pyproject.toml](pyproject.toml) / [scripts/kit/cli.py](scripts/kit/cli.py) |
+| 插件引擎 / 派生 / Plan-Apply 升级核心 | [scripts/kit/plugins.py](scripts/kit/plugins.py) / [scripts/kit/creator.py](scripts/kit/creator.py) / [scripts/kit/upgrader.py](scripts/kit/upgrader.py) |
+| 纯标准库回归测试聚合入口 / 可选容器冒烟 | [tests/test_template.py](tests/test_template.py) / [tests/test_docker_smoke.py](tests/test_docker_smoke.py) |
 | 内层通用底座规范载荷 | [template/AGENTS.md](template/AGENTS.md) |

@@ -1,0 +1,10 @@
+# Strict whitelist so `build.context: ..` (project root) stays tiny and cache-friendly
+*
+!.docker/
+!.docker/**
+.docker/.env
+!ai_plugins/
+!ai_plugins/*/
+ai_plugins/*/*
+!ai_plugins/*/requirements.txt
+!ai_plugins/*/apt-packages.txt

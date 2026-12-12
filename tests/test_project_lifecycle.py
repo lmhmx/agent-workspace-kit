@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""v0.6.0 项目派生、Plan-Apply 升级/回滚、内置/第三方插件升级保留、--adopt 与 awkit CLI 回归测试。"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import re
+import shutil
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from _helpers import (
+    CREATE_SCRIPT,
+    PLACEHOLDER_RE,
+    PLUGINS_DIR,
+    REPO_ROOT,
+    UPGRADE_SCRIPT,
+    _awkit,
+    _ensure_scripts_on_path,
+    _run,
+    _snapshot_tree,
+    _tpl_version_and_series,
+)
+
+
+class ProjectLifecycleTests(unittest.TestCase):
+    def test_kit_common_helpers_and_digest_parity(self) -> None:
+        _ensure_scripts_on_path()
+        import kit_common
+        from scripts.kit import common as pkg_common
+
+        self.assertEqual(
+            kit_common.detect_host_fonts_dir(system="Windows", env={"WINDIR": r"D:\Windows"}, exists_fn=lambda p: p == "D:/Windows/Fonts"),
+            "D:/Windows/Fonts",
+        )
+        self.assertEqual(
+            kit_common.detect_host_fonts_dir(system="Linux", env={}, exists_fn=lambda p: p == "/mnt/c/Windows/Fonts"),
+            "/mnt/c/Windows/Fonts",
+        )
+        self.assertEqual(
+            kit_common.detect_host_fonts_dir(system="Linux", env={}, exists_fn=lambda p: p == "/usr/share/fonts"),
+            "/usr/share/fonts",
+        )
+        self.assertEqual(
+            kit_common.detect_host_fonts_dir(system="Darwin", env={}, exists_fn=lambda p: p == "/System/Library/Fonts"),
+            "/System/Library/Fonts",
+        )
+        self.assertEqual(
+            kit_common.detect_host_fonts_dir(system="Linux", env={}, exists_fn=lambda _p: False),
+            "",
+        )
+        self.assertEqual(kit_common.detect_host_uid_gid(system="Windows"), (0, 0))
+
+        self.assertEqual(
+            pkg_common.sanitize_git_remote("https://user:secret@github.com/org/repo.git?token=abc"),
+            "https://github.com/org/repo.git",
+        )
+        self.assertEqual(
+            pkg_common.sanitize_git_remote("git@github.com:org/repo.git"),
+            "git@github.com:org/repo.git",
+        )
+        for local_url in ("C:\\Users\\demo\\repo", "/home/demo/repo", "file:///tmp/repo", "../relative"):
+            self.assertEqual(pkg_common.sanitize_git_remote(local_url), "")
+
+        self.assertEqual(pkg_common.COMPOSE_REL, ".docker/compose.yml")
+        self.assertEqual(pkg_common.DOCKER_ENV_REL, ".docker/.env")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_path = root / ".docker" / ".env"
+            env_path.parent.mkdir(parents=True, exist_ok=True)
+            env_path.write_text('\ufeffAPT_MIRROR="example.org"\nHOST_FONTS_DIR=\'old\'\n', encoding="utf-8")
+            parsed = kit_common.read_docker_env(root)
+            self.assertEqual(parsed["APT_MIRROR"], "example.org")
+            self.assertEqual(parsed["HOST_FONTS_DIR"], "old")
+
+            kit_common.write_docker_env(root, fonts_dir="D:/Fonts", uid_gid=(1000, 1000))
+            self.assertFalse((root / ".env").exists())
+            env_data = kit_common.read_docker_env(root)
+            self.assertEqual(env_data["APT_MIRROR"], "example.org")
+            self.assertEqual(env_data["HOST_FONTS_DIR"], "D:/Fonts")
+            self.assertEqual(env_data["HOST_UID"], "1000")
+            self.assertEqual(env_data["HOST_GID"], "1000")
+            self.assertEqual(kit_common.read_root_env(root), env_data)
+
+            # sha256_dir 忽略 __pycache__ 并规范化 CRLF，与 template/ai_src/lint_checks 一致
+            pdir = root / "sample_plug"
+            (pdir / "__pycache__").mkdir(parents=True)
+            (pdir / "__pycache__" / "junk.pyc").write_bytes(b"pyc")
+            (pdir / "a.txt").write_bytes(b"hello\r\nworld\r\n")
+            d1 = pkg_common.sha256_dir(pdir)
+            (pdir / "a.txt").write_bytes(b"hello\nworld\n")
+            d2 = pkg_common.sha256_dir(pdir)
+            self.assertEqual(d1, d2)
+
+    def test_create_project_base_only_e2e(self) -> None:
+        _ensure_scripts_on_path()
+        from scripts.kit import migrations as kit_migrations
+
+        list_res = _run([sys.executable, str(CREATE_SCRIPT), "--list-plugins"])
+        self.assertEqual(list_res.returncode, 0, msg=list_res.stdout + list_res.stderr)
+        for pid in ("sci-compute", "report-cn", "changelog", "agent-hooks", "remote-docker"):
+            self.assertIn(pid, list_res.stdout)
+        self.assertNotIn("parallel", list_res.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dry_dest = tmp_dir / "dry_proj"
+            dry_res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dry_dest), "--name", "dry_proj", "--dry-run"])
+            self.assertEqual(dry_res.returncode, 0, msg=dry_res.stdout + dry_res.stderr)
+            self.assertFalse(dry_dest.exists())
+
+            self.assertNotEqual(_run([sys.executable, str(CREATE_SCRIPT), "--dest", str(tmp_dir / "bad1"), "--name", "BadName"]).returncode, 0)
+            self.assertNotEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(tmp_dir / "bad2"), "--name", "ok_name", "--plugins", "unknown-plugin"]).returncode,
+                0,
+            )
+            self.assertNotEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(REPO_ROOT.parent), "--name", "badp"]).returncode,
+                0,
+            )
+
+            dest = tmp_dir / "base_proj"
+            ok_res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "base_proj", "--plugins", "none"])
+            self.assertEqual(ok_res.returncode, 0, msg=ok_res.stdout + ok_res.stderr)
+
+            tpl_ver, series = _tpl_version_and_series()
+            # 干净的 3 文件项目根目录：无 compose.yml / .dockerignore / .env 污染
+            root_files = {p.name for p in dest.iterdir() if p.is_file()}
+            self.assertEqual(root_files, {".gitignore", "AGENTS.md", "README.md"}, f"派生项目根目录存在多余文件: {root_files}")
+
+            for rel in ("src", "docs", "reference", "deliverables", "ai_docs/topics", "ai_plugins", ".ai-tmp"):
+                self.assertTrue((dest / rel).is_dir(), f"缺少标准目录: {rel}")
+            self.assertTrue((dest / "reference" / ".gitkeep").is_file())
+            self.assertTrue((dest / "ai_plugins" / ".gitkeep").is_file())
+            self.assertTrue((dest / ".docker" / "compose.yml").is_file())
+            self.assertTrue((dest / ".docker" / "Dockerfile.dockerignore").is_file())
+            self.assertTrue((dest / "ai_src" / "hook_bus.py").is_file())
+            self.assertTrue((dest / "ai_src" / "lint_checks" / "_plugin_runtime.py").is_file())
+
+            for fp in dest.rglob("*"):
+                if not fp.is_file() or "__pycache__" in fp.parts:
+                    continue
+                txt = fp.read_text(encoding="utf-8", errors="ignore")
+                self.assertFalse(PLACEHOLDER_RE.search(txt), f"存在未替换占位符或插槽: {fp}")
+
+            manifest_p = dest / "ai_docs" / ".kit-manifest.json"
+            self.assertTrue(manifest_p.is_file())
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema_version"], 2)
+            self.assertEqual(manifest["kit_version"], tpl_ver)
+            self.assertEqual(manifest["plugins"], {})
+            self.assertEqual(manifest["applied_migrations"], kit_migrations.all_migration_ids())
+            self.assertEqual(manifest["upgrade_status"], "complete")
+            self.assertEqual(manifest["pending_conflicts"], [])
+            self.assertNotIn("container", manifest["project"])
+
+            dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn(f"`v{tpl_ver}`｜基础镜像：`common-ai-base:{series}`", dest_agents)
+            self.assertIn(f"FROM common-ai-base:{series}", (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8"))
+
+            compose_txt = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
+            self.assertIn("name: ${COMPOSE_PROJECT_NAME:-base_proj}", compose_txt)
+            self.assertNotIn("HOST_FONTS_DIR", compose_txt)
+            box_sec = compose_txt.split("\n  box:\n", 1)[1]
+            self.assertIsNone(re.search(r"^\s*image\s*:", box_sec, re.MULTILINE))
+
+            self.assertEqual(_run([sys.executable, str(dest / "ai_src" / "lint.py")]).returncode, 0)
+            brief_data = json.loads(_run([sys.executable, str(dest / "ai_src" / "lint.py"), "--brief", "--json"]).stdout)
+            self.assertTrue(brief_data["ok"])
+            self.assertEqual(brief_data["plugins"], [])
+
+            # 未安装插件的 CLI 参数应由 argparse 拦截
+            self.assertNotEqual(_run([sys.executable, str(dest / "ai_src" / "lint.py"), "--tex", "docs/a.tex"]).returncode, 0)
+
+            # 项目自建 lint_checks/check_custom.py 仍可自治运行
+            (dest / "ai_src" / "lint_checks" / "check_custom.py").write_text(
+                'NAME = "custom"\n'
+                'DESCRIPTION = "自定义检查"\n'
+                'CLI_TRIGGERS = ("custom_flag",)\n'
+                'def register_args(parser):\n'
+                '    parser.add_argument("--custom-flag", default="")\n'
+                'def run(ctx):\n'
+                '    val = getattr(ctx.args, "custom_flag", "")\n'
+                '    return [f"自定义检查触发:{val}"], []\n',
+                encoding="utf-8",
+            )
+            cfg_path = dest / "ai_docs" / "lint_config.json"
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg["enabled"].append("custom")
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            custom_res = _run([sys.executable, str(dest / "ai_src" / "lint.py"), "--only", "custom", "--custom-flag", "abc"])
+            self.assertEqual(custom_res.returncode, 1)
+            self.assertIn("自定义检查触发:abc", custom_res.stdout)
+
+    def test_create_project_plugins_selection_and_tags_guard(self) -> None:
+        _ensure_scripts_on_path()
+        from scripts.kit import plugins as kit_plugins
+
+        builtin = kit_plugins.discover_builtin_plugins()
+        self.assertEqual(kit_plugins.resolve_plugin_specs(None, builtin), [])
+        self.assertEqual(kit_plugins.resolve_plugin_specs(["none"], builtin), [])
+        self.assertEqual(
+            sorted(x[0] for x in kit_plugins.resolve_plugin_specs(["all"], builtin)),
+            ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"],
+        )
+        self.assertEqual(
+            sorted(x[0] for x in kit_plugins.resolve_plugin_specs(["all,-report-cn"], builtin)),
+            ["agent-hooks", "changelog", "remote-docker", "sci-compute"],
+        )
+        with self.assertRaises(ValueError):
+            kit_plugins.resolve_plugin_specs(["none,sci-compute"], builtin)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # --tags 未启用 changelog 时阻断
+            self.assertNotEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(tmp_dir / "bad_tags"), "--name", "bad_tags", "--tags", "foo:bar"]).returncode,
+                0,
+            )
+
+            # --plugins all 装配全部 5 个内置插件、保持干净 3 文件根目录并通过 governance 零告警校验
+            all_dest = tmp_dir / "all_plugs"
+            res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(all_dest), "--name", "all_plugs", "--plugins", "all"])
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            all_root_files = {p.name for p in all_dest.iterdir() if p.is_file()}
+            self.assertEqual(all_root_files, {".gitignore", "AGENTS.md", "README.md"}, f"--plugins all 根目录存在多余文件: {all_root_files}")
+            m = json.loads((all_dest / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(m["plugins"].keys()), ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"])
+            lint_data = json.loads(_run([sys.executable, str(all_dest / "ai_src" / "lint.py"), "--json"]).stdout)
+            self.assertTrue(lint_data["ok"], msg=lint_data)
+            self.assertEqual(lint_data["warnings"], [], msg=lint_data)
+
+            # 重复 --plugins 传参等价于逗号分隔
+            rep_dest = tmp_dir / "rep_plugs"
+            rep_res = _run(
+                [sys.executable, str(CREATE_SCRIPT), "--dest", str(rep_dest), "--name", "rep_plugs", "--plugins", "sci-compute", "--plugins", "report-cn"]
+            )
+            self.assertEqual(rep_res.returncode, 0, msg=rep_res.stdout + rep_res.stderr)
+            rep_m = json.loads((rep_dest / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(rep_m["plugins"].keys()), ["report-cn", "sci-compute"])
+
+    def test_create_project_archive_existing_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dest = tmp_dir / "existing_proj"
+            (dest / "notes").mkdir(parents=True)
+            (dest / ".git").mkdir()
+            (dest / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (dest / "old_script.py").write_text('MSG = "{{PROJECT_NAME}}"\n', encoding="utf-8")
+            (dest / "notes" / "memo.txt").write_text("原有笔记内容\n", encoding="utf-8")
+
+            dry_res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "existing_proj", "--dry-run"])
+            self.assertEqual(dry_res.returncode, 0, msg=dry_res.stdout + dry_res.stderr)
+            self.assertIn("legacy/", dry_res.stdout)
+            self.assertFalse((dest / "legacy").exists())
+
+            cancel_res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "existing_proj"], input_text="n\n")
+            self.assertNotEqual(cancel_res.returncode, 0)
+            self.assertFalse((dest / "legacy").exists())
+
+            eof_res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "existing_proj"], input_text="")
+            self.assertNotEqual(eof_res.returncode, 0)
+            self.assertIn("--archive-existing", eof_res.stdout)
+
+            ok_res = _run(
+                [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "existing_proj", "--plugins", "none"],
+                input_text="y\n",
+            )
+            self.assertEqual(ok_res.returncode, 0, msg=ok_res.stdout + ok_res.stderr)
+            self.assertTrue((dest / ".git" / "HEAD").is_file())
+            self.assertFalse((dest / "legacy" / ".git").exists())
+            self.assertEqual((dest / "legacy" / "old_script.py").read_text(encoding="utf-8"), 'MSG = "{{PROJECT_NAME}}"\n')
+            self.assertIn("legacy/", (dest / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertEqual(_run([sys.executable, str(dest / "ai_src" / "lint.py")]).returncode, 0)
+
+            # 已有 legacy/ 时自动生成带时间戳目录
+            (dest / "extra_new.txt").write_text("新文件\n", encoding="utf-8")
+            re_res = _run(
+                [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "existing_proj", "--plugins", "none", "--archive-existing"]
+            )
+            self.assertEqual(re_res.returncode, 0, msg=re_res.stdout + re_res.stderr)
+            ts_archives = [p for p in dest.iterdir() if p.is_dir() and p.name.startswith("legacy_")]
+            self.assertEqual(len(ts_archives), 1)
+            self.assertTrue((ts_archives[0] / "extra_new.txt").is_file())
+
+            # reserved_archive_names 拒绝 ai_src / ai_plugins / .devcontainer / .agents
+            for bad_arch in ("ai_src", "ai_plugins", ".devcontainer", ".agents"):
+                self.assertNotEqual(
+                    _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(tmp_dir / f"bad_{bad_arch.lstrip('.')}"), "--name", "ab", "--archive-dir", bad_arch]).returncode,
+                    0,
+                )
+
+    def test_upgrade_plan_apply_parity_conflict_force_and_rollback(self) -> None:
+        _ensure_scripts_on_path()
+        import upgrade_project
+        from scripts.kit import common as kit_common
+        from scripts.kit import upgrader as kit_upgrader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dest = tmp_dir / "pa_parity"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "pa_parity", "--plugins", "report-cn"]).returncode,
+                0,
+            )
+
+            # 1) 同步态 --check / --diff 零写入返回 0
+            snap_synced = _snapshot_tree(dest)
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--check"]).returncode, 0)
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--diff"]).returncode, 0)
+            self.assertEqual(_snapshot_tree(dest), snap_synced)
+
+            # 2) 构造落后受管文件（.docker/Dockerfile.dockerignore -> overwrite）+ 本地漂移受管文件（ai_src/lint.py -> conflict）+ 新增 bridges/devcontainer
+            di_rel = ".docker/Dockerfile.dockerignore"
+            di_p = dest / ".docker" / "Dockerfile.dockerignore"
+            di_p.write_text(di_p.read_text(encoding="utf-8") + "# stale-managed\n", encoding="utf-8", newline="\n")
+            manifest_p = dest / "ai_docs" / ".kit-manifest.json"
+            m_obj = json.loads(manifest_p.read_text(encoding="utf-8"))
+            m_obj["managed"][di_rel] = kit_common.sha256_file(di_p)
+            manifest_p.write_text(json.dumps(m_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+            lint_p = dest / "ai_src" / "lint.py"
+            orig_local_lint = lint_p.read_text(encoding="utf-8") + "\n# local-tweak\n"
+            lint_p.write_text(orig_local_lint, encoding="utf-8", newline="\n")
+
+            # TOOLS.md 自定义区追加脚本，升级必须无冲突保留
+            tools_p = dest / "ai_src" / "TOOLS.md"
+            tools_p.write_text(tools_p.read_text(encoding="utf-8") + "| 自定义 | `my_helper.py` | 业务辅助 | `python ai_src/my_helper.py` |\n", encoding="utf-8")
+
+            snap_drifted = _snapshot_tree(dest)
+            plan = kit_upgrader.plan_upgrade(dest, bridges_raw="claude", devcontainer=True)
+            diff_text = "".join(kit_upgrader.format_upgrade_diffs(plan))
+            cli_diff = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--bridges", "claude", "--devcontainer", "--diff"])
+            self.assertEqual(cli_diff.returncode, 0, msg=cli_diff.stdout + cli_diff.stderr)
+            self.assertEqual(_snapshot_tree(dest), snap_drifted)
+            for hdr in (f"+++ b/{di_rel}", "+++ b/CLAUDE.md", "+++ b/.devcontainer/devcontainer.json", "[conflict -> ai_src/lint.py.new]"):
+                self.assertIn(hdr, diff_text)
+                self.assertIn(hdr, cli_diff.stdout)
+
+            chk_fail = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--bridges", "claude", "--devcontainer", "--check"])
+            self.assertEqual(chk_fail.returncode, 1)
+            self.assertEqual(_snapshot_tree(dest), snap_drifted)
+
+            # 执行 apply_upgrade 并验证逐字节一致 + .docker/compose.yml include 完整保留
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = kit_upgrader.apply_upgrade(plan)
+            self.assertEqual(rc, 2)
+            self.assertEqual(di_p.read_bytes(), plan.staged_managed_bytes[di_rel])
+            self.assertEqual((dest / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8"), plan.planned_devcontainer)
+            self.assertEqual((dest / "ai_src" / "lint.py").read_text(encoding="utf-8"), orig_local_lint)
+            self.assertEqual((dest / "ai_src" / "lint.py.new").read_bytes(), plan.staged_managed_bytes["ai_src/lint.py"])
+            self.assertIn("my_helper.py", tools_p.read_text(encoding="utf-8"))
+            self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", (dest / ".docker" / "compose.yml").read_text(encoding="utf-8"))
+
+            # 3) --resolve 保留本地改动收口；随后二次制造冲突并用手动覆盖 .new 自愈；再验证 --force
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--resolve"]).returncode, 0)
+            self.assertFalse((dest / "ai_src" / "lint.py.new").exists())
+            self.assertIn("# local-tweak", lint_p.read_text(encoding="utf-8"))
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest)]).returncode, 0)
+
+            # 脏 Git 工作区阻断 + --allow-dirty 放行
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            dirty_blk = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest)])
+            self.assertNotEqual(dirty_blk.returncode, 0)
+            self.assertIn("--allow-dirty", dirty_blk.stderr)
+
+            lint_p.write_text(orig_local_lint + "\n# second-edit\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--allow-dirty"]).returncode, 2)
+            shutil.copy2(dest / "ai_src" / "lint.py.new", lint_p)
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--allow-dirty"]).returncode, 0)
+            self.assertFalse((dest / "ai_src" / "lint.py.new").exists())
+
+            # 降级拒绝
+            m_dg = json.loads(manifest_p.read_text(encoding="utf-8"))
+            m_dg["kit_version"] = "9.9.9"
+            manifest_p.write_text(json.dumps(m_dg, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--allow-dirty"]).returncode, 1)
+
+            # 4) _RollbackGuard 在升级写入中途异常时完整回滚所有文件与目录
+            rb_proj = tmp_dir / "t2_rollback"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(rb_proj), "--name", "rb_proj", "--plugins", "none"]).returncode,
+                0,
+            )
+            rb_snap_before = _snapshot_tree(rb_proj)
+            buf_out = io.StringIO()
+            buf_err = io.StringIO()
+            with (
+                mock.patch.object(kit_upgrader, "write_manifest", side_effect=RuntimeError("injected-mid-upgrade-error")),
+                mock.patch.object(sys, "argv", ["upgrade_project.py", "--dest", str(rb_proj), "--bridges", "claude", "--devcontainer"]),
+                contextlib.redirect_stdout(buf_out),
+                contextlib.redirect_stderr(buf_err),
+            ):
+                rb_rc = upgrade_project.main()
+            self.assertEqual(rb_rc, 1, msg=buf_out.getvalue() + buf_err.getvalue())
+            self.assertIn("已自动回滚变更", buf_err.getvalue())
+            self.assertEqual(_snapshot_tree(rb_proj), rb_snap_before)
+            self.assertFalse((rb_proj / ".devcontainer").exists())
+            self.assertFalse((rb_proj / "CLAUDE.md").exists())
+
+    def test_upgrade_builtin_plugin_update_conflict_and_local_preservation(self) -> None:
+        _ensure_scripts_on_path()
+        from scripts.kit import common as kit_common
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            proj = tmp_dir / "plug_up_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(proj), "--name", "plug_up_proj", "--plugins", "sci-compute"]).returncode,
+                0,
+            )
+
+            # 添加一个本地第三方插件（source == "local"）
+            local_src = tmp_dir / "local-demo"
+            local_src.mkdir()
+            (local_src / "SKILL.md").write_text("---\nname: local-demo\ndescription: local plugin\n---\n# local-demo\n", encoding="utf-8")
+            (local_src / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "local-demo",
+                        "name": "Local Demo",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.6.0",
+                        "description": "local third-party plugin",
+                        "activation": {"when": "测试本地插件保留时激活。", "skill": "SKILL.md"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(_awkit(["plugin", "add", str(local_src), "--dest", str(proj)]).returncode, 0)
+            local_marker = proj / "ai_plugins" / "local-demo" / "user_note.txt"
+            local_marker.write_text("do-not-touch\n", encoding="utf-8")
+
+            # 1) 模拟旧版未改动内置插件（修改 SKILL.md 并把其新摘要记入 manifest 模拟“上游有新版本，本地未改动”）
+            sci_skill = proj / "ai_plugins" / "sci-compute" / "SKILL.md"
+            orig_sci_skill = sci_skill.read_text(encoding="utf-8")
+            sci_skill.write_text(orig_sci_skill + "\n# simulated-older-upstream\n", encoding="utf-8")
+            manifest_p = proj / "ai_docs" / ".kit-manifest.json"
+            m = json.loads(manifest_p.read_text(encoding="utf-8"))
+            m["plugins"]["sci-compute"]["digest"] = kit_common.sha256_dir(proj / "ai_plugins" / "sci-compute")
+            manifest_p.write_text(json.dumps(m, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            up_clean = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj)])
+            self.assertEqual(up_clean.returncode, 0, msg=up_clean.stdout + up_clean.stderr)
+            self.assertEqual(sci_skill.read_text(encoding="utf-8"), orig_sci_skill)
+            # 本地第三方插件完整保留
+            self.assertEqual(local_marker.read_text(encoding="utf-8"), "do-not-touch\n")
+
+            # 2) 本地改动内置插件（digest 不匹配 manifest）-> 升级返回 2 保护本地版本，--resolve 确认收口
+            sci_skill.write_text(orig_sci_skill + "\n# user-local-custom\n", encoding="utf-8")
+            up_conf = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj)])
+            self.assertEqual(up_conf.returncode, 2, msg=up_conf.stdout + up_conf.stderr)
+            self.assertIn("# user-local-custom", sci_skill.read_text(encoding="utf-8"))
+            self.assertTrue((proj / "ai_plugins" / "sci-compute.new").is_dir())
+            self.assertEqual(local_marker.read_text(encoding="utf-8"), "do-not-touch\n")
+
+            res_ok = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj), "--resolve"])
+            self.assertEqual(res_ok.returncode, 0, msg=res_ok.stdout + res_ok.stderr)
+            self.assertFalse((proj / "ai_plugins" / "sci-compute.new").exists())
+            self.assertIn("# user-local-custom", sci_skill.read_text(encoding="utf-8"))
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj)]).returncode, 0)
+
+    def test_upgrade_adopt_devcontainer_and_env_preservation(self) -> None:
+        _ensure_scripts_on_path()
+        import kit_common
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) --adopt 反推已安装插件并保护本地改动（lint.py / Part A / 无标记 TOOLS.md）
+            leg = tmp_dir / "adopt_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(leg), "--name", "adopt_proj", "--plugins", "sci-compute,report-cn"]).returncode,
+                0,
+            )
+            (leg / "ai_docs" / ".kit-manifest.json").unlink()
+            ad_clean = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(leg), "--adopt"])
+            self.assertEqual(ad_clean.returncode, 0, msg=ad_clean.stdout + ad_clean.stderr)
+            ad_m = json.loads((leg / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("sci-compute", ad_m["plugins"])
+            self.assertIn("report-cn", ad_m["plugins"])
+            self.assertEqual(_run([sys.executable, str(leg / "ai_src" / "lint.py")]).returncode, 0)
+
+            leg2 = tmp_dir / "adopt_mod"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(leg2), "--name", "adopt_mod", "--plugins", "none"]).returncode,
+                0,
+            )
+            (leg2 / "ai_docs" / ".kit-manifest.json").unlink()
+            (leg2 / "ai_src" / "lint.py").write_text((leg2 / "ai_src" / "lint.py").read_text(encoding="utf-8") + "\n# legacy edit\n", encoding="utf-8")
+            (leg2 / "AGENTS.md").write_text((leg2 / "AGENTS.md").read_text(encoding="utf-8").replace("小步修改", "存量定制步骤"), encoding="utf-8")
+            (leg2 / "ai_src" / "TOOLS.md").write_text("# 工具索引\n\n| 自定义 | `my_custom.py` | 存量脚本 | `python ai_src/my_custom.py` |\n", encoding="utf-8")
+
+            ad_mod = _run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(leg2), "--adopt"])
+            self.assertEqual(ad_mod.returncode, 2, msg=ad_mod.stdout + ad_mod.stderr)
+            self.assertTrue((leg2 / "ai_src" / "lint.py.new").is_file())
+            self.assertTrue((leg2 / "AGENTS.md.part-a.new").is_file())
+            self.assertTrue((leg2 / "ai_src" / "TOOLS.md.new").is_file())
+            self.assertIn("存量定制步骤", (leg2 / "AGENTS.md").read_text(encoding="utf-8"))
+
+            # Part A 冲突 --resolve 后 governance 通过
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(leg2), "--resolve"]).returncode, 0)
+            m_res = json.loads((leg2 / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(m_res["part_a"]["override"], "manual-resolve")
+            self.assertEqual(_run([sys.executable, str(leg2 / "ai_src" / "lint.py"), "--only", "governance"]).returncode, 0)
+
+            # 2) --devcontainer 生成（create + upgrade）且 --bridges all 不自动生成
+            br_proj = tmp_dir / "bridges_only"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(br_proj), "--name", "t_br", "--bridges", "all", "--plugins", "none"]).returncode,
+                0,
+            )
+            self.assertFalse((br_proj / ".devcontainer" / "devcontainer.json").exists())
+
+            dc_proj = tmp_dir / "dc_create"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dc_proj), "--name", "t_dc", "--title", "开发容器", "--devcontainer", "--plugins", "none"]).returncode,
+                0,
+            )
+            dc_json = json.loads((dc_proj / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8"))
+            self.assertEqual(dc_json["name"], "开发容器")
+            self.assertEqual(dc_json["dockerComposeFile"], ["../.docker/compose.yml"])
+            self.assertEqual(dc_json["service"], "box")
+            self.assertEqual(dc_json["workspaceFolder"], "/workspace")
+
+            # 3) 升级保留用户自定义 .docker/.env
+            (leg / ".docker" / ".env").write_text("HOST_FONTS_DIR=/custom/user/fonts\nHOST_UID=2345\nHOST_GID=2345\nMY_CUSTOM_OPT=keep_me\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(leg)]).returncode, 0)
+            env_map = kit_common.read_docker_env(leg)
+            self.assertEqual(env_map.get("HOST_FONTS_DIR"), "/custom/user/fonts")
+            self.assertEqual(env_map.get("HOST_UID"), "2345")
+            self.assertEqual(env_map.get("MY_CUSTOM_OPT"), "keep_me")
+            self.assertFalse((leg / ".env").exists())
+
+    def test_awkit_cli_and_pyproject(self) -> None:
+        tpl_ver, _ = _tpl_version_and_series()
+
+        # 1) pyproject.toml 0.6.0 与零依赖校验
+        pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(pp["project"]["name"], "agent-workspace-kit")
+        self.assertEqual(pp["project"]["version"], tpl_ver)
+        self.assertEqual(pp["project"]["requires-python"], ">=3.11")
+        self.assertEqual(pp["project"]["dependencies"], [])
+        self.assertEqual(pp["project"]["scripts"]["awkit"], "scripts.kit.cli:main")
+        self.assertEqual(pp["project"]["scripts"]["agent-workspace-kit"], "scripts.kit.cli:main")
+
+        # 2) --version 与 plugin list
+        ver_res = _awkit(["--version"])
+        self.assertEqual(ver_res.returncode, 0, msg=ver_res.stdout + ver_res.stderr)
+        self.assertIn(f"v{tpl_ver}", ver_res.stdout)
+
+        plist_res = _awkit(["plugin", "list", "--json"])
+        self.assertEqual(plist_res.returncode, 0, msg=plist_res.stdout + plist_res.stderr)
+        p_data = json.loads(plist_res.stdout)
+        self.assertEqual(p_data["baseline_version"], tpl_ver)
+        self.assertEqual(
+            {p["id"] for p in p_data["builtin"]},
+            {"agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"},
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "workspace"
+            ws.mkdir()
+
+            # 3) awkit init / plugin add / check / upgrade
+            p_ok = ws / "proj_ok"
+            self.assertEqual(_awkit(["init", "--dest", str(p_ok), "--name", "proj_ok", "--plugins", "agent-hooks"]).returncode, 0)
+            self.assertEqual(_awkit(["check"], cwd=p_ok).returncode, 0)
+            self.assertEqual(_awkit(["plugin", "add", "changelog"], cwd=p_ok).returncode, 0)
+            self.assertTrue((p_ok / "ai_plugins" / "changelog" / "scripts" / "log_tool.py").is_file())
+            self.assertEqual(_awkit(["check"], cwd=p_ok).returncode, 0)
+
+            # 4) awkit scan 覆盖 3 种同步状态并跳过 legacy/template 目录
+            p_oos = ws / "proj_oos"
+            self.assertEqual(_awkit(["init", "--dest", str(p_oos), "--name", "proj_oos", "--plugins", "none"]).returncode, 0)
+            m_oos_p = p_oos / "ai_docs" / ".kit-manifest.json"
+            m_oos = json.loads(m_oos_p.read_text(encoding="utf-8"))
+            m_oos["kit_version"] = "0.5.9"
+            m_oos_p.write_text(json.dumps(m_oos, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            p_pm = ws / "proj_pm"
+            self.assertEqual(_awkit(["init", "--dest", str(p_pm), "--name", "proj_pm", "--plugins", "none"]).returncode, 0)
+            (p_pm / "ai_src" / "lint.py").write_text((p_pm / "ai_src" / "lint.py").read_text(encoding="utf-8") + "\n# drift\n", encoding="utf-8")
+            self.assertEqual(_awkit(["upgrade", "--dest", str(p_pm)]).returncode, 2)
+
+            skip_p = ws / "legacy" / "ignored_proj" / "ai_docs"
+            skip_p.mkdir(parents=True)
+            (skip_p / ".kit-manifest.json").write_text("{}", encoding="utf-8")
+
+            scan_res = _awkit(["scan", str(ws), "--json"])
+            self.assertEqual(scan_res.returncode, 0, msg=scan_res.stdout + scan_res.stderr)
+            s_data = json.loads(scan_res.stdout)
+            self.assertEqual(s_data["count"], 3, msg=s_data)
+            self.assertEqual(s_data["summary"], {"ok": 1, "out_of_sync": 1, "pending_merge": 1})
+
+            # 5) awkit doctor（含 plugins 契约/同步检查 + git hook + 异常阻断）
+            self.assertEqual(_run(["git", "init"], cwd=p_ok).returncode, 0)
+            self.assertEqual(_run([sys.executable, str(p_ok / "ai_src" / "lint.py"), "--install-hook"], cwd=p_ok).returncode, 0)
+
+            doc_ok_res = _awkit(["doctor", "--json"], cwd=p_ok)
+            self.assertEqual(doc_ok_res.returncode, 0, msg=doc_ok_res.stdout + doc_ok_res.stderr)
+            doc_ok = json.loads(doc_ok_res.stdout)
+            self.assertTrue(doc_ok["ok"])
+            self.assertEqual(doc_ok["checks"]["manifest"]["status"], "ok", msg=doc_ok)
+            self.assertEqual(doc_ok["checks"]["plugins"]["status"], "ok", msg=doc_ok)
+            self.assertEqual(doc_ok["checks"]["governance"]["status"], "ok", msg=doc_ok)
+            self.assertTrue(doc_ok["checks"]["git"]["pre_commit_hook"])
+
+            # 删除技能薄桩后 doctor 必须检测到 plugins 不同步并返回 1；plugin sync 修复后恢复 0
+            (p_ok / ".agents" / "skills" / "changelog" / "SKILL.md").unlink()
+            doc_unsync = _awkit(["doctor", "--dest", str(p_ok), "--json"])
+            self.assertEqual(doc_unsync.returncode, 1)
+            self.assertEqual(json.loads(doc_unsync.stdout)["checks"]["plugins"]["status"], "fail")
+
+            self.assertEqual(_awkit(["plugin", "sync", "--dest", str(p_ok)]).returncode, 0)
+            self.assertEqual(_awkit(["doctor", "--dest", str(p_ok)]).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

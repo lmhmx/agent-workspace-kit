@@ -1,0 +1,823 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""外层治理、通用底座基线、lint.py 与 check_governance.py（v0.6.0 插件架构）回归测试。"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from _helpers import (
+    CREATE_SCRIPT,
+    LINT_TOOL,
+    LOG_TOOL,
+    PLUGINS_DIR,
+    REPO_ROOT,
+    TEMPLATE_DIR,
+    _awkit,
+    _check_md_links,
+    _ensure_scripts_on_path,
+    _load_module,
+    _run,
+    _tpl_version_and_series,
+)
+
+
+class GovernanceTests(unittest.TestCase):
+    def test_outer_governance(self) -> None:
+        agents = REPO_ROOT / "AGENTS.md"
+        readme = REPO_ROOT / "README.md"
+        contract = REPO_ROOT / "PLUGIN_CONTRACT.md"
+        self.assertTrue(agents.is_file())
+        self.assertTrue(readme.is_file())
+        self.assertTrue(contract.is_file())
+        self.assertFalse((REPO_ROOT / "packs").exists(), "旧版 packs/ 目录应已完全移除")
+        self.assertLessEqual(len(agents.read_text(encoding="utf-8").splitlines()), 150)
+        self.assertEqual(_check_md_links(agents), [], "外层 AGENTS.md 存在断链")
+        self.assertEqual(_check_md_links(readme), [], "外层 README.md 存在断链")
+        self.assertEqual(_check_md_links(contract), [], "外层 PLUGIN_CONTRACT.md 存在断链")
+
+        res = _run([sys.executable, str(LOG_TOOL), "--root", str(REPO_ROOT), "validate"])
+        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+
+        # 外层 log_tool.py validate 在仓库根目录无需 --root . 即可执行
+        val_outer = _run([sys.executable, str(LOG_TOOL), "validate"], cwd=REPO_ROOT)
+        self.assertEqual(val_outer.returncode, 0, msg=val_outer.stdout + val_outer.stderr)
+
+        ai_src_dir = str(TEMPLATE_DIR / "ai_src")
+        if ai_src_dir not in sys.path:
+            sys.path.insert(0, ai_src_dir)
+        gov_mod = _load_module("check_governance_outer", TEMPLATE_DIR / "ai_src" / "lint_checks" / "check_governance.py")
+        dec_issues = gov_mod._lint_decisions(REPO_ROOT / "ai_docs" / "decisions.md", 5)
+        self.assertEqual(dec_issues, [], f"外层 ai_docs/decisions.md 不合规: {dec_issues}")
+
+    def test_template_base_baseline(self) -> None:
+        res = _run([sys.executable, str(LINT_TOOL)])
+        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+
+        list_res = _run([sys.executable, str(LINT_TOOL), "--list"])
+        self.assertEqual(list_res.returncode, 0)
+        self.assertIn("governance [enabled]", list_res.stdout)
+
+        brief_res = _run([sys.executable, str(LINT_TOOL), "--brief"])
+        self.assertEqual(brief_res.returncode, 0, msg=brief_res.stdout + brief_res.stderr)
+        self.assertIn("[已安装插件 (0)]", brief_res.stdout)
+
+        tools_res = _run([sys.executable, str(LINT_TOOL), "--tools"])
+        self.assertEqual(tools_res.returncode, 0, msg=tools_res.stdout + tools_res.stderr)
+        self.assertIn("lint.py", tools_res.stdout)
+        self.assertIn("hook_bus.py", tools_res.stdout)
+
+        # 干净的 3 文件底座根目录（compose.yml / Dockerfile.dockerignore 已收拢至 .docker/）
+        tpl_root_files = {p.name for p in TEMPLATE_DIR.iterdir() if p.is_file()}
+        self.assertEqual(tpl_root_files, {".gitignore", "AGENTS.md", "README.md"}, f"模板根目录存在多余文件: {tpl_root_files}")
+
+        self.assertFalse((TEMPLATE_DIR / "ai_src" / "lint_report.py").exists())
+        self.assertFalse((TEMPLATE_DIR / "ai_src" / "render_preview.py").exists())
+        self.assertFalse((TEMPLATE_DIR / "ai_src" / "docker_ctl.py").exists())
+        self.assertFalse((TEMPLATE_DIR / "ai_src" / "task_ctl.py").exists())
+        self.assertFalse((TEMPLATE_DIR / "ai_src" / "log_tool.py").exists())
+        self.assertFalse((TEMPLATE_DIR / ".docker" / "base" / "stack.json").exists())
+        self.assertFalse((TEMPLATE_DIR / "compose.yml").exists())
+        self.assertFalse((TEMPLATE_DIR / ".dockerignore").exists())
+        self.assertTrue((TEMPLATE_DIR / ".docker" / "compose.yml").is_file())
+        self.assertTrue((TEMPLATE_DIR / ".docker" / "Dockerfile.dockerignore").is_file())
+        self.assertTrue((TEMPLATE_DIR / "ai_src" / "hook_bus.py").is_file())
+        self.assertTrue((TEMPLATE_DIR / "ai_src" / "lint_checks" / "_plugin_runtime.py").is_file())
+        self.assertFalse((TEMPLATE_DIR / "ai_docs" / "template_version.json").exists())
+        self.assertFalse((TEMPLATE_DIR / ".docker" / "empty_fonts").exists())
+        self.assertFalse((TEMPLATE_DIR / "CLAUDE.md").exists())
+        self.assertIn("AGENTS.md", (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
+        self.assertFalse((TEMPLATE_DIR / ".gitattributes").exists())
+        self.assertFalse((TEMPLATE_DIR / "ai_docs" / ".gitattributes").exists())
+        self.assertTrue((PLUGINS_DIR / "changelog" / "gitattributes").is_file())
+        self.assertIn("merge=union", (PLUGINS_DIR / "changelog" / "gitattributes").read_text(encoding="utf-8"))
+
+        tools_txt = (TEMPLATE_DIR / "ai_src" / "TOOLS.md").read_text(encoding="utf-8")
+        self.assertIn("KIT:TOOLS-MANAGED", tools_txt)
+        self.assertIn("hook_bus.py", tools_txt)
+        self.assertNotIn("<!-- PACK:TOOLS -->", tools_txt)
+
+        tpl_agents_txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("KIT:PART-A BEGIN v0.6.0", tpl_agents_txt)
+        self.assertIn("KIT:PART-A END", tpl_agents_txt)
+        self.assertIn("人类定制规则入口", tpl_agents_txt)
+        self.assertIn("### 常规开工、收工与文档自维护", tpl_agents_txt)
+        self.assertIn("子 Agent", tpl_agents_txt)
+        self.assertIn("对外单一出口", tpl_agents_txt)
+        self.assertIn("ai_plugins/", tpl_agents_txt)
+        for removed_slot in ("<!-- PACK:B2 -->", "<!-- PACK:B4 -->", "<!-- PACK:B5 -->", "{{PACKS}}", "{{BASE_IMAGE}}"):
+            self.assertNotIn(removed_slot, tpl_agents_txt, f"v0.6.0 AGENTS.md 不应残留槽位: {removed_slot}")
+
+        json_res = _run([sys.executable, str(LINT_TOOL), "--json"])
+        self.assertEqual(json_res.returncode, 0, msg=json_res.stdout + json_res.stderr)
+        json_data = json.loads(json_res.stdout)
+        self.assertTrue(json_data["ok"])
+        self.assertIn("governance", json_data["checks"])
+
+        for fp in TEMPLATE_DIR.rglob("*"):
+            if not fp.is_file() or "__pycache__" in fp.parts:
+                continue
+            txt = fp.read_text(encoding="utf-8", errors="ignore")
+            for forbidden in (
+                "test_container_project",
+                "agent-project-kit",
+                "agent-workspace-kit",
+                "test_project_box",
+                "HOST_FONTS_DIR",
+                "task_ctl.py",
+                "ai_docs/tasks",
+                "docker_ctl.py",
+                "stack.json",
+                "compose.report-cn.yml",
+                "kit_manifest.json",
+            ):
+                self.assertNotIn(forbidden, txt, f"通用底座残留禁用引用 {forbidden}: {fp}")
+
+    def test_template_compose_dockerfile_and_baseline_specs(self) -> None:
+        # 1) template/.docker/compose.yml 含顶层 name:、KIT:PLUGINS-INCLUDE、context: ..、单横杠 ${VAR-default}、安全基线、无 box image: 与 PACK 槽位
+        tpl_compose = (TEMPLATE_DIR / ".docker" / "compose.yml").read_text(encoding="utf-8")
+        self.assertIn("name: ${COMPOSE_PROJECT_NAME:-{{PROJECT_NAME}}}", tpl_compose)
+        self.assertIn("# KIT:PLUGINS-INCLUDE BEGIN", tpl_compose)
+        self.assertIn("# KIT:PLUGINS-INCLUDE END", tpl_compose)
+        self.assertNotIn("# PACK:SERVICES", tpl_compose)
+        self.assertNotIn("# PACK:VOLUMES", tpl_compose)
+        self.assertIn("APT_MIRROR: ${APT_MIRROR-", tpl_compose)
+        self.assertNotIn("APT_MIRROR: ${APT_MIRROR:-", tpl_compose)
+        self.assertIn("PIP_INDEX_URL: ${PIP_INDEX_URL-", tpl_compose)
+        self.assertNotIn("PIP_INDEX_URL: ${PIP_INDEX_URL:-", tpl_compose)
+        self.assertIn("context: ./base", tpl_compose)
+        self.assertIn("\n  box:\n", tpl_compose)
+        box_sec = tpl_compose.split("\n  box:\n", 1)[1]
+        self.assertIn("context: ..", box_sec)
+        self.assertIn("dockerfile: .docker/Dockerfile", box_sec)
+        self.assertIn("..:/workspace", box_sec)
+        self.assertIn("../reference:/workspace/reference:ro", box_sec)
+        self.assertIn("init: true", box_sec)
+        self.assertIn("no-new-privileges:true", box_sec)
+        self.assertIn("pids_limit: 2048", box_sec)
+        self.assertNotIn("cap_drop", tpl_compose)
+        self.assertIsNone(
+            re.search(r"^\s*image\s*:", box_sec, re.MULTILINE),
+            "box 服务不应硬编码 image:，应由 Docker Compose 按 name: 原生隔离命名",
+        )
+        self.assertIsNone(
+            re.search(r"^\s*container_name\s*:", tpl_compose, re.MULTILINE),
+            ".docker/compose.yml 不应硬编码 container_name:",
+        )
+
+        # 2) template/.docker/Dockerfile.dockerignore 严格白名单
+        di_txt = (TEMPLATE_DIR / ".docker" / "Dockerfile.dockerignore").read_text(encoding="utf-8")
+        for pat in ("*", "!.docker/", "!.docker/**", "!ai_plugins/*/requirements.txt", "!ai_plugins/*/apt-packages.txt"):
+            self.assertIn(pat, di_txt)
+
+        # 3) template/.gitignore 本地覆写 + template/AGENTS.md 精简与 B2 sidecar / A2 task- + lint_config 软阈值
+        tpl_gi_lines = {ln.strip() for ln in (TEMPLATE_DIR / ".gitignore").read_text(encoding="utf-8").splitlines()}
+        for local_pat in (
+            "AGENTS.local.md",
+            "CLAUDE.local.md",
+            ".claude/settings.local.json",
+            ".docker/.env",
+            ".docker/compose.override.yml",
+        ):
+            self.assertIn(local_pat, tpl_gi_lines)
+
+        tpl_agents = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(tpl_agents.splitlines()), 105)
+        self.assertIn("docker compose -f .docker/compose.yml", tpl_agents)
+        self.assertIn("sidecar", tpl_agents)
+        self.assertIn("DOCKER_TARGET", tpl_agents)
+        self.assertIn("remote-ssh", tpl_agents)
+        a2_m = re.search(r"## A2\..*?(?=\n## A3\.)", tpl_agents, re.DOTALL)
+        self.assertIsNotNone(a2_m)
+        assert a2_m is not None
+        self.assertIn("task-", a2_m.group(0))
+        self.assertIn("ai_plugins/", a2_m.group(0))
+
+        tpl_lint_cfg = json.loads((TEMPLATE_DIR / "ai_docs" / "lint_config.json").read_text(encoding="utf-8"))
+        opts = tpl_lint_cfg["options"]
+        self.assertEqual(opts["agents_warn_lines"], 160)
+        self.assertEqual(opts["part_b_warn_lines"], 90)
+        self.assertEqual(opts["agents_warn_chars"], 10000)
+        self.assertEqual(opts["nested_agents_max_lines"], 80)
+
+        # 4) Dockerfile 自动汇总 ai_plugins/* 依赖、支持 requirements.lock 与 BuildKit 缓存挂载
+        proj_df_txt = (TEMPLATE_DIR / ".docker" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertNotIn("APT_MIRROR", proj_df_txt)
+        self.assertIn("requirements.lock", proj_df_txt)
+        self.assertIn("ai_plugins/*/apt-packages.txt", proj_df_txt)
+        self.assertIn("ai_plugins/*/requirements.txt", proj_df_txt)
+
+        dockerfiles = (
+            TEMPLATE_DIR / ".docker" / "base" / "Dockerfile.base",
+            TEMPLATE_DIR / ".docker" / "Dockerfile",
+            PLUGINS_DIR / "report-cn" / "docker" / "Dockerfile.report",
+        )
+        for df_p in dockerfiles:
+            df_txt = df_p.read_text(encoding="utf-8")
+            self.assertIn("--mount=type=cache,target=/var/cache/apt,sharing=locked", df_txt, msg=str(df_p))
+            self.assertIn("--mount=type=cache,target=/var/lib/apt/lists,sharing=locked", df_txt, msg=str(df_p))
+            self.assertIn("--mount=type=cache,target=/root/.cache/pip", df_txt, msg=str(df_p))
+            self.assertNotIn("# syntax=", df_txt, msg=str(df_p))
+            self.assertNotIn("--no-cache-dir", df_txt, msg=str(df_p))
+            self.assertNotIn("PIP_NO_CACHE_DIR=1", df_txt, msg=str(df_p))
+            self.assertNotIn("rm -rf /var/lib/apt/lists/*", df_txt, msg=str(df_p))
+        base_df_txt = dockerfiles[0].read_text(encoding="utf-8")
+        self.assertIn("docker-clean", base_df_txt)
+        self.assertIn("keep-cache", base_df_txt)
+        self.assertLess(base_df_txt.index("keep-cache"), base_df_txt.index("apt-get update"))
+
+    def test_version_and_docker_stack_alignment(self) -> None:
+        tpl_ver, series = _tpl_version_and_series()
+        self.assertEqual(tpl_ver, "0.6.0")
+        self.assertEqual(series, "0.6")
+
+        base_img = f"common-ai-base:{series}"
+        tpl_compose = (TEMPLATE_DIR / ".docker" / "compose.yml").read_text(encoding="utf-8")
+        self.assertIn(f"image: {base_img}", tpl_compose)
+        self.assertIn(f"FROM {base_img}", (TEMPLATE_DIR / ".docker" / "Dockerfile").read_text(encoding="utf-8"))
+
+        base_df = (TEMPLATE_DIR / ".docker" / "base" / "Dockerfile.base").read_text(encoding="utf-8")
+        self.assertIn(f'LABEL template.docker_series="{series}"', base_df)
+        self.assertGreater(base_df.index("LABEL template.docker_series="), base_df.index("WORKDIR /workspace"))
+
+        base_req = (TEMPLATE_DIR / ".docker" / "base" / "requirements.base.txt").read_text(encoding="utf-8")
+        self.assertIn(f"# Docker Image: {base_img}", base_req)
+
+        doc_img = f"common-ai-report:{series}"
+        rep_compose = (PLUGINS_DIR / "report-cn" / "compose.plugin.yml").read_text(encoding="utf-8")
+        self.assertIn(f"image: {doc_img}", rep_compose)
+        self.assertIn("report-base:", rep_compose)
+        self.assertIn("report:", rep_compose)
+
+        doc_df = (PLUGINS_DIR / "report-cn" / "docker" / "Dockerfile.report").read_text(encoding="utf-8")
+        self.assertIn(f"FROM {base_img}", doc_df)
+        self.assertIn(f'LABEL template.docker_series="{series}"', doc_df)
+        self.assertGreater(doc_df.index("LABEL template.docker_series="), doc_df.index("WORKDIR /workspace"))
+
+        doc_req = (PLUGINS_DIR / "report-cn" / "docker" / "requirements.report.txt").read_text(encoding="utf-8")
+        self.assertIn(f"# Docker Image: {doc_img}", doc_req)
+
+        self.assertIn("kit-entrypoint.sh", base_df)
+        self.assertIn("ENTRYPOINT", base_df)
+        self.assertIn("10-fonts.sh", doc_df)
+
+    def test_governance_gates_bridges_and_anti_bypass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "gov_proj"
+            ok_res = _run(
+                [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "gov_proj", "--plugins", "changelog", "--bridges", "all"]
+            )
+            self.assertEqual(ok_res.returncode, 0, msg=ok_res.stdout + ok_res.stderr)
+            self.assertTrue((dest / "CLAUDE.md").is_file())
+            self.assertTrue((dest / "GEMINI.md").is_file())
+            self.assertTrue((dest / ".github" / "copilot-instructions.md").is_file())
+            lint_tool = dest / "ai_src" / "lint.py"
+            self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
+
+            # 1. Part A 防篡改拦截（禁止教唆 AI 改 part_a.override）+ 人工 override 放行
+            agents_p = dest / "AGENTS.md"
+            orig_agents = agents_p.read_text(encoding="utf-8")
+            agents_p.write_text(orig_agents.replace("小步修改", "篡改测试"), encoding="utf-8")
+            tamper_res = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(tamper_res.returncode, 1)
+            self.assertIn("Part A 🔒 哈希与 .kit-manifest.json 不一致", tamper_res.stdout)
+            self.assertNotIn("part_a.override", tamper_res.stdout)
+            self.assertIn("AI 严禁修改 Part A", tamper_res.stdout)
+            self.assertIn("[U]", tamper_res.stdout)
+
+            manifest_p = dest / "ai_docs" / ".kit-manifest.json"
+            mdata = json.loads(manifest_p.read_text(encoding="utf-8"))
+            mdata["part_a"]["override"] = "项目特殊安全豁免"
+            manifest_p.write_text(json.dumps(mdata, ensure_ascii=False, indent=2), encoding="utf-8")
+            override_res = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(override_res.returncode, 0)
+            self.assertIn("已被定制", override_res.stdout)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+            mdata["part_a"]["override"] = None
+            manifest_p.write_text(json.dumps(mdata, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 2. 桥接文件写胖阻断
+            (dest / "CLAUDE.md").write_text("\n".join(f"line {i}" for i in range(8)) + "\nAGENTS.md\n", encoding="utf-8")
+            bridge_bad = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(bridge_bad.returncode, 1)
+            self.assertIn("工具桥接文件 CLAUDE.md", bridge_bad.stdout)
+            (dest / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+
+            # 3. topics/ 前缀非法阻断 + 孤儿专题告警
+            (dest / "ai_docs" / "topics" / "bad_name.md").write_text("# bad\n", encoding="utf-8")
+            (dest / "ai_docs" / "topics" / "reference-orphan.md").write_text("# orphan\n", encoding="utf-8")
+            topic_res = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(topic_res.returncode, 1)
+            self.assertIn("缺少规范前缀", topic_res.stdout)
+            self.assertIn("孤儿专题", topic_res.stdout)
+            (dest / "ai_docs" / "topics" / "bad_name.md").unlink()
+            (dest / "ai_docs" / "topics" / "reference-orphan.md").unlink()
+
+            # 4. decisions.md 编号跳号阻断
+            dec_p = dest / "ai_docs" / "decisions.md"
+            orig_dec = dec_p.read_text(encoding="utf-8")
+            dec_p.write_text(orig_dec + "\n## D003\n\n- **日期**：2026-12-12\n- **决策**：跳号\n- **原因**：test\n", encoding="utf-8")
+            dec_bad = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(dec_bad.returncode, 1)
+            self.assertIn("决策编号不连续", dec_bad.stdout)
+            dec_p.write_text(orig_dec, encoding="utf-8")
+
+            # 5. .gitignore 缺敏感规则阻断
+            gi_p = dest / ".gitignore"
+            orig_gi = gi_p.read_text(encoding="utf-8")
+            gi_p.write_text(".docker/.env\n*.pem\n*.key\n", encoding="utf-8")
+            gi_bad = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(gi_bad.returncode, 1)
+            self.assertIn(".gitignore 缺少敏感密钥兜底忽略规则", gi_bad.stdout)
+            gi_p.write_text(orig_gi, encoding="utf-8")
+
+            # 6. AGENTS.md 代码块中的示例链接不误报断链
+            agents_p.write_text(orig_agents + "\n```markdown\n[demo](nonexistent.md)\n```\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            # 7. events.jsonl 已有业务变更但 B1 仍为初始化状态时发出过期告警
+            log_tool = dest / "ai_plugins" / "changelog" / "scripts" / "log_tool.py"
+            self.assertEqual(
+                _run([sys.executable, str(log_tool), "add", "--tool", "Codex", "-l", "C", "-a", "feat", "-t", "code", "-m", "新增模块"]).returncode,
+                0,
+            )
+            stale_res = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(stale_res.returncode, 0)
+            self.assertIn("AGENTS.md B1 仍为初始化状态", stale_res.stdout)
+
+            # 8. B2/B4 缺日期与超长条目告警 + [U] 免检
+            agents_p.write_text(
+                orig_agents.replace(
+                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
+                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- " + ("超长且无日期测试条目" * 15) + "\n",
+                ),
+                encoding="utf-8",
+            )
+            b4_warn_res = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(b4_warn_res.returncode, 0)
+            self.assertIn("过长条目", b4_warn_res.stdout)
+            self.assertIn("标注日期", b4_warn_res.stdout)
+
+            agents_p.write_text(
+                orig_agents.replace(
+                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
+                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- [U] " + ("人类自定义长期规则" * 15) + "\n",
+                ),
+                encoding="utf-8",
+            )
+            u_res = _run([sys.executable, str(lint_tool)])
+            self.assertEqual(u_res.returncode, 0)
+            self.assertNotIn("过长条目", u_res.stdout)
+            self.assertNotIn("标注日期", u_res.stdout)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            # 9. Git pre-commit 钩子安装、无 task_ctl 引用、幂等与卸载保留自定义内容
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            hook_path = dest / ".git" / "hooks" / "pre-commit"
+            hook_path.parent.mkdir(parents=True, exist_ok=True)
+            hook_path.write_text("#!/bin/sh\necho user-custom-hook\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--install-hook"]).returncode, 0)
+            hook_txt = hook_path.read_text(encoding="utf-8")
+            self.assertIn("user-custom-hook", hook_txt)
+            self.assertIn("KIT:PRE-COMMIT BEGIN", hook_txt)
+            self.assertNotIn("task_ctl", hook_txt)
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--install-hook"]).returncode, 0)
+            self.assertEqual(hook_path.read_text(encoding="utf-8").count("KIT:PRE-COMMIT BEGIN"), 1)
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--uninstall-hook"]).returncode, 0)
+            self.assertTrue(hook_path.is_file())
+            self.assertIn("user-custom-hook", hook_path.read_text(encoding="utf-8"))
+            self.assertNotIn("KIT:PRE-COMMIT BEGIN", hook_path.read_text(encoding="utf-8"))
+
+    def test_lint_dispatch_reliability_tools_and_plugin_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dest = tmp_dir / "rel_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "rel_proj", "--plugins", "report-cn,changelog"]).returncode,
+                0,
+            )
+            lint_tool = dest / "ai_src" / "lint.py"
+            cfg_path = dest / "ai_docs" / "lint_config.json"
+
+            # 1. 无参运行：自动发现 report-cn 的 4 个检查器；governance 执行，4 个文档模块 skipped
+            base_json = json.loads(_run([sys.executable, str(lint_tool), "--json"]).stdout)
+            self.assertTrue(base_json["ok"])
+            self.assertEqual(base_json["executed"], ["governance"])
+            self.assertEqual(len(base_json["skipped"]), 4)
+            self.assertEqual(base_json["warnings"], [])
+
+            # 仅运行无目标文档模块必须失败，杜绝零检查假绿灯
+            only_tex = _run([sys.executable, str(lint_tool), "--only", "tex", "--json"])
+            self.assertEqual(only_tex.returncode, 1)
+            self.assertFalse(json.loads(only_tex.stdout)["ok"])
+
+            # 配置中存在拼写错误/未安装模块直接报错
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            orig_enabled = list(cfg["enabled"])
+            cfg["enabled"] = ["governance", "governance_typo"]
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            typo_res = _run([sys.executable, str(lint_tool), "--json"])
+            self.assertEqual(typo_res.returncode, 1)
+            self.assertFalse(json.loads(typo_res.stdout)["ok"])
+            self.assertIn("governance_typo", typo_res.stdout)
+
+            # 配置 targets 后无参运行自动命中插件文档检查
+            bad_md = dest / "docs" / "target_bad.md"
+            bad_md.write_text("# 标题\n\n行内代码 `1.5e-4` 不误报，但正文 2.5e-3 必须拦截。\n", encoding="utf-8")
+            cfg["enabled"] = orig_enabled
+            cfg["targets"] = {"markdown": ["docs/target_bad.md"]}
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            tgt_res = _run([sys.executable, str(lint_tool), "--json"])
+            self.assertEqual(tgt_res.returncode, 1)
+            tgt_data = json.loads(tgt_res.stdout)
+            self.assertIn("markdown", tgt_data["executed"])
+            self.assertIn("代码式科学计数法", tgt_res.stdout)
+            bad_md.write_text("# 标题\n\n行内代码 `1.5e-4` 不误报。\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
+            cfg["targets"] = {}
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 2. lint --brief 输出已安装插件激活路由与专题进度；lint --tools 聚合底座与插件工具
+            (dest / "ai_docs" / "topics" / "task-roadmap.md").write_text(
+                "# 阶段计划\n\n- [x] 已完成\n- [ ] 待办一\n- [ ] 待办二\n",
+                encoding="utf-8",
+            )
+            brief_data = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"]).stdout)
+            self.assertTrue(brief_data["ok"])
+            self.assertEqual([p["id"] for p in brief_data["plugins"]], ["changelog", "report-cn"])
+            self.assertEqual(len(brief_data["topic_tasks"]), 1)
+            self.assertEqual(brief_data["topic_tasks"][0]["open"], 2)
+            self.assertEqual(brief_data["topic_tasks"][0]["done"], 1)
+
+            tools_json = json.loads(_run([sys.executable, str(lint_tool), "--tools", "--json"]).stdout)
+            self.assertTrue(tools_json["ok"])
+            tool_scripts = {t["script"] for t in tools_json["tools"]}
+            self.assertIn("ai_src/lint.py", tool_scripts)
+            self.assertIn("ai_src/hook_bus.py", tool_scripts)
+            self.assertIn("ai_plugins/changelog/scripts/log_tool.py", tool_scripts)
+            self.assertIn("ai_plugins/report-cn/scripts/docx_polish.py", tool_scripts)
+
+            tools_txt = _run([sys.executable, str(lint_tool), "--tools"])
+            self.assertEqual(tools_txt.returncode, 0)
+            self.assertIn("[底座工具]", tools_txt.stdout)
+            self.assertIn("[已安装插件工具", tools_txt.stdout)
+            self.assertIn("ai_plugins/report-cn/scripts/render_preview.py", tools_txt.stdout)
+
+            # 3. check_governance 扫描 ai_src 自定义脚本硬编码路径
+            custom_ai = dest / "ai_src" / "custom_job.py"
+            custom_ai.write_text('PATH = "C:\\\\Users\\\\demo\\\\data.txt"\n', encoding="utf-8")
+            gov_abs = _run([sys.executable, str(lint_tool), "--only", "governance", "--json"])
+            self.assertTrue(any("custom_job.py" in w for w in json.loads(gov_abs.stdout)["warnings"]))
+            custom_ai.unlink()
+
+            # 4. 宿主机插件加载故障隔离
+            broken_plugin = dest / "ai_src" / "lint_checks" / "check_container_only.py"
+            broken_plugin.write_text(
+                "import _nonexistent_container_only_pkg\nNAME = 'container_only'\ndef run(ctx):\n    return [], []\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--brief"]).returncode, 0)
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 0)
+            list_res = _run([sys.executable, str(lint_tool), "--list", "--json"])
+            self.assertEqual(list_res.returncode, 0)
+            self.assertIn("container_only", json.loads(list_res.stdout)["load_errors"])
+            bad_only = _run([sys.executable, str(lint_tool), "--only", "container_only", "--json"])
+            self.assertEqual(bad_only.returncode, 1)
+            self.assertFalse(json.loads(bad_only.stdout)["ok"])
+            broken_plugin.unlink()
+
+            # 5. --brief 交接提醒不受 10 条截断与空格路径影响
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "add", "-A"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "chore: baseline"], cwd=dest).returncode, 0)
+            for idx in range(12):
+                (dest / "src" / f"file with space {idx:02d}.py").write_text("x = 1\n", encoding="utf-8")
+            brief_warn = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"]).stdout)
+            self.assertTrue(brief_warn["handoff_reminder"])
+            (dest / "AGENTS.md").write_text((dest / "AGENTS.md").read_text(encoding="utf-8") + "\n", encoding="utf-8")
+            brief_ok = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"]).stdout)
+            self.assertFalse(brief_ok["handoff_reminder"])
+
+            # 6. --plugins none 下 lint.py --brief 零冗余且不提及 events.jsonl
+            zero_dest = tmp_dir / "zero_brief"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(zero_dest), "--name", "zero_brief", "--plugins", "none"]).returncode,
+                0,
+            )
+            self.assertEqual(_run(["git", "init"], cwd=zero_dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=zero_dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Tester"], cwd=zero_dest).returncode, 0)
+            self.assertEqual(_run(["git", "add", "."], cwd=zero_dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "init"], cwd=zero_dest).returncode, 0)
+            (zero_dest / "src" / "dirty.py").write_text("x = 1\n", encoding="utf-8")
+
+            brief_txt = _run([sys.executable, str(zero_dest / "ai_src" / "lint.py"), "--brief"], cwd=zero_dest)
+            self.assertEqual(brief_txt.returncode, 0, msg=brief_txt.stdout + brief_txt.stderr)
+            self.assertNotIn("[最近事件]", brief_txt.stdout)
+            self.assertIn("AGENTS.md B1", brief_txt.stdout)
+            self.assertNotIn("events.jsonl", brief_txt.stdout)
+
+    def test_precommit_encoding_and_fail_closed_gates(self) -> None:
+        _ensure_scripts_on_path()
+        import kit_common
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "v060_gov"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "v060_gov", "--plugins", "changelog"]).returncode,
+                0,
+            )
+            lint_tool = dest / "ai_src" / "lint.py"
+            log_tool = dest / "ai_plugins" / "changelog" / "scripts" / "log_tool.py"
+
+            # 1. pre-commit 钩子插入到 exit 0 之前且治理失败返回非 0，BOM 卸载干净
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=dest).returncode, 0)
+            hook_path = dest / ".git" / "hooks" / "pre-commit"
+            hook_path.parent.mkdir(parents=True, exist_ok=True)
+            hook_path.write_text("#!/bin/sh\necho before\nexit 0\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--install-hook"]).returncode, 0)
+            hook_txt = hook_path.read_text(encoding="utf-8")
+            self.assertLess(hook_txt.index("KIT:PRE-COMMIT BEGIN"), hook_txt.index("exit 0"))
+            self.assertIn("|| exit 1", hook_txt)
+            hook_path.write_text("\ufeff" + hook_txt, encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--uninstall-hook"]).returncode, 0)
+            self.assertNotIn("KIT:PRE-COMMIT BEGIN", hook_path.read_text(encoding="utf-8"))
+
+            # 2. GBK 管道下输出含 🔒 / ⚠️ 不崩溃且 log_tool 事务完整
+            agents_p = dest / "AGENTS.md"
+            orig_agents = agents_p.read_text(encoding="utf-8")
+            agents_p.write_text(orig_agents.replace("小步修改", "篡改测试"), encoding="utf-8")
+            gbk_env = {**os.environ, "PYTHONIOENCODING": "gbk", "PYTHONUTF8": "0"}
+            gbk_lint = subprocess.run([sys.executable, str(lint_tool)], cwd=str(dest), env=gbk_env, capture_output=True, check=False)
+            self.assertEqual(gbk_lint.returncode, 1)
+            self.assertNotIn("UnicodeEncodeError", gbk_lint.stderr.decode("gbk", errors="replace"))
+            gbk_brief = subprocess.run([sys.executable, str(lint_tool), "--brief"], cwd=str(dest), env=gbk_env, capture_output=True, check=False)
+            self.assertEqual(gbk_brief.returncode, 0)
+            gbk_log = subprocess.run(
+                [sys.executable, str(log_tool), "add", "--tool", "Codex", "-l", "M", "-a", "breaking", "-t", "code", "-m", "破坏性变更"],
+                cwd=str(dest),
+                env=gbk_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(gbk_log.returncode, 0, msg=gbk_log.stderr.decode("gbk", errors="replace"))
+            self.assertEqual(_run([sys.executable, str(log_tool), "validate"]).returncode, 0)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            # 3. UTF-8 BOM 容忍与 .docker/.env 引号剥离
+            for jp in (dest / "ai_docs" / "lint_config.json", dest / "ai_docs" / ".kit-manifest.json"):
+                jp.write_text("\ufeff" + jp.read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
+            (dest / ".docker" / ".env").write_text('\ufeffPIP_INDEX_URL="https://pypi.example.com/simple"\n', encoding="utf-8")
+            self.assertEqual(kit_common.read_docker_env(dest)["PIP_INDEX_URL"], "https://pypi.example.com/simple")
+            self.assertEqual(kit_common.read_root_env(dest)["PIP_INDEX_URL"], "https://pypi.example.com/simple")
+
+            # 4. fail-closed 治理门禁
+            manifest_p = dest / "ai_docs" / ".kit-manifest.json"
+            saved_manifest = manifest_p.read_text(encoding="utf-8")
+            manifest_p.unlink()
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            manifest_p.write_text(saved_manifest, encoding="utf-8")
+
+            agents_p.write_text(orig_agents.replace("新会话或切换任务阶段", "篡改阅读须知"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            agents_p.write_text(orig_agents.replace("<!-- KIT:PART-A END -->", "<!-- KIT:PART-A END -->\n夹带未授权规则"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            gi_p = dest / ".gitignore"
+            saved_gi = gi_p.read_text(encoding="utf-8")
+            gi_p.unlink()
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            gi_p.write_text(saved_gi, encoding="utf-8")
+
+            dec_p = dest / "ai_docs" / "decisions.md"
+            saved_dec = dec_p.read_text(encoding="utf-8")
+            dec_p.write_text(saved_dec.replace("## D001", "## D001 附带标题"), encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            dec_p.write_text(saved_dec, encoding="utf-8")
+
+            agents_p.write_text(orig_agents + "\n- 大小写测试：[readme](readme.md)\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            (dest / "ai_docs" / "topics" / "specification-demo.md").write_text("# demo\n", encoding="utf-8")
+            (dest / "ai_docs" / "topics" / "INDEX.md").write_text("# 索引\n\n- [demo](specification-demo.md)\n", encoding="utf-8")
+            agents_p.write_text(orig_agents.rstrip("\n") + "\n| 索引 | [INDEX](ai_docs/topics/INDEX.md) |\n", encoding="utf-8")
+            idx_json = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(idx_json["ok"])
+            self.assertFalse(any("横向互引" in w for w in idx_json["warnings"]))
+            self.assertFalse(any("孤儿专题" in w for w in idx_json["warnings"]))
+            agents_p.write_text(orig_agents, encoding="utf-8")
+
+            hijack_plug = dest / "ai_src" / "lint_checks" / "check_zz.py"
+            hijack_plug.write_text('NAME = "governance"\ndef run(ctx):\n    return [], []\n', encoding="utf-8")
+            plug_list = json.loads(_run([sys.executable, str(lint_tool), "--list", "--json"]).stdout)
+            self.assertIn("check_zz", plug_list["load_errors"])
+            hijack_plug.unlink()
+
+    def test_brief_recent_commits_soft_thresholds_and_nested_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "t1_brief_gov"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(proj), "--name", "t1_brief_gov", "--plugins", "none"]).returncode,
+                0,
+            )
+            lint_tool = proj / "ai_src" / "lint.py"
+
+            nongit_b = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"], cwd=proj).stdout)
+            self.assertFalse(nongit_b["git"]["is_git"])
+            self.assertEqual(nongit_b["git"]["recent_commits"], [])
+
+            self.assertEqual(_run(["git", "init"], cwd=proj).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=proj).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Tester"], cwd=proj).returncode, 0)
+
+            zero_commit_data = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"], cwd=proj).stdout)
+            self.assertTrue(zero_commit_data["git"]["is_git"])
+            self.assertEqual(zero_commit_data["git"]["recent_commits"], [])
+            zero_commit_txt = _run([sys.executable, str(lint_tool), "--brief"], cwd=proj)
+            self.assertNotIn("最近提交:", zero_commit_txt.stdout)
+
+            self.assertEqual(_run(["git", "add", "."], cwd=proj).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "chore: commit-1"], cwd=proj).returncode, 0)
+            for idx in range(2, 7):
+                self.assertEqual(_run(["git", "commit", "--allow-empty", "-m", f"chore: commit-{idx}"], cwd=proj).returncode, 0)
+
+            commits_json = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"], cwd=proj).stdout)
+            recent = commits_json["git"]["recent_commits"]
+            self.assertEqual(len(recent), 5)
+            self.assertIn("commit-6", recent[0])
+            self.assertIn("commit-2", recent[-1])
+            self.assertFalse(any("commit-1" in c for c in recent))
+
+            topics_dir = proj / "ai_docs" / "topics"
+            done_topic = topics_dir / "task-done.md"
+            wip_topic = topics_dir / "task-wip.md"
+            empty_topic = topics_dir / "task-empty.md"
+            done_topic.write_text("# 已完结计划\n\n- [x] 步骤一\n- [X] 步骤二\n", encoding="utf-8")
+            wip_topic.write_text("# 进行中计划\n\n- [x] 步骤一\n- [ ] 步骤二\n", encoding="utf-8")
+            empty_topic.write_text("# 无勾选项计划\n\n仅记录背景。\n", encoding="utf-8")
+
+            tt_brief_json = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"], cwd=proj).stdout)
+            self.assertEqual(tt_brief_json["completed_topic_tasks"], ["task-done.md"])
+            tt_gov = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=proj).stdout)
+            self.assertTrue(tt_gov["ok"])
+            self.assertTrue(any("task-done.md" in w and "archive/" in w for w in tt_gov["warnings"]))
+            self.assertFalse(any("task-wip.md" in w and "archive/" in w for w in tt_gov["warnings"]))
+            done_topic.unlink()
+            wip_topic.unlink()
+            empty_topic.unlink()
+
+            agents_p = proj / "AGENTS.md"
+            orig_agents = agents_p.read_text(encoding="utf-8")
+            pad_lines = "\n".join(f"  - 软阈值填充条目 {i:02d}：" + ("甲" * 60) for i in range(68))
+            agents_p.write_text(orig_agents.replace("\n## B4.", f"\n{pad_lines}\n\n## B4.", 1), encoding="utf-8", newline="\n")
+            soft_res = _run([sys.executable, str(lint_tool), "--only", "governance"], cwd=proj)
+            self.assertEqual(soft_res.returncode, 0, msg=soft_res.stdout + soft_res.stderr)
+            self.assertIn("AGENTS.md 全文行数接近上限", soft_res.stdout)
+            self.assertIn("AGENTS.md Part B 行数接近上限", soft_res.stdout)
+            self.assertIn("AGENTS.md 全文字符数接近上限", soft_res.stdout)
+            agents_p.write_text(orig_agents, encoding="utf-8", newline="\n")
+
+            (proj / "src" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+            nested_p = proj / "src" / "AGENTS.md"
+            nested_p.write_text("# src 局部约定\n\n- 参考 [helper.py](helper.py)\n", encoding="utf-8")
+            nested_ok = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=proj).stdout)
+            self.assertTrue(nested_ok["ok"])
+            self.assertTrue(any("AGENTS-NESTED" in ln for ln in nested_ok["logs"]))
+
+            for body, expected_kw in (
+                ("# 过长局部规则\n" + "\n".join(f"- 规则 {i}" for i in range(81)) + "\n", "行数超限"),
+                ("# 断链测试\n\n- [缺失](missing.py)\n", "断链"),
+                ("# Part A 重复\n\n- 非法复制\n", "# Part A"),
+                ("# 交接重复\n\n## B1. 局部交接\n", "## B1."),
+            ):
+                nested_p.write_text(body, encoding="utf-8")
+                bad_nested = _run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=proj)
+                self.assertEqual(bad_nested.returncode, 1)
+                self.assertTrue(any("src/AGENTS.md" in iss and expected_kw in iss for iss in json.loads(bad_nested.stdout)["issues"]))
+
+            nested_p.write_text("# src 局部约定\n\n- 参考 [helper.py](helper.py)\n", encoding="utf-8")
+            bad_legacy_body = "# Part A\n## B1. 重复\n[断](no_such.md)\n" + ("\n".join(f"line {i}" for i in range(90))) + "\n"
+            for ign_dir in ("legacy", "legacy_20261212-000000"):
+                (proj / ign_dir).mkdir(parents=True, exist_ok=True)
+                (proj / ign_dir / "AGENTS.md").write_text(bad_legacy_body, encoding="utf-8")
+            ign_res = _run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=proj)
+            self.assertEqual(ign_res.returncode, 0)
+            self.assertTrue(json.loads(ign_res.stdout)["ok"])
+
+    def test_plugin_sync_skill_stubs_compose_hash_and_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rc_proj = Path(tmp) / "sync_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(rc_proj), "--name", "sync_proj", "--plugins", "report-cn"]).returncode,
+                0,
+            )
+            lint_tool = rc_proj / "ai_src" / "lint.py"
+
+            # 1) 薄桩生成且 .docker/compose.yml 写入 ../ai_plugins/... include 后治理检查无受管文件漂移告警
+            rc_stub = rc_proj / ".agents" / "skills" / "report-cn" / "SKILL.md"
+            self.assertTrue(rc_stub.is_file())
+            stub_txt = rc_stub.read_text(encoding="utf-8")
+            self.assertIn("<!-- AUTO-GENERATED BY KIT PLUGIN SYNC", stub_txt)
+            self.assertIn("../../../ai_plugins/report-cn/SKILL.md", stub_txt)
+            self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", (rc_proj / ".docker" / "compose.yml").read_text(encoding="utf-8"))
+
+            gov_ok = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=rc_proj).stdout)
+            self.assertTrue(gov_ok["ok"], msg=gov_ok)
+            self.assertEqual(gov_ok["warnings"], [], msg=gov_ok)
+            self.assertTrue(any("[SKILLS]" in ln for ln in gov_ok["logs"]))
+            self.assertTrue(any("[PLUGINS]" in ln for ln in gov_ok["logs"]))
+
+            # 2) _lint_skills 全部校验分支（合法、缺 frontmatter、缺 description、断链、超 150 行软告警）
+            custom_skill = rc_proj / ".agents" / "skills" / "human-custom" / "SKILL.md"
+            custom_skill.parent.mkdir(parents=True, exist_ok=True)
+            custom_skill.write_text(
+                '---\nname: human-custom\ndescription: "人工自定义技能"\n---\n\n参考 [AGENTS](../../../AGENTS.md)。\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"], cwd=rc_proj).returncode, 0)
+
+            custom_skill.write_text("# 无 frontmatter\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"], cwd=rc_proj).returncode, 1)
+
+            custom_skill.write_text("---\nname: human-custom\n---\n\n正文。\n", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"], cwd=rc_proj).returncode, 1)
+
+            custom_skill.write_text(
+                "---\nname: human-custom\ndescription: 断链\n---\n\n见 [缺失](../../../missing_ref.md)。\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"], cwd=rc_proj).returncode, 1)
+
+            long_body = "\n".join(f"- 技能条目 {i}" for i in range(155))
+            custom_skill.write_text(f"---\nname: human-custom\ndescription: 长度测试\n---\n\n{long_body}\n", encoding="utf-8")
+            sk_long = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=rc_proj).stdout)
+            self.assertTrue(sk_long["ok"])
+            self.assertTrue(any("human-custom/SKILL.md" in w and "超过建议上限" in w for w in sk_long["warnings"]))
+
+            # 恢复合法人工自定义技能，测试 --sync-plugins 清理失效自动存根但不误删人工技能
+            custom_skill.write_text(
+                '---\nname: human-custom\ndescription: "人工自定义技能"\n---\n\n参考 [AGENTS](../../../AGENTS.md)。\n',
+                encoding="utf-8",
+            )
+            stale_stub = rc_proj / ".agents" / "skills" / "ghost-plugin" / "SKILL.md"
+            stale_stub.parent.mkdir(parents=True, exist_ok=True)
+            stale_stub.write_text(
+                "---\nname: ghost-plugin\ndescription: \"stale\"\n---\n<!-- AUTO-GENERATED BY KIT PLUGIN SYNC; DO NOT EDIT MANUALLY -->\n",
+                encoding="utf-8",
+            )
+            warn_stale = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=rc_proj).stdout)
+            self.assertTrue(any("插件技能存根未同步" in w for w in warn_stale["warnings"]))
+
+            sync_res = _run([sys.executable, str(lint_tool), "--sync-plugins", "--json"], cwd=rc_proj)
+            self.assertEqual(sync_res.returncode, 0, msg=sync_res.stdout + sync_res.stderr)
+            self.assertFalse(stale_stub.exists())
+            self.assertTrue(custom_skill.is_file(), "人工自定义技能不应被 --sync-plugins 误删")
+
+            # 3) 修改已安装插件文件触发 digest 漂移告警；破坏 plugin.json 触发契约 fail-closed 阻断
+            (rc_proj / "ai_plugins" / "report-cn" / "SKILL.md").write_text(
+                (rc_proj / "ai_plugins" / "report-cn" / "SKILL.md").read_text(encoding="utf-8") + "\n<!-- local edit -->\n",
+                encoding="utf-8",
+            )
+            drift_gov = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=rc_proj).stdout)
+            self.assertTrue(drift_gov["ok"])
+            self.assertTrue(any("digest 与 .kit-manifest.json 不一致" in w for w in drift_gov["warnings"]), msg=drift_gov["warnings"])
+
+            # 卸载 report-cn（强制，因有本地改动）并验证 .docker/compose.yml include 清空且仍保留人工技能
+            rm_res = _awkit(["plugin", "remove", "report-cn", "--dest", str(rc_proj), "--force"])
+            self.assertEqual(rm_res.returncode, 0, msg=rm_res.stdout + rm_res.stderr)
+            self.assertFalse((rc_proj / "ai_plugins" / "report-cn").exists())
+            self.assertFalse(rc_stub.exists())
+            self.assertTrue(custom_skill.is_file())
+            self.assertNotIn("compose.plugin.yml", (rc_proj / ".docker" / "compose.yml").read_text(encoding="utf-8"))
+
+            # 破坏 drop-in 插件契约 -> check_governance fail-closed 阻断
+            bad_pdir = rc_proj / "ai_plugins" / "broken-plug"
+            bad_pdir.mkdir(parents=True)
+            (bad_pdir / "plugin.json").write_text('{"schema_version": 99, "id": "wrong-id"}\n', encoding="utf-8")
+            bad_gov = _run([sys.executable, str(lint_tool), "--only", "governance", "--json"], cwd=rc_proj)
+            self.assertEqual(bad_gov.returncode, 1)
+            self.assertTrue(any("broken-plug" in iss for iss in json.loads(bad_gov.stdout)["issues"]))
+            shutil.rmtree(bad_pdir)
+
+
+if __name__ == "__main__":
+    unittest.main()

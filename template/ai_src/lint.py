@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""通用模块化项目质检总调度器（插件自注册参数，支持 --json 与 ai_docs/lint_config.json 自由扩展）。
+"""通用模块化项目质检总调度器（支持 ai_src/lint_checks/ 与 ai_plugins/ 自包含插件自动发现、--brief/--tools/--sync-plugins/--json）。
 
 用法示例：
     python ai_src/lint.py
+    python ai_src/lint.py --brief
+    python ai_src/lint.py --tools
+    python ai_src/lint.py --sync-plugins
     python ai_src/lint.py --list
     python ai_src/lint.py --json
     python ai_src/lint.py --only governance
@@ -28,39 +31,158 @@ ROOT = AI_SRC_DIR.parent
 if str(AI_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(AI_SRC_DIR))
 
-from lint_checks import LintContext, resolve_path  # noqa: E402
+from lint_checks import (  # noqa: E402
+    COMPOSE_REL,
+    LintContext,
+    discover_installed_plugins,
+    parse_kit_version_from_agents,
+    resolve_path,
+    sync_plugins,
+)
+
+BASE_TOOLS: tuple[dict[str, Any], ...] = (
+    {
+        "plugin": None,
+        "scenario": "开工一键状态快照",
+        "script": "ai_src/lint.py",
+        "summary": "聚合 B1 交接、已安装插件路由、专题计划、Git 与容器状态",
+        "usage": "python ai_src/lint.py --brief",
+    },
+    {
+        "plugin": None,
+        "scenario": "项目交付与治理体检",
+        "script": "ai_src/lint.py",
+        "summary": "自动加载 ai_src/lint_checks/ 与 ai_plugins/ 质检模块，支持 --json 与 --install-hook",
+        "usage": "python ai_src/lint.py --only governance",
+    },
+    {
+        "plugin": None,
+        "scenario": "动态工具总清单",
+        "script": "ai_src/lint.py",
+        "summary": "聚合底座与全部已安装插件声明的工具入口（支持 --json）",
+        "usage": "python ai_src/lint.py --tools",
+    },
+    {
+        "plugin": None,
+        "scenario": "宿主机插件同步",
+        "script": "ai_src/lint.py",
+        "summary": "刷新 .agents/skills/ 薄存根、.docker/compose.yml include、工作区种子与日志标签",
+        "usage": "python ai_src/lint.py --sync-plugins",
+    },
+    {
+        "plugin": None,
+        "scenario": "插件运行时钩子总线",
+        "script": "ai_src/hook_bus.py",
+        "summary": "按插件 id 顺序分发 session-start/pre-edit/pre-bash/stop 至已安装插件 hooks（零插件安全放行）",
+        "usage": "python ai_src/hook_bus.py --help",
+    },
+)
 
 
-def discover_checks(checks_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
+def _read_local_kit_version(root: Path, agents_path: Path | None = None) -> str | None:
+    ap = agents_path or (root / "AGENTS.md")
+    if not ap.is_file():
+        return None
+    try:
+        return parse_kit_version_from_agents(ap.read_text(encoding="utf-8-sig"))
+    except OSError:
+        return None
+
+
+def _load_check_file(
+    fp: Path,
+    mod_name: str,
+    source_label: str,
+    modules: dict[str, Any],
+    load_errors: dict[str, str],
+    name_sources: dict[str, str],
+    check_plugins: dict[str, str],
+    plugin_id: str | None = None,
+) -> None:
+    fallback_name = fp.stem.removeprefix("check_")
+    spec = importlib.util.spec_from_file_location(mod_name, fp)
+    if spec is None or spec.loader is None:
+        load_errors[fallback_name] = f"无法创建模块加载器: {source_label}"
+        return
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as exc:
+        load_errors[fallback_name] = f"{type(exc).__name__}: {exc}"
+        return
+    check_name = getattr(mod, "NAME", fallback_name)
+    if check_name == "governance" and (plugin_id is not None or fp.name != "check_governance.py"):
+        load_errors[fp.stem] = f"插件名 'governance' 为系统保留模块，禁止覆盖 ({source_label})"
+        return
+    if check_name in modules:
+        load_errors[f"{plugin_id}:{fp.stem}" if plugin_id else fp.stem] = (
+            f"插件名 {check_name!r} 与 {name_sources[check_name]} 冲突 ({source_label})"
+        )
+        return
+    if hasattr(mod, "run"):
+        modules[check_name] = mod
+        name_sources[check_name] = source_label
+        if plugin_id is not None:
+            check_plugins[check_name] = plugin_id
+
+
+def discover_checks(
+    checks_dir: Path,
+    plugins: dict[str, tuple[Path, dict[str, Any]]] | None = None,
+) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
     modules: dict[str, Any] = {}
     load_errors: dict[str, str] = {}
     name_sources: dict[str, str] = {}
-    if not checks_dir.is_dir():
-        return modules, load_errors
-    for fp in sorted(checks_dir.glob("check_*.py")):
-        mod_name = f"lint_checks.{fp.stem}"
-        fallback_name = fp.stem.removeprefix("check_")
-        spec = importlib.util.spec_from_file_location(mod_name, fp)
-        if spec is None or spec.loader is None:
-            load_errors[fallback_name] = f"无法创建模块加载器: {fp.name}"
+    check_plugins: dict[str, str] = {}
+
+    if checks_dir.is_dir():
+        for fp in sorted(checks_dir.glob("check_*.py")):
+            _load_check_file(
+                fp=fp,
+                mod_name=f"lint_checks.{fp.stem}",
+                source_label=fp.name,
+                modules=modules,
+                load_errors=load_errors,
+                name_sources=name_sources,
+                check_plugins=check_plugins,
+                plugin_id=None,
+            )
+
+    for pid, (pdir, pdata) in sorted((plugins or {}).items()):
+        checks_cfg = (pdata.get("contributions") or {}).get("checks") or {}
+        rel_dir = checks_cfg.get("dir")
+        if not isinstance(rel_dir, str) or not rel_dir.strip():
             continue
-        mod = importlib.util.module_from_spec(spec)
+        p_checks_dir = (pdir / Path(*rel_dir.strip().replace("\\", "/").split("/"))).resolve()
+        if not p_checks_dir.is_dir():
+            continue
+        p_scripts_dir = (pdir / "scripts").resolve()
+        safe_pid = re.sub(r"[^A-Za-z0-9_]", "_", pid)
+        injected: list[str] = []
+        for candidate in (p_checks_dir, p_scripts_dir):
+            if candidate.is_dir():
+                cand_str = str(candidate)
+                if cand_str not in sys.path:
+                    sys.path.insert(0, cand_str)
+                    injected.append(cand_str)
         try:
-            spec.loader.exec_module(mod)
-        except Exception as exc:
-            load_errors[fallback_name] = f"{type(exc).__name__}: {exc}"
-            continue
-        check_name = getattr(mod, "NAME", fallback_name)
-        if check_name == "governance" and fp.name != "check_governance.py":
-            load_errors[fp.stem] = f"插件名 'governance' 为系统保留模块，禁止覆盖 ({fp.name})"
-            continue
-        if check_name in modules:
-            load_errors[fp.stem] = f"插件名 {check_name!r} 与 {name_sources[check_name]} 冲突"
-            continue
-        if hasattr(mod, "run"):
-            modules[check_name] = mod
-            name_sources[check_name] = fp.name
-    return modules, load_errors
+            for fp in sorted(p_checks_dir.glob("check_*.py")):
+                _load_check_file(
+                    fp=fp,
+                    mod_name=f"kit_plugin_{safe_pid}_{fp.stem}",
+                    source_label=f"ai_plugins/{pid}/{rel_dir}/{fp.name}",
+                    modules=modules,
+                    load_errors=load_errors,
+                    name_sources=name_sources,
+                    check_plugins=check_plugins,
+                    plugin_id=pid,
+                )
+        finally:
+            for entry in injected:
+                if entry in sys.path:
+                    sys.path.remove(entry)
+
+    return modules, load_errors, check_plugins
 
 
 def _configure_stdio() -> None:
@@ -75,7 +197,7 @@ def _configure_stdio() -> None:
 
 def load_config(config_path: Path) -> dict[str, Any]:
     if not config_path.is_file():
-        return {"enabled": ["governance"], "options": {}}
+        return {"enabled": ["governance"], "disabled": [], "targets": {}, "options": {}, "plugins": {}}
     return json.loads(config_path.read_text(encoding="utf-8-sig"))
 
 
@@ -104,9 +226,6 @@ if [ -f "ai_src/lint.py" ]; then
     exit 1
   fi
   "$PY_BIN" ai_src/lint.py --only governance || exit 1
-  if [ -f "ai_src/task_ctl.py" ]; then
-    "$PY_BIN" ai_src/task_ctl.py check --staged || exit 1
-  fi
 fi
 {HOOK_END}"""
 
@@ -201,7 +320,7 @@ def _uninstall_pre_commit_hook(root: Path) -> int:
 def _extract_b1_items(agents_path: Path) -> list[str]:
     if not agents_path.is_file():
         return []
-    lines = agents_path.read_text(encoding="utf-8").splitlines()
+    lines = agents_path.read_text(encoding="utf-8-sig").splitlines()
     start: int | None = None
     items: list[str] = []
     for idx, line in enumerate(lines):
@@ -215,35 +334,6 @@ def _extract_b1_items(agents_path: Path) -> list[str]:
             if stripped.startswith("- "):
                 items.append(stripped[2:])
     return items
-
-
-def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
-    tasks: dict[str, dict[str, Any]] = {}
-    task_ctl_path = AI_SRC_DIR / "task_ctl.py"
-    if task_ctl_path.is_file():
-        try:
-            spec = importlib.util.spec_from_file_location("_task_ctl_brief", task_ctl_path)
-            if spec and spec.loader:
-                tmod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(tmod)
-                state_dir = tmod._shared_state_dir(root)
-                active = tmod._collect_all_active(root, state_dir)
-                for trk, info in sorted(active.items()):
-                    tasks[trk] = {
-                        "track": trk,
-                        "tool": info.get("tool", ""),
-                        "files": info.get("files", []),
-                        "worktree": info.get("worktree", ""),
-                    }
-        except Exception:
-            pass
-    if not tasks:
-        tasks_dir = root / "ai_docs" / "tasks"
-        if tasks_dir.is_dir():
-            for fp in sorted(tasks_dir.glob("*.md")):
-                if not fp.name.startswith("_"):
-                    tasks[fp.stem] = {"track": fp.stem, "tool": "", "files": [], "worktree": str(root)}
-    return list(tasks.values())
 
 
 def _parse_porcelain_path(line: str) -> str:
@@ -328,15 +418,50 @@ def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
     return [item[2] for item in indexed_events[-limit:]]
 
 
+def _read_docker_env(root: Path) -> dict[str, str]:
+    env_path = root / ".docker" / ".env"
+    result: dict[str, str] = {}
+    if not env_path.is_file():
+        return result
+    try:
+        raw_lines = env_path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return result
+    for raw in raw_lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            v = v[1:-1]
+        if k:
+            result[k] = v
+    return result
+
+
 def _collect_brief_container(root: Path) -> dict[str, Any]:
-    configured = (root / "compose.yml").is_file() or (root / ".docker" / "docker-compose.yml").is_file()
+    configured = (root / COMPOSE_REL).is_file()
+    docker_env = _read_docker_env(root)
+    target = (docker_env.get("DOCKER_TARGET") or "local").strip().lower()
+    if target == "remote-ssh":
+        host = (docker_env.get("REMOTE_SSH_HOST") or "").strip()
+        rdir = (docker_env.get("REMOTE_PROJECT_DIR") or "").strip()
+        return {
+            "configured": configured,
+            "mode": "remote-ssh",
+            "container": "box",
+            "remote_host": host,
+            "remote_dir": rdir,
+            "status": "remote_configured" if (host and rdir) else "remote_incomplete",
+        }
     if not configured:
-        return {"configured": False, "container": None, "status": "none"}
+        return {"configured": False, "mode": "local", "container": None, "status": "none"}
     if not shutil.which("docker"):
-        return {"configured": True, "container": "box", "status": "docker_cli_unavailable"}
+        return {"configured": True, "mode": "local", "container": "box", "status": "docker_cli_unavailable"}
     try:
         ps_res = subprocess.run(
-            ["docker", "compose", "ps", "-a", "-q", "box"],
+            ["docker", "compose", "-f", COMPOSE_REL, "ps", "-a", "-q", "box"],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -346,12 +471,12 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
             check=False,
         )
     except Exception:
-        return {"configured": True, "container": "box", "status": "unavailable"}
+        return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
     if ps_res.returncode != 0:
-        return {"configured": True, "container": "box", "status": "unavailable"}
+        return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
     cid = next((line.strip() for line in ps_res.stdout.splitlines() if line.strip()), "")
     if not cid:
-        return {"configured": True, "container": "box", "status": "not_running"}
+        return {"configured": True, "mode": "local", "container": "box", "status": "not_running"}
     try:
         insp = subprocess.run(
             ["docker", "inspect", "-f", "{{.Name}}|{{.State.Status}}", cid],
@@ -364,13 +489,13 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
             check=False,
         )
         if insp.returncode != 0 or not insp.stdout.strip():
-            return {"configured": True, "container": "box", "status": "unavailable"}
+            return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
         raw_name, _, raw_status = insp.stdout.strip().partition("|")
         cname = raw_name.lstrip("/") or "box"
         status = raw_status.strip() or "unknown"
-        return {"configured": True, "container": cname, "status": status}
+        return {"configured": True, "mode": "local", "container": cname, "status": status}
     except Exception:
-        return {"configured": True, "container": "box", "status": "unavailable"}
+        return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
 
 
 def _collect_brief_topic_tasks(root: Path) -> list[dict[str, Any]]:
@@ -400,49 +525,41 @@ def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     return has_work and not has_handoff
 
 
-def _has_worktree_missing_env(root: Path) -> bool:
-    if not (root / ".git").is_file() or (root / ".env").is_file():
-        return False
-    try:
-        res = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError:
-        return False
-    if res.returncode != 0 or not res.stdout.strip():
-        return False
-    common_dir = (root / res.stdout.strip()).resolve()
-    main_root = common_dir.parent
-    return (main_root / ".env").is_file()
-
-
 def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
+    kit_ver = _read_local_kit_version(root, agents_path)
+    valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_ver)
+    plugins_summary = [
+        {
+            "id": pid,
+            "name": str(pdata.get("name", pid)),
+            "version": str(pdata.get("version", "")),
+            "when": str((pdata.get("activation") or {}).get("when", "")),
+            "skill": f"ai_plugins/{pid}/{str((pdata.get('activation') or {}).get('skill', 'SKILL.md')).strip().lstrip('./')}",
+        }
+        for pid, (_, pdata) in sorted(valid_plugins.items())
+    ]
+
     git_info = _collect_brief_git(root)
     topic_tasks = _collect_brief_topic_tasks(root)
     completed_topic_tasks = [tt["file"] for tt in topic_tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
-    has_parallel = (AI_SRC_DIR / "task_ctl.py").is_file()
-    has_changelog = (AI_SRC_DIR / "log_tool.py").is_file() or (root / "ai_docs" / "events.jsonl").is_file()
-    worktree_env_reminder = _has_worktree_missing_env(root)
+    has_changelog = (
+        (root / "ai_plugins" / "changelog" / "scripts" / "log_tool.py").is_file()
+        or (root / "ai_docs" / "events.jsonl").is_file()
+    )
     payload = {
-        "ok": True,
+        "ok": not plugin_errors,
         "root": str(root),
         "b1": _extract_b1_items(agents_path),
-        "tasks": _collect_brief_tasks(root),
+        "plugins": plugins_summary,
+        "plugin_errors": plugin_errors,
         "topic_tasks": topic_tasks,
         "completed_topic_tasks": completed_topic_tasks,
         "git": git_info,
         "recent_events": _collect_brief_events(root, limit=3),
         "container": _collect_brief_container(root),
         "handoff_reminder": handoff_hint,
-        "worktree_env_reminder": worktree_env_reminder,
     }
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -456,14 +573,14 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     else:
         print("  - （未找到 B1 条目）")
 
-    tasks = payload["tasks"]
-    if has_parallel or tasks:
-        if tasks:
-            print(f"[并行任务卡 ({len(tasks)})]")
-            for t in tasks:
-                print(f"  - {t['track']} [{t.get('tool', '')}] files={t.get('files', [])}")
-        else:
-            print("[并行任务卡] 无活跃卡（串行模式）")
+    print(f"[已安装插件 ({len(plugins_summary)})]")
+    if plugins_summary:
+        for p in plugins_summary:
+            print(f"  - {p['id']}: {p['when']} -> {p['skill']}")
+    elif not plugin_errors:
+        print("  - （无；可按需运行 awkit plugin add 或放入 ai_plugins/<id>/）")
+    for pname, errs in sorted(plugin_errors.items()):
+        print(f"  [WARN] 插件 ai_plugins/{pname} 校验失败: {'; '.join(errs)}")
 
     if topic_tasks:
         print(f"[专题计划 ({len(topic_tasks)})]")
@@ -484,8 +601,16 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         print("[Git] 非 Git 仓库")
 
     c = payload["container"]
-    if c.get("configured"):
-        print(f"[容器] {c['container']} -> {c['status']}")
+    if c.get("mode") == "remote-ssh":
+        if c.get("status") == "remote_configured":
+            print(
+                f"[容器] 模式=remote-ssh (host={c.get('remote_host', '')}, dir={c.get('remote_dir', '')}) — "
+                "业务容器命令须在远程服务器原位执行（切勿在本地运行业务容器）"
+            )
+        else:
+            print("[容器] 模式=remote-ssh (配置不完整：请在 .docker/.env 补全 REMOTE_SSH_HOST 与 REMOTE_PROJECT_DIR)")
+    elif c.get("configured"):
+        print(f"[容器] {c['container']} -> {c['status']} (模式=local)")
     else:
         print("[容器] 未配置")
 
@@ -502,10 +627,79 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
             print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md 与 events.jsonl 尚未更新（阶段收工时请记得同步）。")
         else:
             print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md B1 尚未更新（阶段收工时请记得刷新交接状态）。")
-    if worktree_env_reminder:
-        print("[提醒] 当前为 git worktree 且缺少本机 .env，可从主工作区复制 .env（或由 task_ctl.py new 自动同步）以继承宿主机字体/UID 配置。")
     if completed_topic_tasks:
         print(f"[提醒] 以下专题计划已全部完成，建议归档至 ai_docs/topics/archive/: {', '.join(completed_topic_tasks)}")
+    return 0
+
+
+def _run_tools(root: Path, agents_path: Path, as_json: bool) -> int:
+    kit_ver = _read_local_kit_version(root, agents_path)
+    valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_ver)
+    tools: list[dict[str, Any]] = [dict(t) for t in BASE_TOOLS]
+    for pid, (_, pdata) in sorted(valid_plugins.items()):
+        for item in (pdata.get("contributions") or {}).get("tools") or []:
+            rel_script = str(item["script"]).strip().replace("\\", "/")
+            while rel_script.startswith("./"):
+                rel_script = rel_script[2:]
+            tools.append(
+                {
+                    "plugin": pid,
+                    "scenario": str(item["scenario"]),
+                    "script": f"ai_plugins/{pid}/{rel_script}",
+                    "summary": str(item["summary"]),
+                    "usage": str(item["usage"]),
+                }
+            )
+    payload = {
+        "ok": not plugin_errors,
+        "plugins": sorted(valid_plugins.keys()),
+        "plugin_errors": plugin_errors,
+        "tools": tools,
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print("=== 可用工具总清单 (lint --tools) ===")
+    print("[底座工具]")
+    for t in tools:
+        if t["plugin"] is None:
+            print(f"  - {t['scenario']} | `{t['script']}` | {t['summary']} | `{t['usage']}`")
+    plugin_tools = [t for t in tools if t["plugin"] is not None]
+    if plugin_tools:
+        print(f"[已安装插件工具 ({len(plugin_tools)})]")
+        for t in plugin_tools:
+            print(f"  - [{t['plugin']}] {t['scenario']} | `{t['script']}` | {t['summary']} | `{t['usage']}`")
+    else:
+        print("[已安装插件工具 (0)] （当前无插件声明工具）")
+    for pname, errs in sorted(plugin_errors.items()):
+        print(f"[WARN] 插件 ai_plugins/{pname} 校验失败: {'; '.join(errs)}")
+    return 0
+
+
+def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
+    kit_ver = _read_local_kit_version(root, agents_path)
+    result = sync_plugins(root, kit_version=kit_ver)
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["ok"] else 1
+
+    if result["skills_written"]:
+        print(f"[SYNC] 已写入/更新技能存根: {result['skills_written']}")
+    if result["skills_removed"]:
+        print(f"[SYNC] 已清理失效技能存根: {result['skills_removed']}")
+    if result["compose_updated"]:
+        print(f"[SYNC] 已更新 {COMPOSE_REL} 插件 include: {result['compose_includes']}")
+    if result["seeds_copied"]:
+        print(f"[SYNC] 已补齐缺失工作区种子: {result['seeds_copied']}")
+    if result["log_tags_added"]:
+        print(f"[SYNC] 已合并日志标签至 ai_docs/log_schema.json: {result['log_tags_added']}")
+    if result["errors"]:
+        for pname, errs in sorted(result["errors"].items()):
+            for err in errs:
+                print(f"[FAIL] 插件同步错误 ({pname}): {err}", file=sys.stderr)
+        return 1
+    print(f"[OK] 插件同步完成（已安装插件={len(result['plugins'])}）。")
     return 0
 
 
@@ -513,6 +707,8 @@ def main() -> int:
     _configure_stdio()
     fast_ap = argparse.ArgumentParser(add_help=False)
     fast_ap.add_argument("--brief", action="store_true")
+    fast_ap.add_argument("--tools", action="store_true")
+    fast_ap.add_argument("--sync-plugins", action="store_true")
     fast_ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md")
     fast_ap.add_argument("--json", action="store_true")
     fast_ap.add_argument("--install-hook", action="store_true")
@@ -524,13 +720,21 @@ def main() -> int:
         return _uninstall_pre_commit_hook(ROOT)
     if fast_args.brief:
         return _run_brief(ROOT, resolve_path(ROOT, fast_args.agents), fast_args.json)
+    if fast_args.tools:
+        return _run_tools(ROOT, resolve_path(ROOT, fast_args.agents), fast_args.json)
+    if fast_args.sync_plugins:
+        return _run_sync_plugins(ROOT, resolve_path(ROOT, fast_args.agents), fast_args.json)
 
-    checks, load_errors = discover_checks(AI_SRC_DIR / "lint_checks")
+    kit_ver = _read_local_kit_version(ROOT, resolve_path(ROOT, fast_args.agents))
+    valid_plugins, _plugin_errors = discover_installed_plugins(ROOT, kit_version=kit_ver)
+    checks, load_errors, check_plugins = discover_checks(AI_SRC_DIR / "lint_checks", plugins=valid_plugins)
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config", type=Path, default=ROOT / "ai_docs" / "lint_config.json", help="质检配置文件路径")
     ap.add_argument("--list", action="store_true", help="列出已安装的检查模块及启用状态")
-    ap.add_argument("--brief", action="store_true", help="输出开工状态快照（B1/任务卡/Git/容器/最近日志）")
+    ap.add_argument("--brief", action="store_true", help="输出开工状态快照（B1/已安装插件/专题计划/Git/容器/最近日志）")
+    ap.add_argument("--tools", action="store_true", help="汇总输出底座与已安装插件声明的工具清单")
+    ap.add_argument("--sync-plugins", action="store_true", help="宿主机同步插件技能存根、.docker/compose.yml include、工作区种子与日志标签")
     ap.add_argument("--only", action="append", default=[], help="仅运行指定模块（可重复或逗号分隔）")
     ap.add_argument("--skip", action="append", default=[], help="跳过指定模块（可重复或逗号分隔）")
     ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md", help="AGENTS.md 路径")
@@ -545,7 +749,7 @@ def main() -> int:
 
     args = ap.parse_args()
     try:
-        config = load_config(resolve_path(ROOT, args.config))
+        raw_config = load_config(resolve_path(ROOT, args.config))
     except Exception as exc:
         msg = f"[FAIL] 质检配置文件加载失败 ({args.config}): {exc}"
         if args.json:
@@ -553,7 +757,33 @@ def main() -> int:
         else:
             print(msg, file=sys.stderr)
         return 1
-    enabled_cfg = list(config.get("enabled", []))
+
+    # Merge plugin default_options underneath lint_config.json options
+    disabled_set = {x for x in (raw_config.get("disabled") or []) if isinstance(x, str)}
+    merged_options: dict[str, Any] = {}
+    plugin_enabled: list[str] = []
+    for pid, (_, pdata) in sorted(valid_plugins.items()):
+        checks_cfg = (pdata.get("contributions") or {}).get("checks") or {}
+        d_opts = checks_cfg.get("default_options") or {}
+        if isinstance(d_opts, dict):
+            merged_options.update(d_opts)
+        if pid in disabled_set:
+            continue
+        for cname in checks_cfg.get("enable") or []:
+            if cname not in plugin_enabled:
+                plugin_enabled.append(cname)
+    merged_options.update(raw_config.get("options") or {})
+    config = dict(raw_config)
+    config["options"] = merged_options
+
+    def _is_disabled(check_name: str) -> bool:
+        pid = check_plugins.get(check_name)
+        return check_name in disabled_set or (pid is not None and pid in disabled_set)
+
+    enabled_cfg: list[str] = []
+    for cname in list(config.get("enabled", ["governance"])) + plugin_enabled:
+        if cname not in enabled_cfg and not _is_disabled(cname):
+            enabled_cfg.append(cname)
 
     if args.list:
         if args.json:
@@ -562,6 +792,7 @@ def main() -> int:
                     {
                         "name": name,
                         "enabled": name in enabled_cfg,
+                        "plugin": check_plugins.get(name),
                         "description": getattr(mod, "DESCRIPTION", ""),
                     }
                     for name, mod in checks.items()
@@ -573,8 +804,10 @@ def main() -> int:
         print("=== 已安装质检模块 ===")
         for name, mod in checks.items():
             state = "enabled" if name in enabled_cfg else "disabled"
+            pid = check_plugins.get(name)
+            src_tag = f" (plugin:{pid})" if pid else ""
             desc = getattr(mod, "DESCRIPTION", "")
-            print(f"  - {name} [{state}]: {desc}")
+            print(f"  - {name} [{state}]{src_tag}: {desc}")
         for name, err in sorted(load_errors.items()):
             state = "enabled" if name in enabled_cfg else "disabled"
             print(f"  - {name} [{state}, load_error]: {err}")
@@ -612,15 +845,20 @@ def main() -> int:
             return 1
         missing_cfg = sorted(set(enabled_cfg) - set(checks) - set(load_errors))
         if missing_cfg:
-            msg = f"[FAIL] lint_config.json enabled 包含未安装模块: {missing_cfg}"
+            msg = f"[FAIL] 已启用质检清单包含未安装模块: {missing_cfg}"
             if args.json:
                 print(json.dumps({"ok": False, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
             else:
                 print(msg, file=sys.stderr)
             return 1
         to_run = [name for name in enabled_cfg if name in checks and name not in skip_set]
+        targets_cfg = config.get("targets") or {}
         for name, mod in checks.items():
-            if name not in to_run and name not in skip_set and _cli_triggered(mod, args):
+            if name in to_run or name in skip_set:
+                continue
+            if _cli_triggered(mod, args):
+                to_run.append(name)
+            elif not _is_disabled(name) and isinstance(targets_cfg, dict) and targets_cfg.get(name):
                 to_run.append(name)
 
     ctx = LintContext(
@@ -628,6 +866,7 @@ def main() -> int:
         config=config,
         args=args,
         agents_path=resolve_path(ROOT, args.agents),
+        check_plugins=check_plugins,
     )
 
     all_issues: list[str] = []

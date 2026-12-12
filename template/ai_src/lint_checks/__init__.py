@@ -1,12 +1,44 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模块化质检上下文与路径辅助定义（领域无关插件接口）。"""
+"""模块化质检上下文、路径辅助与 v0.6.0 自包含插件运行时重导出（纯标准库）。"""
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from lint_checks._plugin_runtime import (  # noqa: F401
+    COMPOSE_REL,
+    HOOK_EVENTS,
+    LOG_TAG_RE,
+    PLUGIN_ID_RE,
+    PLUGIN_SKILL_MARKER,
+    PLUGIN_SKILL_MARKER_PREFIX,
+    PLUGINS_INCLUDE_BEGIN,
+    PLUGINS_INCLUDE_END,
+    PLUGINS_INCLUDE_RE,
+    RESERVED_COMPOSE_SERVICES,
+    apply_compose_plugins_include,
+    check_plugin_conflicts,
+    check_plugins_sync_status,
+    discover_installed_plugins,
+    expected_plugin_compose_includes,
+    extract_compose_service_names,
+    normalize_compose_for_hash,
+    parse_kit_version_from_agents,
+    parse_semver,
+    render_compose_plugins_include,
+    render_plugin_skill_stub,
+    resolve_within_dir,
+    safe_rel_posix,
+    sha256_dir,
+    sha256_file,
+    sha256_norm,
+    static_check_name,
+    sync_plugins,
+    validate_plugin_dir,
+)
 
 
 @dataclass
@@ -16,13 +48,17 @@ class LintContext:
     args: argparse.Namespace = field(default_factory=argparse.Namespace)
     agents_path: Path | None = None
     skipped: list[dict[str, str]] = field(default_factory=list)
+    check_plugins: dict[str, str] = field(default_factory=dict)
 
     def options(self, check_name: str | None = None) -> dict[str, Any]:
         opts = dict(self.config.get("options", {}))
-        if check_name and isinstance(opts.get(check_name), dict):
-            merged = dict(opts)
-            merged.update(opts[check_name])
-            return merged
+        if check_name:
+            pid = self.check_plugins.get(check_name)
+            plugins_cfg = self.config.get("plugins", {})
+            if pid and isinstance(plugins_cfg, dict) and isinstance(plugins_cfg.get(pid), dict):
+                opts.update(plugins_cfg[pid])
+            if isinstance(opts.get(check_name), dict):
+                opts.update(opts[check_name])
         return opts
 
     def mark_skipped(self, check_name: str, reason: str) -> None:

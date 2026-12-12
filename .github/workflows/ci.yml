@@ -19,7 +19,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run pure-stdlib regression tests
         run: python tests/test_template.py -v
+      - name: Sanity-check awkit CLI
+        run: python -m scripts.kit.cli plugin list
       - name: Lint template baseline
         run: python template/ai_src/lint.py
       - name: Validate outer changelog
-        run: python packs/changelog/scripts/log_tool.py --root . validate
+        run: python plugins/changelog/scripts/log_tool.py --root . validate

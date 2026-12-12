@@ -103,3 +103,27 @@
 - **日期**：2026-12-12
 - **决策**：深化 `v0.5.0` 工程底座与全仓审计加固：Dockerfile 全面启用 BuildKit apt/pip 缓存挂载（移除 `PIP_NO_CACHE_DIR`/`--no-cache-dir`）；`report-cn` 引入 AAIF `.agents/skills/report-cn/SKILL.md` 及按需 `_lint_skills` 校验；新增可选 `--devcontainer`；升级引擎重构为声明式有序 `MIGRATIONS` 表并补齐 `--check`/`--diff`/回滚/空父目录清理；`task_ctl.py` 增补 `--verify` 展示、`ports:` 多轨道告警与跨 worktree 钩子修复。
 - **原因**：加速重复构建、按标准渐进式披露领域技能、支持 VS Code/Cursor 一键容器开发、消除跨版本迁移与并行协作边界盲区并清零全仓审计缺陷。
+
+## D018
+
+- **日期**：2026-12-12
+- **决策**：发布 `v0.5.1`（复用 `0.5` 系列共用镜像）：移除 `compose.yml` `box` 硬编码 `image:` 以原生隔离多 worktree 镜像并弃用 `--container`；`check_governance.py` / `lint.py --brief` 对损坏 `task_ctl.py` fail-closed 且移除 `part_a.override` 绕过提示；`parallel` 增补 AAIF Skill 与 `lint_config.json`/`TOOLS.md`/`**/AGENTS.md` 禁区；新增可选 `packs/agent-hooks/` 运行时护栏包；将 `scripts/` 重构为纯标准库 `scripts/kit/`（Plan-Apply 单一真源 + 动态 `applied_migrations` + 脱敏 `kit_source`）与零依赖 `pyproject.toml` `awkit` CLI（`packs`/`init`/`upgrade`/`check`/`scan`/`doctor`），并将单文件回归测试按领域拆分为 4 模块及增强 Docker 冒烟测试。
+- **原因**：根除多 worktree 镜像碰撞与门禁静默绕过风险、为 Claude Code/Cursor 提供确定性运行时护栏、消除升级预览与落盘双实现分歧，并以统一短命令 CLI 与模块化测试提升跨项目治理可维护性。
+
+## D019
+
+- **日期**：2026-12-12
+- **决策**：发布 `v0.6.0`（`docker_series="0.6"`，全新预发布基线）：以 VS Code 风格原子自包含插件体系（`plugins/<id>/` → 派生项目 `ai_plugins/<id>/`，契约 `PLUGIN_CONTRACT.md` `schema_version: 1`）全面替代 `packs/`，彻底移除 `AGENTS.md`/`TOOLS.md` 中的 `PACK:` 槽位及 `parallel`/`task_ctl.py`/v0.4-v0.5 历史迁移包袱；`lint.py` 自动发现插件检查器并提供 `--tools`/`--sync-plugins`（薄 `.agents/skills/` 触发桩 + `compose.yml` 原生 `include:`），Docker 采用轻量依赖自动汇总（`.dockerignore` + `Dockerfile`）与重型 sidecar（`report-cn`）分层混合模型，`agent-hooks` 升级为可扩展插件钩子总线，`awkit` 新增 `plugin list/add/remove/validate/sync` 子命令。
+- **原因**：实现核心规范零侵入、支持第三方即插即用插件扩展、保持主容器轻量快速构建并简化维护面与心智负担。
+
+## D020
+
+- **日期**：2026-12-12
+- **决策**：`v0.6.0` 预发布精修（不升版本）：将 `compose.yml`、`.dockerignore` 与本机 `.env` 收拢至 `.docker/`（`.docker/compose.yml` 设顶层 `name:` 防撞名、`.docker/Dockerfile.dockerignore`、`.docker/.env`），派生项目根目录仅留 `AGENTS.md`/`README.md`/`.gitignore` 3 文件；将插件钩子事件总线沉淀至底座 `ai_src/hook_bus.py`（`agent-hooks` 作为一等插件注册，卸载后安全返回 0 不锁死 Cursor，第三方钩子插件可独立运行）；抽取单源 `template/ai_src/lint_checks/_plugin_runtime.py` 供 `scripts/kit/plugins.py` 复用并严格校验 `requirements.txt`/`apt-packages.txt` 命名契约；新增 `awkit plugin new` 插件脚手架命令。
+- **原因**：彻底消除项目根目录容器配置杂项、根除卸载护栏插件后的 IDE 锁死风险与双实现漂移、消除非标准依赖文件名静默漏装并降低第三方插件开发门槛。
+
+## D021
+
+- **日期**：2026-12-12
+- **决策**：在 `v0.6.0` 底座与内置插件中正式区分本地容器与远程服务器原位执行（`DOCKER_TARGET=local` vs `remote-ssh`，配置仅存于 gitignored `.docker/.env`）：更新 `template/AGENTS.md`（A5/B3）、`template/README.md` 与 `lint.py --brief`（非阻塞识别并展示 `mode=local|remote-ssh`）；零改动 `scripts/kit/` 新增第 5 个自包含插件 `plugins/remote-docker/`（`remote_docker.py` 提供 `status`/`compose`/`exec`/`run-bg`/`logs` 原位 SSH 执行与 `--dry-run`，`hook_remote_guard.py` 接入 `ai_src/hook_bus.py` 在 `remote-ssh` 下阻断全局 `docker context use` 与误跑本地 `docker compose`）。
+- **原因**：确保项目文件仅在远程服务器单源留存（严禁来回复制同步引发漂移）、杜绝全局 Docker 上下文污染并防止 AI 在本地与远程机器间误执行命令。

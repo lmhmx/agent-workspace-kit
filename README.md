@@ -1,102 +1,133 @@
 # agent-workspace-kit（AI 项目管理规范与容器化模板）
 
-本仓库采用**“外层维护项目 + 内层通用底座 `template/` + 可选能力包 `packs/`”**的分层架构，向各类 AI 协作项目一键派生干净的项目骨架，并支持按需装配中文技术报告/LaTeX/Word/PPT 能力包。
+本仓库采用**“外层维护项目 + 内层通用底座 `template/` + VS Code 风格自包含插件 `plugins/`”**的分层架构（当前基线 **`v0.6.0`**，`docker_series="0.6"`），向各类 AI 协作项目一键派生零冗余的项目骨架，并通过零依赖统一 CLI `awkit` 管理项目派生、Plan-Apply 升级、内置/第三方即插即用插件、跨项目扫描与健康诊断。
 
-> **AI 操作规范入口**：维护本模板仓库的任何 AI 工具开始任务前，必须先完整阅读 [AGENTS.md](AGENTS.md)（含权限边界与架构联动矩阵）；历史架构决策见 [ai_docs/decisions.md](ai_docs/decisions.md)。
+> **AI 操作规范入口**：维护本模板仓库的任何 AI 工具开始任务前，必须先完整阅读 [AGENTS.md](AGENTS.md)（含权限边界与架构联动矩阵）；插件开发契约见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)；历史架构决策见 [ai_docs/decisions.md](ai_docs/decisions.md)。
 
 ## 核心设计特点
 
-- **通用底座 + 能力包 v2 零开销组合**：`template/` 仅保留领域无关的治理规范（可见 `ai_src/` 与 `ai_docs/`）、原生 `compose.yml` 轻量容器底座与插件化质检调度器；4 个可选能力包（`sci-compute`、`report-cn`、`parallel`、`changelog`，均为 `default: false`）通过 `compose_services`/`compose_volumes` 片段与 `managed_files`/`seed_files` 清单按需注入，支持多包冲突检测；`report-cn` 按 AAIF 标准将详细写作/转换/预览工作流封装为 `.agents/skills/report-cn/SKILL.md` 并精简 `AGENTS.md` Part B。
-- **插件化质检与硬门禁**：`ai_src/lint.py` 支持各 `check_*.py` 自注册 CLI 参数、`lint_config.json` 默认 `targets` 与 `--json` 输出；缺失启用模块或零实际执行直接阻断，杜绝假绿灯；`check_governance.py` 机检 Part A 🔒 哈希防篡改、分级容量软硬阈值、子目录 `**/AGENTS.md` 按需校验（≤ 80 行且禁重复 Part A/B1）、`.agents/skills/*/SKILL.md` 按需校验（YAML frontmatter `name`/`description`、断链与 `skill_max_lines: 150` 软告警）、B4/B5 上限、`decisions.md` 结构、`topics/` 前缀/孤儿与完结归档提醒、桥接文件、`.gitignore` 密钥规则及待合并冲突。
-- **原生 Docker Compose + 双层共用镜像 + BuildKit 缓存**：根目录 `compose.yml` 直接编排 `docker compose --profile base build base-image`、`docker compose up -d`、`docker compose exec box ...` 与 `docker compose exec -T box pip freeze`（彻底移除 `docker_ctl.py` 与 `stack.json`），默认启用进程与权限安全基线（`init: true`、`no-new-privileges:true`、`pids_limit: 2048`）；`Dockerfile.base`、`Dockerfile` 与 `Dockerfile.report` 统一启用 BuildKit `--mount=type=cache`（apt + pip，无 `# syntax=` 头与 `--no-cache-dir` / `PIP_NO_CACHE_DIR=1`）；支持可选 `--devcontainer` 生成 `.devcontainer/devcontainer.json` 复用根 `compose.yml` 与 `box` 服务；共用层封顶两级（`common-ai-base:0.5` 与 `common-ai-report:0.5`），通过 `/etc/kit-entrypoint.d/*.sh` 组合启动脚本，`HOST_UID`/`HOST_GID`/`HOST_FONTS_DIR` 写入根目录 `.env`。
-- **按需装配 `parallel` + `changelog` + `lint --brief`**：`lint.py --brief` 一键输出开工快照（含 B1、近期 Git 提交、专题任务完结提醒与容器状态）；启用 `parallel` 注入 `task_ctl.py`（精确路径匹配、跨 worktree 文件边界碰撞检测、`new` 自动同步 `.env` 与可选 `.worktreeinclude`、`--verify` 登记验收命令并在 `list`/`close` 展示但不自动执行、多活跃轨道检测 `ports:` 宿主机端口冲突告警、`close` 高亮提取 `## 待升格决策`、`--staged` 校验、`prune`/`drop`）；启用 `changelog` 注入 `log_tool.py`（`--track` 延迟渲染 `changelog.md`、配 `ai_docs/.gitattributes` `merge=union`）；`lint.py --install-hook` 安装跨 worktree 生效的 Git `pre-commit` 自动门禁。
-- **可控升级与有序迁移**：隐藏清单 `ai_docs/.kit-manifest.json` 记录模板基线、四类文件所有权、受管哈希与 `applied_migrations`，通过 `scripts/upgrade_project.py` 内置声明式有序 `MIGRATIONS` 表安全升级（支持 v0.4→v0.5 自动启用 `changelog`/`parallel`、清理未使用的 0/1 行日志与退役文件、保留用户 `.env`、卸载能力包时向上清理 `.agents/` 等空父目录；带写入失败 `_RollbackGuard` 自动回滚；存在 `.new` 冲突返回退出码 `2`；支持 `--diff`、`--check`、`--resolve`、`--devcontainer`、`--add-pack`、`--remove-pack`、`--adopt`）。
+- **VS Code 风格原子自包含插件 + 零侵入核心文档**：每个插件完整收敛在派生项目的 `ai_plugins/<id>/` 目录中，由 `plugin.json`（`schema_version: 1`，详见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)）声明触发条件与 7 类可选扩展点（`checks`、`tools`、`hooks`、`docker`、`workspace_seeds`、`gitignore`、`log_tags`）；彻底移除 `AGENTS.md` 与 `TOOLS.md` 中的 `<!-- PACK:... -->` 槽位，实现零侵入热插拔与第三方 Drop-in 扩展。
+- **内置 5 个自包含插件（均按需安装）**：
+  - `sci-compute`：声明式科研 Python 依赖（`requirements.txt` 自动汇总入 `box`）、中间数据忽略规则与同源 300 DPI 绘图规范。
+  - `report-cn`：中文技术报告 / 论文 / Word / PPT 交付与去 AI 化自检插件，采用独立按需 sidecar 服务 `report`（`common-ai-report:0.6`），内置 `markdown`/`tex`/`docx`/`pptx` 四个自动发现检查器与 6 个排版精修脚本。
+  - `changelog`：结构化分级变更日志套件（`ai_plugins/changelog/scripts/log_tool.py` + `events.jsonl` / `changelog.md` / `log_schema.json` / `.gitattributes` 种子）。
+  - `agent-hooks`：AI 核心运行时护栏插件（`ai_plugins/agent-hooks/scripts/hook_guard.py` + `.claude/settings.json` / `.cursor/hooks.json` 种子），作为一等插件通过 `contributions.hooks` 挂载至底座通用事件总线 `ai_src/hook_bus.py`，提供 `session-start` 开工快照、`pre-edit` 防篡改阻断、`pre-bash` 高危命令与宿主机 `python src/...` 阻断、`stop` 非阻断交接提醒；卸载 `agent-hooks` 后底座 `ai_src/hook_bus.py` 安全返回 `0`（永不锁死 Cursor `failClosed: true`），第三方钩子插件亦可脱离 `agent-hooks` 独立运行。
+  - `remote-docker`：远程 Linux 服务器 Docker 原位协作插件（`scripts/remote_docker.py` + `scripts/hook_remote_guard.py` + `.docker/remote.env.example` 种子）。支持单源服务器模式（文件仅存远程服务器，零本地/远程复制同步）：通过编辑器 Remote-SSH 直连服务器目录时使用默认 `DOCKER_TARGET=local`；本地 AI 会话经 SSH 原位操控远程服务器容器时在 gitignored `.docker/.env` 设 `DOCKER_TARGET=remote-ssh`（复用 `~/.ssh/config` 主机别名），提供 `status`/`compose`/`exec`/`run-bg`/`logs`（全支持 `--dry-run`），并通过 `hook_remote_guard.py` 接入 `ai_src/hook_bus.py` 自动拦截全局 `docker context use` 污染与误在本地执行的业务 `docker compose` 命令。
+  - 多代理协作收敛至 `AGENTS.md` A4“父 AI 与子 Agent 汇聚规范（对外单一出口）”，不再维护重型并行任务卡与 worktree 同步脚本。
+- **懒加载技能路由 + 单源插件运行时与动态聚合**：
+  - 插件契约校验、冲突检测、目录摘要与宿主同步逻辑统一收敛至单源 `template/ai_src/lint_checks/_plugin_runtime.py`（外层 `scripts/kit/plugins.py` 直接复用，零重复实现），并严格校验 `contributions.docker.requirements_file == "requirements.txt"` 与 `apt_packages_file == "apt-packages.txt"`。
+  - `python ai_src/lint.py --sync-plugins`（或 `awkit plugin sync`）为每个已安装插件生成极薄 AAIF 触发桩 `.agents/skills/<id>/SKILL.md`（清理过期桩时不触碰人工编写技能）、同步 `.docker/compose.yml` 原生 `include:` 区块（`../ai_plugins/<id>/<compose_file>`）、补齐缺失 `workspace_seeds` 并合并 `log_tags`。
+  - `python ai_src/lint.py --brief` 输出开工快照（自动区分 `.docker/.env` 中 `DOCKER_TARGET=local` 与 `remote-ssh` 目标模式，后者非阻塞提示远程主机与目录）与 `[已安装插件 (N)]` 单行触发路由；`python ai_src/lint.py --tools [--json]` 动态聚合底座（`lint.py`、`hook_bus.py`）与全部插件工具表。
+  - `ai_src/lint.py` 自动扫描 `ai_src/lint_checks/` 与 `ai_plugins/*/checks/check_*.py`，合并插件 `default_options` 与 `lint_config.json` `plugins.<id>` 覆写，无需手动改配置即可运行第三方检查器；`check_governance.py` 机检 Part A 🔒 防篡改、插件契约与目录 SHA-256 摘要、`.docker/compose.yml` 归一哈希、软硬容量阈值、嵌套 `**/AGENTS.md`、`.agents/skills/`、`decisions.md`、`topics/` 与 `.gitignore` 密钥兜底。
+- **干净 3 文件根目录 + Docker 分层混合构建模型（`0.6` 系列）**：
+  - 派生项目根目录仅保留 `AGENTS.md`、`README.md`、`.gitignore` 3 个文件，Compose 编排（`.docker/compose.yml`）、BuildKit 白名单（`.docker/Dockerfile.dockerignore`）与机器本机配置（`.docker/.env`，已 gitignore）全部收拢至 `.docker/`，统一执行 `docker compose -f .docker/compose.yml ...`。
+  - 轻量主服务 `box` 基于 `common-ai-base:0.6`（`build.context: ..`、`dockerfile: .docker/Dockerfile` + `.docker/Dockerfile.dockerignore` 严格白名单），自动汇总 `.docker/` 与全部 `ai_plugins/*/{requirements.txt,apt-packages.txt}`（支持 BuildKit apt/pip 缓存挂载与 `requirements.lock`）；`.docker/compose.yml` 通过顶层 `name: ${COMPOSE_PROJECT_NAME:-{{PROJECT_NAME}}}` 且不对 `box` 硬编码 `image:`，原生隔离多项目容器与本地镜像名，默认启用 `init: true`、`no-new-privileges:true`、`pids_limit: 2048` 安全基线，并支持可选 `--devcontainer`。
+  - 重型排版/专用工具链（如 `report-cn`）通过 `.docker/compose.yml` 顶部 `# KIT:PLUGINS-INCLUDE` 原生 `include: ../ai_plugins/<id>/compose.plugin.yml` 挂载独立按需 sidecar（`docker compose -f .docker/compose.yml --profile report run --rm report ...`），不拖慢日常主容器构建。
+- **Plan-Apply 单一真源升级引擎与统一 `awkit` CLI**：`ai_docs/.kit-manifest.json`（`schema_version: 2`）记录受管文件哈希与已安装插件 `{version, source, digest}`；`scripts/kit/upgrader.py` 通过 `UpgradePlan` 一次规划、`--dry-run`/`--diff`/`--check`/`apply_upgrade` 共享消费（带 `_RollbackGuard` 异常自动回滚、冲突退出码 `2` 与 `--resolve`/`--adopt`），升级内置插件同时完整保留本地第三方插件；根目录 `pyproject.toml` 提供零运行时依赖 `awkit` CLI。
 
 ## 目录结构
 
 ```text
 .
-├── AGENTS.md                 # 外层模板维护规则与联动修改矩阵
-├── README.md                 # 体系总览、派生用法与维护流程
-├── ai_docs/                  # 模板自身演进记忆（decisions.md / log_schema.json / events.jsonl / changelog.md）
+├── AGENTS.md                     # 外层模板维护规则与联动修改矩阵
+├── README.md                     # 体系总览、插件体系、CLI 与维护流程
+├── PLUGIN_CONTRACT.md            # v0.6.0 Plugin Contract v1 契约与第三方插件开发指南
+├── pyproject.toml                # 零依赖包元数据（v0.6.0，暴露 awkit / agent-workspace-kit CLI）
+├── ai_docs/                      # 模板自身演进记忆（decisions.md / log_schema.json / events.jsonl / changelog.md）
 ├── scripts/
-│   ├── kit_common.py         # 派生/升级公共引擎（清单、哈希、能力包校验与冲突检测）
-│   ├── create_project.py     # 从 template/ + packs/ 派生新业务项目的一键生成器
-│   └── upgrade_project.py    # 安全升级 Part A/受管工具、追加能力包与 --adopt 接管工具
+│   ├── kit/                      # 纯标准库模板核心引擎包
+│   │   ├── common.py             # 清单 (schema v2)、目录摘要 sha256_dir、compose 归一哈希、环境与桥接辅助
+│   │   ├── plugins.py            # 插件目录管理、启停与脚手架引擎（单源复用 template _plugin_runtime.py）
+│   │   ├── migrations.py         # 声明式有序版本迁移框架（面向 0.6.0+ 演进）
+│   │   ├── creator.py            # 从 template/ + plugins/ 派生新业务项目的核心实现
+│   │   ├── upgrader.py           # Plan-Apply 单一真源升级、内置插件更新、本地插件保留与回滚引擎
+│   │   └── cli.py                # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/plugin list|new|add|remove|validate|sync）
+│   ├── kit_common.py             # 向后兼容薄垫片（重导出 scripts.kit.common）
+│   ├── create_project.py         # 向后兼容直接执行入口（委托 scripts.kit.creator）
+│   └── upgrade_project.py        # 向后兼容直接执行入口（委托 scripts.kit.upgrader）
 ├── tests/
-│   ├── test_template.py      # 纯标准库回归测试套件（验证外层、底座、能力包、派生与升级）
-│   └── test_docker_smoke.py  # 可选的真实 Docker 容器冒烟测试（Docker 不可用时自动跳过）
-├── packs/
-│   ├── sci-compute/          # 科学计算、数据分析与科研绘图能力包（default: false，复用 common-ai-base:0.5）
-│   │   └── pack.json         # 声明 NumPy/SciPy/Pandas/Matplotlib 等增量包、计算/绘图日志标签与规范
-│   ├── report-cn/            # 中文技术报告 / LaTeX / Word / PPT 交付与去 AI 化自检能力包（default: false）
-│   │   ├── pack.json         # 能力包声明清单（schema v2，common-ai-report:0.5）
-│   │   ├── docker/           # Dockerfile.report / requirements.report.txt / entrypoint-fonts.sh / empty_fonts/
-│   │   ├── checks/           # _doc_common.py / terms/general.json / check_markdown / check_tex / check_docx / check_pptx
-│   │   ├── scripts/          # render_preview.py / docx_template.py / docx_ooxml.py / docx_polish.py / tex_to_docx.py / latex_to_omml.py
-│   │   ├── skills/           # SKILL.md（装配至 .agents/skills/report-cn/SKILL.md）
-│   │   └── specs/            # specification-技术报告写作与自检规范.md
-│   ├── parallel/             # 多会话并行任务卡与文件边界防碰撞门禁（default: false，含 task_ctl.py）
-│   └── changelog/            # 结构化分级变更日志与自动视图渲染（default: false，含 log_tool.py / gitattributes / seed）
-└── template/                 # 通用轻量项目底座（唯一默认复制的载荷）
-    ├── AGENTS.md             # 业务版通用协作规范（Part A 标记块 🔒 + Part B ✏️ + PACK 插槽）
-    ├── README.md             # 业务项目快速上手指南
-    ├── compose.yml           # 根目录原生 Docker Compose 编排（含进程安全基线与 # PACK 插槽）
-    ├── .gitignore            # 基础忽略规则（含 .env / *.pem / *.key / AGENTS.local.md / compose.override.yml）
-    ├── .docker/              # Dockerfile 增量层 / requirements.txt / apt-packages.txt / base/Dockerfile.base
-    ├── ai_src/               # TOOLS.md / lint.py / lint_checks/（无冗余包装器）
-    └── ai_docs/              # lint_config.json / decisions.md（.kit-manifest.json 于派生时生成）
+│   ├── _helpers.py               # 回归测试共享常量与辅助函数
+│   ├── test_governance.py        # 外层治理、模板基线、lint.py、check_governance、插件同步与 Skills 测试
+│   ├── test_plugins.py           # Plugin Contract v1、4 个内置插件、第三方 Drop-in 插件与钩子总线测试
+│   ├── test_report_cn.py         # report-cn sidecar 编排、文档质检与 OOXML/OMML/TeX 精修脚本测试
+│   ├── test_project_lifecycle.py # 派生、Plan-Apply 升级/回滚、内置/本地插件升级保留、--adopt 与 awkit CLI 测试
+│   ├── test_template.py          # 向后兼容聚合入口（一键加载以上 4 个领域模块）
+│   └── test_docker_smoke.py      # 可选真实 Docker 冒烟（base 0.6 + 插件依赖汇总 + 多目录隔离 + report-cn include/sidecar）
+├── plugins/                      # 内置自包含插件目录（派生/安装时原子复制至 ai_plugins/<id>/）
+│   ├── sci-compute/              # plugin.json / SKILL.md / requirements.txt
+│   ├── report-cn/                # plugin.json / SKILL.md / compose.plugin.yml / docker/ / checks/ / scripts/ / specs/
+│   ├── changelog/                # plugin.json / SKILL.md / scripts/log_tool.py / seed/ / gitattributes
+│   ├── agent-hooks/              # plugin.json / SKILL.md / scripts/hook_guard.py / seed/
+│   └── remote-docker/            # plugin.json / SKILL.md / scripts/remote_docker.py / scripts/hook_remote_guard.py / seed/
+└── template/                     # 通用轻量项目底座（干净 3 文件根目录，零插件槽位侵入）
+    ├── AGENTS.md                 # 业务版通用协作规范（v0.6.0；Part A 🔒 + Part B ✏️，含 ai_plugins/ 懒读规则）
+    ├── README.md                 # 业务项目快速上手指南
+    ├── .gitignore                # 基础忽略规则（含 .docker/.env / .docker/compose.override.yml / *.pem / *.key / AGENTS.local.md）
+    ├── .docker/                  # compose.yml（顶层 name: + # KIT:PLUGINS-INCLUDE）/ Dockerfile.dockerignore / Dockerfile / base/Dockerfile.base
+    ├── ai_src/                   # TOOLS.md / lint.py / hook_bus.py（通用钩子总线）/ lint_checks/（含单源 _plugin_runtime.py）
+    └── ai_docs/                  # lint_config.json / decisions.md（.kit-manifest.json 于派生时生成）
 ```
 
-## 派生与升级业务项目
+## 快速上手：`awkit` CLI 与插件管理
 
-在仓库根目录执行（不能位于本仓库内；若目标目录已存在，会自动交互询问是否将原有内容保留 `.git/` 并存档至 `legacy/`，亦可传 `--archive-existing` 直接存档并生成 AI 改造提示词）：
+支持免安装直接运行 `python -m scripts.kit.cli ...`，也可通过 `pipx` 可编辑安装一次后在任意项目目录直用 `awkit`：
 
 ```powershell
-# 查看可用能力包
-python scripts/create_project.py --list-packs
+# 可选：全局安装零依赖短命令（需 Python >= 3.11）
+pipx install -e .
 
-# 1. 默认派生：纯净通用轻量底座（common-ai-base:0.5，--container 可选，默认 <name>_box）
-python scripts/create_project.py --dest D:\Projects\my_tool --name my_tool --title "我的工程项目"
+# 1. 查看内置可用插件（支持 --json；若在派生项目内同时展示已安装列表）
+awkit plugin list
+# 或免安装直跑：python -m scripts.kit.cli plugin list
 
-# 2. 按需启用科研计算 / 中文报告 / 并行任务卡 / 变更日志（或 --packs all 全量装配）
-python scripts/create_project.py --dest D:\Projects\my_report --name my_report --container my_report_box --packs all
-python scripts/create_project.py --dest D:\Projects\my_proj --name my_proj --packs parallel,changelog
+# 2. 派生新业务项目（默认纯净底座 --plugins none；支持多选、all、all,-report-cn 或本地插件目录路径）
+awkit init --dest D:\Projects\my_tool --name my_tool --title "我的工程项目"
+awkit init --dest D:\Projects\my_proj --name my_proj --plugins sci-compute,changelog,agent-hooks
+awkit init --dest D:\Projects\my_report --name my_report --plugins all --devcontainer
 
-# 3. 自由多选、排除能力包，或按需启用工具桥接 / Dev Container
-python scripts/create_project.py --dest D:\Projects\my_calc --name my_calc --packs sci-compute
-python scripts/create_project.py --dest D:\Projects\my_calc2 --name my_calc2 --packs all,-report-cn
-python scripts/create_project.py --dest D:\Projects\my_proj2 --name my_proj2 --packs sci-compute --packs report-cn --bridges all --devcontainer
+# 3. 生命周期内随时创建、校验、增删或同步自包含插件（支持内置 ID 或本地第三方插件目录）
+awkit plugin new my-custom-plugin --with-check --with-hook --with-docker
+awkit plugin new my-custom-plugin --dest D:\Projects\my_tool --with-check --with-hook --install
+awkit plugin validate ./my-custom-plugin
+awkit plugin add report-cn --dest D:\Projects\my_tool
+awkit plugin add remote-docker --dest D:\Projects\my_tool
+awkit plugin add ./my-custom-plugin --dest D:\Projects\my_tool
+awkit plugin sync --dest D:\Projects\my_tool
+awkit plugin remove report-cn --dest D:\Projects\my_tool
 
-# 4. 接管改造已有项目目录（原有文件自动存档至 legacy/，保留根目录 .git/）
-python scripts/create_project.py --dest D:\Projects\existing_proj --name existing_proj --container existing_box --archive-existing
+# 4. 同步检查、差异预览、安全升级与接管存量项目（--dest 默认 .）
+awkit check --dest D:\Projects\my_tool
+awkit upgrade --dest D:\Projects\my_tool --diff
+awkit upgrade --dest D:\Projects\my_tool --resolve
+awkit upgrade --dest D:\Projects\legacy_proj --adopt
 
-# 5. 安全升级已派生项目（默认阻断脏工作区，支持 --dry-run / --diff / --check / --resolve / --devcontainer / --add-pack / --remove-pack / --adopt）
-python scripts/upgrade_project.py --dest D:\Projects\my_tool --dry-run
-python scripts/upgrade_project.py --dest D:\Projects\my_tool --diff
-python scripts/upgrade_project.py --dest D:\Projects\my_tool --check
-python scripts/upgrade_project.py --dest D:\Projects\my_tool --resolve
-python scripts/upgrade_project.py --dest D:\Projects\my_tool --devcontainer
-python scripts/upgrade_project.py --dest D:\Projects\my_tool --add-pack report-cn
-python scripts/upgrade_project.py --dest D:\Projects\my_tool --remove-pack report-cn
-python scripts/upgrade_project.py --dest D:\Projects\legacy_proj --adopt
+# 5. 跨目录批量扫描派生项目与综合健康诊断
+awkit scan D:\Projects --max-depth 4
+awkit doctor --dest D:\Projects\my_tool
 ```
+
+> 亦可直接放入第三方插件目录至 `<项目>/ai_plugins/<id>/` 后运行 `python ai_src/lint.py --sync-plugins` 完成即插即用；详细开发规范见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)。向后兼容脚本入口 `python scripts/create_project.py` 与 `python scripts/upgrade_project.py` 同样可用。
 
 ## 维护与回归测试
 
 ```powershell
-# 1. 运行全套模板回归测试（纯标准库，不依赖 Docker）
+# 1. 运行全套模板回归测试（纯标准库，不依赖 Docker；聚合运行 4 个拆分测试模块）
 python tests/test_template.py -v
+# 或使用 unittest 自动发现各领域模块（Docker 不可用时自动跳过冒烟测试）
+python -m unittest discover -s tests -p "test_*.py" -v
 
-# 可选：在已安装 Docker 的本机运行真实容器冒烟测试
+# 可选：在已安装 Docker 的本机运行真实容器冒烟测试（默认验证 0.6 base + 插件依赖汇总 + 多目录隔离 + report-cn include）
 python tests/test_docker_smoke.py -v
+# 可选：额外启用 report-cn 重型 sidecar 构建与 pandoc/xelatex/pymupdf 冒烟验证
+$env:AWKIT_DOCKER_REPORT_SMOKE="1"; python tests/test_docker_smoke.py -v
 
-# 2. 单独检查 template/ 通用底座基线是否合规
+# 2. 单独检查 template/ 通用底座基线与插件列表冒烟
 python template/ai_src/lint.py
+python -m scripts.kit.cli plugin list
 
-# 3. 记入模板自身演进日志（在仓库根目录可直接执行，无需 --root .；必须显式指定 --tool）
-python packs/changelog/scripts/log_tool.py add --tool <工具名> -l C -a refine -t rules,tools -m "更新通用规则并同步测试"
+# 3. 记入模板自身演进日志（必须显式指定 --tool；在仓库根目录可直接执行）
+python plugins/changelog/scripts/log_tool.py --root . add --tool <工具名> -l C -a refine -t rules,tools -m "更新通用规则并同步测试"
 
 # 4. 校验外层日志一致性
-python packs/changelog/scripts/log_tool.py validate
+python plugins/changelog/scripts/log_tool.py --root . validate
 ```

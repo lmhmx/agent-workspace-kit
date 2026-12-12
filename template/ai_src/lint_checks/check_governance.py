@@ -1,25 +1,34 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""核心内置质检模块：AGENTS.md 容量与 Part A 防篡改、B4/B5 上限、decisions/topics/tasks/桥接文件/密钥兜底校验。"""
+"""核心内置质检模块：AGENTS.md 容量与 Part A 防篡改、B4/B5 上限、ai_plugins 契约与同步、decisions/topics/桥接文件/密钥兜底校验。"""
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
-from lint_checks import LintContext
+from lint_checks import (
+    COMPOSE_REL,
+    LintContext,
+    check_plugin_conflicts,
+    check_plugins_sync_status,
+    discover_installed_plugins,
+    normalize_compose_for_hash,
+    parse_kit_version_from_agents,
+    sha256_dir,
+    sha256_file,
+    sha256_norm,
+)
 
 NAME = "governance"
-DESCRIPTION = "检查 AGENTS.md 容量/Part A 防篡改/B4-B5 上限、decisions/topics/tasks/桥接文件、.gitignore 与日志同步"
+DESCRIPTION = "检查 AGENTS.md 容量/Part A 防篡改/B4-B5 上限、ai_plugins 契约与同步、decisions/topics/桥接文件、.gitignore 与日志同步"
 
 PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
 STRAY_ROOT_FILES = ("SUMMARY.md", "notes.txt", "TODO.md")
 BRIDGE_FILES = ("CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md")
-NESTED_SKIP_DIRS = {".git", ".ai-tmp", "legacy", "reference", "node_modules", ".venv", "__pycache__"}
+NESTED_SKIP_DIRS = {".git", ".ai-tmp", "legacy", "reference", "node_modules", ".venv", "__pycache__", "ai_plugins"}
 WIN_ABS_RE = re.compile(r"""(?:['"][A-Za-z]:[\\/]|/mnt/[a-z]/)""")
 SKILL_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(?:(.*?)\n)?---[ \t]*(?:\n|\Z)", re.DOTALL)
 
@@ -56,14 +65,15 @@ def _extract_sec0_norm(agents_txt: str) -> str:
 
 
 def _sha256_norm(text: str) -> str:
-    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return sha256_norm(text)
 
 
 def _sha256_file(path: Path) -> str:
-    try:
-        return _sha256_norm(path.read_text(encoding="utf-8"))
-    except UnicodeDecodeError:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+    return sha256_file(path)
+
+
+def _is_raw_template(agents_txt: str) -> bool:
+    return ("{{" + "PROJECT_NAME}}") in agents_txt and ("{{" + "INIT_DATE}}") in agents_txt
 
 
 def _extract_h2_section(text: str, prefix: str) -> str:
@@ -219,27 +229,20 @@ def _lint_nested_agents(root: Path, root_agents_path: Path, max_lines: int) -> t
     return issues, warnings
 
 
-def _resolve_manifest_path(root: Path) -> tuple[Path | None, bool]:
+def _resolve_manifest_path(root: Path) -> Path | None:
     primary = root / "ai_docs" / ".kit-manifest.json"
-    if primary.is_file():
-        return primary, False
-    legacy = root / "ai_docs" / "kit_manifest.json"
-    if legacy.is_file():
-        return legacy, True
-    return None, False
+    return primary if primary.is_file() else None
 
 
 def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
-    is_raw_template = ("{{" + "PROJECT_NAME}}") in agents_txt and ("{{" + "BASE_IMAGE}}") in agents_txt
-    manifest_path, is_legacy = _resolve_manifest_path(root)
+    is_raw = _is_raw_template(agents_txt)
+    manifest_path = _resolve_manifest_path(root)
     if manifest_path is None:
-        if not is_raw_template and agents_txt:
-            issues.append("缺少 ai_docs/.kit-manifest.json（Part A 🔒 防篡改基线缺失；存量项目请运行 upgrade_project.py --adopt）")
+        if not is_raw and agents_txt:
+            issues.append("缺少 ai_docs/.kit-manifest.json（Part A 🔒 防篡改基线缺失；存量项目请运行 awkit upgrade --adopt）")
         return issues, warnings
-    if is_legacy:
-        warnings.append("检测到旧版清单 ai_docs/kit_manifest.json，请运行 upgrade_project.py 迁移至 ai_docs/.kit-manifest.json")
     manifest_rel = manifest_path.relative_to(root).as_posix()
 
     try:
@@ -270,8 +273,8 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
                     warnings.append(f"AGENTS.md Part A 🔒 已被定制（override: {override_note}），升级时需人工合并")
                 else:
                     issues.append(
-                        "AGENTS.md Part A 🔒 哈希与 .kit-manifest.json 不一致（AI 不得篡改只读区；"
-                        "若用户有意定制请在 ai_docs/.kit-manifest.json part_a.override 登记原因）"
+                        "AGENTS.md Part A 🔒 哈希与 .kit-manifest.json 不一致（AI 严禁修改 Part A 只读区或 ai_docs/.kit-manifest.json；"
+                        "人类定制规则请由用户在 B2 新增 `[U]` 条目或通过宿主机维护流程处理）"
                     )
 
     if expected_sec0 and agents_txt:
@@ -299,16 +302,62 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
         if not fp.is_file():
             drifted.append(f"{rel_path}(缺失)")
             continue
-        actual = _sha256_file(fp)
+        if rel_path == COMPOSE_REL:
+            actual = _sha256_norm(normalize_compose_for_hash(fp.read_text(encoding="utf-8")))
+        else:
+            actual = _sha256_file(fp)
         if actual != expected_hash:
             drifted.append(rel_path)
     if drifted:
-        hint = "（本机端口/GPU/挂载覆写建议放入 compose.override.yml 以免升级冲突）" if "compose.yml" in drifted else ""
+        hint = "（本机端口/GPU/挂载覆写建议放入 .docker/compose.override.yml 以免升级冲突）" if COMPOSE_REL in drifted else ""
         warnings.append(f"以下受管文件存在本地改动（升级模板时将生成 .new 提示合并）: {drifted[:8]}{hint}")
 
-    if pending:
-        warnings.append(f"存在待人工合并的模板升级冲突文件（请处理 .new 后运行 upgrade_project.py --resolve 同步清单）: {pending[:8]}")
+    plugins_manifest = manifest.get("plugins", {})
+    if isinstance(plugins_manifest, dict):
+        drifted_plugins: list[str] = []
+        missing_plugins: list[str] = []
+        for pid, pmeta in sorted(plugins_manifest.items()):
+            if not isinstance(pmeta, dict):
+                continue
+            pdir = root / "ai_plugins" / pid
+            if not pdir.is_dir():
+                missing_plugins.append(pid)
+                continue
+            expected_digest = pmeta.get("digest")
+            if expected_digest and sha256_dir(pdir) != expected_digest:
+                drifted_plugins.append(pid)
+        if missing_plugins:
+            warnings.append(
+                f"清单登记的插件目录缺失（如已手动移除请运行 awkit plugin sync 或 awkit upgrade）: {missing_plugins}"
+            )
+        if drifted_plugins:
+            warnings.append(
+                f"以下已安装插件存在本地改动（digest 与 .kit-manifest.json 不一致）: {drifted_plugins}"
+            )
 
+    if pending:
+        warnings.append(f"存在待人工合并的模板升级冲突文件（请处理 .new 后运行 awkit upgrade --resolve 同步清单）: {pending[:8]}")
+
+    return issues, warnings
+
+
+def _lint_plugins(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
+    issues: list[str] = []
+    warnings: list[str] = []
+    kit_version = parse_kit_version_from_agents(agents_txt)
+    valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_version)
+
+    for pname, errs in sorted(plugin_errors.items()):
+        for err in errs:
+            issues.append(f"插件 ai_plugins/{pname} 契约校验失败: {err}")
+
+    if valid_plugins:
+        print(f"[PLUGINS] 检查 {len(valid_plugins)} 个已安装插件: {sorted(valid_plugins)}")
+        issues.extend(
+            check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_plugins.items())])
+        )
+
+    warnings.extend(check_plugins_sync_status(root, kit_version=kit_version))
     return issues, warnings
 
 
@@ -414,11 +463,12 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
     if ai_src_dir.is_dir():
         managed_ai_rels = {
             "ai_src/lint.py",
-            "ai_src/log_tool.py",
-            "ai_src/task_ctl.py",
+            "ai_src/hook_bus.py",
+            "ai_src/lint_checks/__init__.py",
+            "ai_src/lint_checks/_plugin_runtime.py",
             "ai_src/lint_checks/check_governance.py",
         }
-        manifest_path, _ = _resolve_manifest_path(root)
+        manifest_path = _resolve_manifest_path(root)
         if manifest_path is not None:
             try:
                 m_obj = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
@@ -459,16 +509,27 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
     warnings: list[str] = []
     ai_docs = root / "ai_docs"
     topics_dir = ai_docs / "topics"
-    tasks_dir = ai_docs / "tasks"
-    task_files = sorted(p for p in tasks_dir.glob("*.md") if not p.name.startswith("_")) if tasks_dir.is_dir() else []
     md_files = [ai_docs / "decisions.md", ai_docs / "changelog.md"]
     topic_files = sorted(topics_dir.glob("*.md")) if topics_dir.is_dir() else []
     if topic_files:
         md_files.extend(topic_files)
-    if task_files:
-        md_files.extend(task_files)
 
-    # topics/ 命名规范与孤儿文件检查
+    # topics/ 命名规范与孤儿文件检查（由已安装插件 workspace_seeds 提供的专题由插件 SKILL 路由，免报孤儿）
+    plugin_seeded_topics: set[str] = set()
+    valid_plugins, _ = discover_installed_plugins(root, kit_version=parse_kit_version_from_agents(agents_txt))
+    for _, (_, pdata) in valid_plugins.items():
+        seeds = (pdata.get("contributions") or {}).get("workspace_seeds") or {}
+        for dst_rel in seeds.values():
+            if not isinstance(dst_rel, str):
+                continue
+            norm_dst = dst_rel.strip().replace("\\", "/")
+            while norm_dst.startswith("./"):
+                norm_dst = norm_dst[2:]
+            if norm_dst.startswith("ai_docs/topics/"):
+                rel_name = norm_dst[len("ai_docs/topics/"):]
+                if "/" not in rel_name and rel_name:
+                    plugin_seeded_topics.add(rel_name)
+
     index_txt = ""
     if topics_dir.is_dir():
         index_p = topics_dir / "INDEX.md"
@@ -478,7 +539,7 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
             if tp.name != "INDEX.md" and not tp.name.startswith(("reference-", "specification-", "task-")):
                 issues.append(f"ai_docs/topics/{tp.name} 缺少规范前缀（需 reference- / specification- / task-）")
             elif tp.name != "INDEX.md":
-                if tp.name not in agents_txt and tp.name not in index_txt:
+                if tp.name not in agents_txt and tp.name not in index_txt and tp.name not in plugin_seeded_topics:
                     warnings.append(f"ai_docs/topics/{tp.name} 未挂载至 AGENTS.md B5 或 topics/INDEX.md（疑似孤儿专题）")
                 if tp.name.startswith("task-"):
                     tp_txt = tp.read_text(encoding="utf-8", errors="ignore")
@@ -513,65 +574,25 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
     else:
         print(f"[DOCS] ai_docs 断链=0（检查 {sum(1 for p in md_files if p.is_file())} 份文档）")
 
-    is_raw_template = ("{{" + "PROJECT_NAME}}") in agents_txt and ("{{" + "BASE_IMAGE}}") in agents_txt
-    issues.extend(_lint_decisions(ai_docs / "decisions.md", decision_max_lines, is_raw_template=is_raw_template))
-
-    active_tracks: dict[str, dict] = {}
-    task_ctl_path = root / "ai_src" / "task_ctl.py"
-    if task_ctl_path.is_file():
-        try:
-            spec = importlib.util.spec_from_file_location("_task_ctl_gov", task_ctl_path)
-            if spec and spec.loader:
-                tmod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(tmod)
-                active_tracks = tmod._collect_all_active(root, tmod._shared_state_dir(root))
-        except Exception:
-            active_tracks = {}
-    if not active_tracks and task_files:
-        active_tracks = {p.stem: {"track": p.stem} for p in task_files}
-
-    if active_tracks:
-        print(
-            f"[TASKS] 当前活跃并行任务卡 {len(active_tracks)} 份: {sorted(active_tracks)}"
-            "（并行期间勿直接覆盖 B1 / decisions.md）"
-        )
-        for tf in task_files:
-            t_txt = tf.read_text(encoding="utf-8")
-            if "files:" not in t_txt and "负责文件" not in t_txt:
-                warnings.append(f"任务卡 ai_docs/tasks/{tf.name} 缺少文件边界声明（files: / 负责文件）")
-        if (root / ".git").exists():
-            try:
-                gs = subprocess.run(
-                    ["git", "-c", "core.quotepath=false", "status", "--porcelain", "--", "AGENTS.md", "ai_docs/decisions.md"],
-                    cwd=str(root),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                )
-            except OSError:
-                gs = None
-            if gs is not None and gs.returncode == 0 and gs.stdout.strip():
-                warnings.append("存在活跃并行任务卡，但检测到 AGENTS.md 或 ai_docs/decisions.md 有未收口改动")
+    issues.extend(_lint_decisions(ai_docs / "decisions.md", decision_max_lines, is_raw_template=_is_raw_template(agents_txt)))
 
     if topic_cross_refs:
         warnings.append(f"topics/ 存在横向互引（建议保持单跳星型拓扑）: {topic_cross_refs[:5]}")
 
     manifest_obj: dict = {}
-    m_path, _ = _resolve_manifest_path(root)
+    m_path = _resolve_manifest_path(root)
     if m_path is not None:
         try:
             manifest_obj = json.loads(m_path.read_text(encoding="utf-8-sig"))
         except Exception:
             manifest_obj = {}
-    packs_obj = manifest_obj.get("packs", {}) if isinstance(manifest_obj, dict) else {}
-    log_tool_path = root / "ai_src" / "log_tool.py"
-    has_changelog_pack = (isinstance(packs_obj, dict) and "changelog" in packs_obj) or log_tool_path.is_file()
+    plugins_obj = manifest_obj.get("plugins", {}) if isinstance(manifest_obj, dict) else {}
+    log_tool_path = root / "ai_plugins" / "changelog" / "scripts" / "log_tool.py"
+    has_changelog_plugin = (isinstance(plugins_obj, dict) and "changelog" in plugins_obj) or log_tool_path.is_file()
 
-    if has_changelog_pack:
+    if has_changelog_plugin:
         if not log_tool_path.is_file() or not (ai_docs / "log_schema.json").is_file() or not (ai_docs / "events.jsonl").is_file():
-            issues.append("缺少 ai_src/log_tool.py、ai_docs/log_schema.json 或 ai_docs/events.jsonl")
+            issues.append("缺少 ai_plugins/changelog/scripts/log_tool.py、ai_docs/log_schema.json 或 ai_docs/events.jsonl")
         else:
             spec = importlib.util.spec_from_file_location("_log_tool_gov", log_tool_path)
             if spec is None or spec.loader is None:
@@ -739,6 +760,10 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     n_iss, n_warn = _lint_nested_agents(ctx.root, agents_path, nested_max_lines)
     issues.extend(n_iss)
     warnings.extend(n_warn)
+
+    p_iss, p_warn = _lint_plugins(ctx.root, agents_txt)
+    issues.extend(p_iss)
+    warnings.extend(p_warn)
 
     s_iss, s_warn = _lint_skills(ctx.root, skill_max_lines)
     issues.extend(s_iss)

@@ -1,0 +1,12 @@
+# sci-compute 插件增量 Python 依赖（由 .docker/Dockerfile 自动汇入 box 镜像）
+numpy
+scipy
+pandas
+matplotlib
+seaborn
+plotly
+sympy
+openpyxl
+ipython
+nbformat
+nbconvert
