@@ -175,3 +175,9 @@
 - **日期**：2026-12-13
 - **决策**：解除 `agent-hooks` 插件对 `.claude/` 与 `.cursor/` 客户端目录的强制默认播种：移除 `plugins/agent-hooks/plugin.json` 的 `workspace_seeds`，改为在 `hook_guard.py` 提供显式子命令 `install-client claude|cursor|all [--force]` 按需生成对应客户端接线配置（不覆写既有定制，删除后不再被 `--sync-plugins` 或 `awkit upgrade` 自动复活），并同步清理管理项目根目录的 `.claude/` 与 `.cursor/`。
 - **原因**：保持与 `--bridges` 一致的极简根目录与 IDE 中立原则，避免用户未使用的客户端文件夹污染项目根目录及随未来新客户端无限膨胀。
+
+## D030
+
+- **日期**：2026-12-13
+- **决策**：将模板项目（`template/AGENTS.md`、`pyproject.toml`、5 个内置插件 `requires_kit: ">=1.0.0"`、`scripts/kit/` 脚手架与文档测试）及自举管理项目统一升级定版为正式首版 **`v1.0.0`**（Docker 基础镜像大版本保持独立标签 `:1` 不变）。
+- **原因**：自包含插件契约 v1、统一单容器 `box`、人类维护 `.gitignore`、镜像标签三层解耦、`--no-docker` 本机模式与管理项目自举闭环均已成型并全量验证，正式迈入 1.0.0 稳定发布阶段。

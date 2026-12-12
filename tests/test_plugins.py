@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v0.6.0 VS Code 风格自包含插件契约、内置 4 插件、第三方 Drop-in 插件与钩子总线回归测试。"""
+"""v1.0.0 VS Code 风格自包含插件契约、内置 5 插件、第三方 Drop-in 插件与钩子总线回归测试。"""
 from __future__ import annotations
 
 import contextlib
@@ -110,7 +110,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "dir-b",
                         "name": "Mismatch",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "test",
                         "activation": {"when": "test", "skill": "SKILL.md"},
                     }
@@ -133,7 +133,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "trav-plug",
                         "name": "Traversal",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "test",
                         "activation": {"when": "test", "skill": "../escape.md"},
                     }
@@ -177,7 +177,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "bad-req-path",
                         "name": "Bad Docker Dep Filenames",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "non-standard docker dep filenames",
                         "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
@@ -208,7 +208,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "good-req-path",
                         "name": "Good Docker Dep Filenames",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "standard docker dep filenames",
                         "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
@@ -236,7 +236,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "bad-base-img",
                         "name": "Bad Base Image",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "invalid base_image and missing empty_fonts_dir",
                         "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
@@ -301,7 +301,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "bad-od",
                         "name": "Bad OnDemand",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "test",
                         "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
@@ -686,7 +686,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "custom-bus",
                         "name": "Custom Hook Bus",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "synthetic hook bus plugin",
                         "activation": {"when": "测试自定义钩子总线时激活。", "skill": "SKILL.md"},
                         "contributions": {
@@ -831,7 +831,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "secret-guard",
                         "name": "敏感文件守卫",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "检测业务目录中的敏感凭证文件",
                         "activation": {"when": "排查敏感文件或运行安全守卫时激活。", "skill": "SKILL.md"},
                         "contributions": {

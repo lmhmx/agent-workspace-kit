@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""可选的真实 Docker 容器冒烟测试（v0.6.0 .docker/ 干净根目录、统一单容器 box 与分层基础镜像 :1，Docker 不可用时自动跳过）。
+"""可选的真实 Docker 容器冒烟测试（v1.0.0 .docker/ 干净根目录、统一单容器 box 与分层基础镜像 :1，Docker 不可用时自动跳过）。
 
 用法：
     python tests/test_docker_smoke.py -v
@@ -90,7 +90,7 @@ class DockerSmokeTests(unittest.TestCase):
                         "id": "tiny-dep",
                         "name": "Tiny Dep",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "smoke test plugin dependency",
                         "activation": {"when": "Docker smoke dep check.", "skill": "SKILL.md"},
                         "contributions": {"docker": {"requirements_file": "requirements.txt"}},

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模板回归测试共享常量与纯标准库辅助函数（v0.6.0 自包含插件架构）。"""
+"""模板回归测试共享常量与纯标准库辅助函数（v1.0.0 自包含插件架构）。"""
 from __future__ import annotations
 
 import importlib.util

@@ -730,7 +730,7 @@ def scaffold_new_plugin(
         "id": pid,
         "name": display_name,
         "version": "0.1.0",
-        "requires_kit": ">=0.6.0",
+        "requires_kit": f">={common.parse_kit_version()}",
         "description": f"{display_name} 自定义插件",
         "activation": {
             "when": when_text,

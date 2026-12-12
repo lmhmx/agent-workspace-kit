@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模板派生与升级共用的公共引擎（v0.6.0，纯标准库，单源复用 _plugin_runtime.py）。"""
+"""模板派生与升级共用的公共引擎（v1.0.0，纯标准库，单源复用 _plugin_runtime.py）。"""
 from __future__ import annotations
 
 import hashlib

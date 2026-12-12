@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""外层治理、通用底座基线、lint.py 与 check_governance.py（v0.6.0 插件架构）回归测试。"""
+"""外层治理、通用底座基线、lint.py 与 check_governance.py（v1.0.0 插件架构）回归测试。"""
 from __future__ import annotations
 
 import json
@@ -138,7 +138,7 @@ class GovernanceTests(unittest.TestCase):
         self.assertNotIn("<!-- PACK:TOOLS -->", tools_txt)
 
         tpl_agents_txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("KIT:PART-A BEGIN v0.6.0", tpl_agents_txt)
+        self.assertIn("KIT:PART-A BEGIN v1.0.0", tpl_agents_txt)
         self.assertIn("KIT:PART-A END", tpl_agents_txt)
         self.assertIn("人类定制规则入口", tpl_agents_txt)
         self.assertIn("### 常规开工、收工与文档自维护", tpl_agents_txt)
@@ -151,7 +151,7 @@ class GovernanceTests(unittest.TestCase):
         self.assertIn('sh -c "pip freeze > /workspace/.docker/requirements.lock"', (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
         self.assertNotIn("pip freeze > .docker/requirements.lock", (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
         for removed_slot in ("<!-- PACK:B2 -->", "<!-- PACK:B4 -->", "<!-- PACK:B5 -->", "{{PACKS}}", "{{BASE_IMAGE}}"):
-            self.assertNotIn(removed_slot, tpl_agents_txt, f"v0.6.0 AGENTS.md 不应残留槽位: {removed_slot}")
+            self.assertNotIn(removed_slot, tpl_agents_txt, f"v1.0.0 AGENTS.md 不应残留槽位: {removed_slot}")
 
         # 底座及插件文档与 Docker 镜像标签彻底解耦：template/AGENTS.md 全文、template/README.md 与 report-cn/SKILL.md 均禁硬编码 common-ai-*；Part B 与 README 禁硬编码模板版本号
         tpl_ver, img_major = _tpl_version_and_series()
@@ -319,7 +319,7 @@ class GovernanceTests(unittest.TestCase):
 
     def test_version_and_docker_stack_alignment(self) -> None:
         tpl_ver, img_major = _tpl_version_and_series()
-        self.assertEqual(tpl_ver, "0.6.0")
+        self.assertEqual(tpl_ver, "1.0.0")
         self.assertEqual(img_major, "1")
         self.assertEqual(_tpl_image_major(), "1")
 
@@ -713,7 +713,7 @@ class GovernanceTests(unittest.TestCase):
                             "id": pid,
                             "name": pid,
                             "version": "1.0.0",
-                            "requires_kit": ">=0.6.0",
+                            "requires_kit": ">=1.0.0",
                             "description": "isolation test",
                             "activation": {"when": "test", "skill": "SKILL.md"},
                             "contributions": {
@@ -1069,7 +1069,7 @@ class GovernanceTests(unittest.TestCase):
                         "id": "conflict-cuda",
                         "name": "Conflict CUDA",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "conflicting base_image and check name",
                         "activation": {"when": "test conflict", "skill": "SKILL.md"},
                         "contributions": {
@@ -1151,7 +1151,7 @@ class GovernanceTests(unittest.TestCase):
                 "id": "a-no-fallback",
                 "name": "No Fallback Fonts",
                 "version": "1.0.0",
-                "requires_kit": ">=0.6.0",
+                "requires_kit": ">=1.0.0",
                 "description": "missing empty_fonts_dir",
                 "activation": {"when": "test", "skill": "SKILL.md"},
                 "contributions": {"docker": {"needs_host_fonts": True}},
@@ -1184,7 +1184,7 @@ class GovernanceTests(unittest.TestCase):
                         "id": "dot-skill",
                         "name": "Dot Skill",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "dot-prefixed skill path",
                         "activation": {"when": "测试点前缀技能路径", "skill": "./.hidden/SKILL.md"},
                     }

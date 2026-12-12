@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""从 template/ 与可选 plugins/ 一键派生新业务项目的生成器（v0.6.0，零第三方依赖）。
+"""从 template/ 与可选 plugins/ 一键派生新业务项目的生成器（v1.0.0，零第三方依赖）。
 
 用法示例：
     python scripts/create_project.py --list-plugins

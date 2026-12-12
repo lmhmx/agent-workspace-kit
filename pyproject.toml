@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-workspace-kit"
-version = "0.6.0"
+version = "1.0.0"
 description = "Template engine and CLI for AI-native containerized project workspaces"
 readme = "README.md"
 requires-python = ">=3.11"

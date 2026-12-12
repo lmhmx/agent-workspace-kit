@@ -3,7 +3,7 @@
   "id": "changelog",
   "name": "结构化分级变更日志",
   "version": "1.0.0",
-  "requires_kit": ">=0.6.0",
+  "requires_kit": ">=1.0.0",
   "description": "结构化分级变更日志与自动视图渲染插件（events.jsonl + changelog.md + log_tool.py）",
   "activation": {
     "when": "完成实质变更、阶段收工、记录或检索/校验结构化项目变更日志时激活。Use when recording, querying, rendering, or validating structured project changelog events.",

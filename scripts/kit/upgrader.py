@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""将已有派生项目安全升级至当前模板基线或接管无清单的存量项目（v0.6.0 Plan-Apply 单一真源，零第三方依赖）。
+"""将已有派生项目安全升级至当前模板基线或接管无清单的存量项目（v1.0.0 Plan-Apply 单一真源，零第三方依赖）。
 
 用法示例：
     python scripts/upgrade_project.py --dest ../my_proj --dry-run

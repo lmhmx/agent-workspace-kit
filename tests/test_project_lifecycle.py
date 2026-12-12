@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v0.6.0 项目派生、Plan-Apply 升级/回滚、内置/第三方插件升级保留、--adopt 与 awkit CLI 回归测试。"""
+"""v1.0.0 项目派生、Plan-Apply 升级/回滚、内置/第三方插件升级保留、--adopt 与 awkit CLI 回归测试。"""
 from __future__ import annotations
 
 import contextlib
@@ -448,7 +448,7 @@ class ProjectLifecycleTests(unittest.TestCase):
                         "id": "local-demo",
                         "name": "Local Demo",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "local third-party plugin",
                         "activation": {"when": "测试本地插件保留时激活。", "skill": "SKILL.md"},
                     }
@@ -497,14 +497,14 @@ class ProjectLifecycleTests(unittest.TestCase):
                 _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(old_proj), "--name", "old_kit_proj", "--plugins", "none"]).returncode,
                 0,
             )
-            old_agents = (old_proj / "AGENTS.md").read_text(encoding="utf-8").replace("`v0.6.0`", "`v0.5.0`", 1)
+            old_agents = (old_proj / "AGENTS.md").read_text(encoding="utf-8").replace("`v1.0.0`", "`v0.9.0`", 1)
             (old_proj / "AGENTS.md").write_text(old_agents, encoding="utf-8")
             old_m = json.loads((old_proj / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
-            old_m["kit_version"] = "0.5.0"
+            old_m["kit_version"] = "0.9.0"
             (old_proj / "ai_docs" / ".kit-manifest.json").write_text(json.dumps(old_m, indent=2), encoding="utf-8")
             add_incompat = _awkit(["plugin", "add", "sci-compute", "--dest", str(old_proj)])
             self.assertNotEqual(add_incompat.returncode, 0)
-            self.assertIn("0.6.0", add_incompat.stderr)
+            self.assertIn("1.0.0", add_incompat.stderr)
 
     def test_upgrade_adopt_devcontainer_and_env_preservation(self) -> None:
         _ensure_scripts_on_path()
@@ -650,7 +650,7 @@ class ProjectLifecycleTests(unittest.TestCase):
     def test_awkit_cli_and_pyproject(self) -> None:
         tpl_ver, _ = _tpl_version_and_series()
 
-        # 1) pyproject.toml 0.6.0 与零依赖校验
+        # 1) pyproject.toml 1.0.0 与零依赖校验
         pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(pp["project"]["name"], "agent-workspace-kit")
         self.assertEqual(pp["project"]["version"], tpl_ver)
@@ -690,7 +690,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(_awkit(["init", "--dest", str(p_oos), "--name", "proj_oos", "--plugins", "none"]).returncode, 0)
             m_oos_p = p_oos / "ai_docs" / ".kit-manifest.json"
             m_oos = json.loads(m_oos_p.read_text(encoding="utf-8"))
-            m_oos["kit_version"] = "0.5.9"
+            m_oos["kit_version"] = "0.9.9"
             m_oos_p.write_text(json.dumps(m_oos, ensure_ascii=False, indent=2), encoding="utf-8")
 
             p_pm = ws / "proj_pm"
@@ -963,7 +963,7 @@ class ProjectLifecycleTests(unittest.TestCase):
                         "id": "cuda-ml",
                         "name": "CUDA ML",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "generic third-party base_image plugin",
                         "activation": {"when": "运行 CUDA 算子时激活。", "skill": "SKILL.md"},
                         "contributions": {
@@ -1044,7 +1044,7 @@ class ProjectLifecycleTests(unittest.TestCase):
                         "id": "ext-img",
                         "name": "External Base",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.6.0",
+                        "requires_kit": ">=1.0.0",
                         "description": "external base_image without compose_file",
                         "activation": {"when": "测试外部镜像时激活。", "skill": "SKILL.md"},
                         "contributions": {"docker": {"base_image": "ghcr.io/demo/custom-base:1.0"}},

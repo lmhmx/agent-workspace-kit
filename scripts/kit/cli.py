@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Agent Workspace Kit 统一短命令 CLI（awkit v0.6.0，零第三方依赖）。
+"""Agent Workspace Kit 统一短命令 CLI（awkit v1.0.0，零第三方依赖）。
 
 用法示例：
     awkit init --dest ../my_proj --name my_proj --plugins sci-compute,report-cn

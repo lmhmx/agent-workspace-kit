@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模块化质检上下文、路径辅助与 v0.6.0 自包含插件运行时重导出（纯标准库）。"""
+"""模块化质检上下文、路径辅助与 v1.0.0 自包含插件运行时重导出（纯标准库）。"""
 from __future__ import annotations
 
 import argparse

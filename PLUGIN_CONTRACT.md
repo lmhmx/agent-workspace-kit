@@ -1,6 +1,6 @@
-# Plugin Contract v1（`v0.6.0` 插件开发与接入规范）
+# Plugin Contract v1（`v1.0.0` 插件开发与接入规范）
 
-> 本规范定义 `agent-workspace-kit` 自 `v0.6.0` 起采用的 **VS Code 风格自包含插件契约（Plugin Contract v1）**，同时适用于仓库内置插件（`plugins/<id>/`）与任意第三方即插即用插件（Drop-in Plugins）。
+> 本规范定义 `agent-workspace-kit`（正式基线 `v1.0.0`）采用的 **VS Code 风格自包含插件契约（Plugin Contract v1）**，同时适用于仓库内置插件（`plugins/<id>/`）与任意第三方即插即用插件（Drop-in Plugins）。
 
 ---
 
@@ -10,7 +10,7 @@
    - 每个插件全部文件完整收敛在派生项目的 `ai_plugins/<id>/` 目录下，移除该目录即可彻底卸载，不污染 `ai_src/` 或其他业务目录。
    - 派生项目根目录仅保留 3 个核心文件（`AGENTS.md`、`README.md`、`.gitignore`）；容器编排、忽略白名单与本机容器变量统一收敛至 `.docker/compose.yml`、`.docker/Dockerfile.dockerignore` 与 `.docker/.env`。
 2. **对 `AGENTS.md`、`TOOLS.md` 与 `.gitignore` 零侵入**：
-   - 插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落或占位槽位（`v0.6.0` 已彻底移除 `<!-- PACK:... -->` 槽位）。
+   - 插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落或占位槽位（已彻底移除旧版 `<!-- PACK:... -->` 槽位）。
    - 项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略及 `reference/` 保护），插件与同步脚本永不自动改写 `.gitignore`。
 3. **懒加载按需激活（Lazy Activation）**：
    - 宿主同步命令（`python ai_src/lint.py --sync-plugins` 或 `awkit plugin sync`）为每个已安装插件在 `.agents/skills/<id>/SKILL.md` 生成极薄 AAIF 触发桩（仅含 `activation.when` 与指向 `ai_plugins/<id>/<skill>` 的相对链接）。
@@ -30,7 +30,7 @@
   "id": "my-plugin",
   "name": "示例插件展示名",
   "version": "1.0.0",
-  "requires_kit": ">=0.6.0",
+  "requires_kit": ">=1.0.0",
   "description": "一句话说明本插件的职责与能力边界",
   "activation": {
     "when": "一句话触发条件，说明 AI 何时应激活并阅读本插件 SKILL.md。",
@@ -83,7 +83,7 @@
 | `id` | `str` | 匹配 `^[a-z0-9][a-z0-9_-]{0,39}$`，且**必须与所在目录名完全一致** |
 | `name` | `str` | 非空展示名称 |
 | `version` | `str` | 语义化版本号（如 `"1.0.0"`） |
-| `requires_kit` | `str` | 兼容模板基线约束（如 `">=0.6.0"`、`"==0.6.0"`） |
+| `requires_kit` | `str` | 兼容模板基线约束（如 `">=1.0.0"`、`"==1.0.0"`） |
 | `description` | `str` | 非空一句话功能简介 |
 | `activation.when` | `str` | 非空单句触发条件（写入 `.agents/skills/<id>/SKILL.md` 与 `lint.py --brief`） |
 | `activation.skill` | `str` | 指向插件内工作流文档的相对路径（如 `"SKILL.md"`），文件必须存在 |
@@ -175,7 +175,7 @@ secret-guard/
   "id": "secret-guard",
   "name": "敏感文件扩展守卫",
   "version": "1.0.0",
-  "requires_kit": ">=0.6.0",
+  "requires_kit": ">=1.0.0",
   "description": "检测业务目录中遗留的明文凭证文件",
   "activation": {
     "when": "排查仓库敏感文件或调整安全守卫规则时激活。",

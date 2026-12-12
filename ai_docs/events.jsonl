@@ -54,3 +54,4 @@
 {"ts": "2026-12-12 23:46", "level": "C", "action": "refine", "tags": ["docs", "tools"], "tool": "Antigravity", "summary": "拆分全仓过长单行文档为多级列表，并修复 --no-docker B1 与缺 .docker/.env 诊断", "refs": ["D027"]}
 {"ts": "2026-12-12 23:53", "level": "M", "action": "feat", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "将本模板以 --no-docker 本机模式自举套用于仓库自身，装配 changelog 与 agent-hooks", "refs": ["D028"]}
 {"ts": "2026-12-13 00:21", "level": "M", "action": "refine", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "agent-hooks 移除默认 IDE 播种，改为 install-client 按需接线并清理管理项目 .claude/.cursor", "refs": ["D029"]}
+{"ts": "2026-12-13 00:48", "level": "M", "action": "deliver", "tags": ["arch", "rules"], "tool": "Antigravity", "summary": "模板项目与管理项目统一升级定版为正式首版 v1.0.0（镜像大版本保持独立 :1）", "refs": ["D030"]}
