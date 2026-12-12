@@ -7,17 +7,18 @@ description: "科学计算、数值仿真、数据分析与 300 DPI 科研绘图
 
 开展数值计算、基准实验或绘制科研插图时遵循以下规范；全局治理基线见 [AGENTS.md](../../AGENTS.md)。
 
-## 1. 容器依赖装配与执行环境
+## 1. 依赖装配与执行环境
 
-- 本插件通过 `ai_plugins/sci-compute/requirements.txt` 声明 NumPy / SciPy / Pandas / Matplotlib / Seaborn / Plotly / SymPy / OpenPyXL / Jupyter 基础包，由 `.docker/Dockerfile` 自动收集并装入 `box` 服务镜像。
-- 首次添加本插件后，请重建并启动容器以生效：
-  ```bash
-  docker compose -f .docker/compose.yml up -d --build
-  ```
-- 所有数值计算与绘图脚本一律在容器内执行（遵循 A5，严禁在宿主机直跑 `src/` 业务 Python）：
-  ```bash
-  docker compose -f .docker/compose.yml exec box python src/simulate.py
-  ```
+本插件通过 `ai_plugins/sci-compute/requirements.txt` 声明 NumPy / SciPy / Pandas / Matplotlib / Seaborn / Plotly / SymPy / OpenPyXL / Jupyter 基础包。
+
+- **Docker 模式（默认，存在 `.docker/compose.yml`）**：
+  - `.docker/Dockerfile` 自动收集并装入 `box` 服务镜像；首次添加本插件后重建并启动容器，所有数值计算与绘图脚本一律在容器内执行（遵循 A5，严禁在宿主机直跑 `src/` 业务 Python）：
+    ```bash
+    docker compose -f .docker/compose.yml up -d --build
+    docker compose -f .docker/compose.yml exec box python src/simulate.py
+    ```
+- **本机无容器模式（`--no-docker`）**：
+  - 在项目独立虚拟环境（`.venv` / `conda`）中运行 `pip install -r ai_plugins/sci-compute/requirements.txt` 安装依赖，然后直接执行 `python src/simulate.py`（禁止污染全局 Python 环境）。
 
 ## 2. 基线数据同源原则
 

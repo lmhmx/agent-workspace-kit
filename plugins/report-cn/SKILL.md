@@ -12,12 +12,16 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 - 严守事实诚实、去 AI 化文风、术语唯一口径、图表与基线数据（如 `results/*.json`）同源，以及“报告图（纵版）与 PPT 图（16:9）分轨同源”原则。
 - 研究局限性与待核验项集中单列维护，不散落正文各节末尾。
 
-## 2. 排版基础镜像准备（本机首次构建时）
-- 安装本插件后，`python ai_src/lint.py --sync-plugins` 会自动将项目唯一主容器 `box` 切换至排版基础镜像（由 `ai_plugins/report-cn/compose.plugin.yml` 定义，内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖），并挂载宿主机字体：
-  ```bash
-  docker compose -f .docker/compose.yml --profile base build base-image && docker compose -f .docker/compose.yml --profile base build report-base
-  docker compose -f .docker/compose.yml up -d --build
-  ```
+## 2. 运行环境与排版基础镜像准备
+- **Docker 模式（默认）**：
+  - 安装本插件后，`python ai_src/lint.py --sync-plugins` 会自动将项目唯一主容器 `box` 切换至排版基础镜像（由 `ai_plugins/report-cn/compose.plugin.yml` 定义，内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖），同时挂载宿主机字体：
+    ```bash
+    docker compose -f .docker/compose.yml --profile base build base-image && docker compose -f .docker/compose.yml --profile base build report-base
+    docker compose -f .docker/compose.yml up -d --build
+    ```
+- **本机无容器模式（`--no-docker`）**：
+  - 写作规范、4 个文档质检模块及纯标准库 OOXML 脚本（`docx_template.py` / `docx_polish.py` / `docx_ooxml.py`）可直接在宿主机运行 `python ...`。
+  - 转换与预览脚本（`tex_to_docx.py` / `latex_to_omml.py` / `render_preview.py`）复用本机已安装的 `pandoc` / `xelatex` / `libreoffice` / `pdftoppm`，也可随时通过 `awkit upgrade --docker` 启用容器化排版环境。
 
 ## 3. 文档转换与 OOXML/OMML 精修（统一在 `box` 容器内执行）
 - **生成 Word 样式模板**：

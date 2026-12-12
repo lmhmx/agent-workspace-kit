@@ -119,6 +119,12 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         ),
     )
     ap.add_argument(
+        "--no-docker",
+        action="store_true",
+        default=False,
+        help="可选：纯本机隔离环境模式（不生成 .docker/ 目录与容器编排；日后可随时通过 awkit upgrade --docker 启用）",
+    )
+    ap.add_argument(
         "--devcontainer",
         action="store_true",
         help="可选：生成 .devcontainer/devcontainer.json 复用 .docker/compose.yml，支持 VS Code/Cursor 一键 Reopen in Container",
@@ -156,6 +162,11 @@ def main(
     if not DIR_NAME_RE.match(args.archive_dir) or args.archive_dir == ".git":
         print(f"[FAIL] 非法 --archive-dir {args.archive_dir!r}（须为有效子目录名且不能为 .git）", file=sys.stderr)
         return 1
+    if args.no_docker and args.devcontainer:
+        print("[FAIL] --devcontainer 依赖 Docker 容器编排，不能与 --no-docker 同时使用", file=sys.stderr)
+        return 1
+
+    docker_enabled = not args.no_docker
 
     template_dir = common.TEMPLATE_DIR
     repo_root = common.REPO_ROOT
@@ -274,12 +285,17 @@ def main(
         print(f"[DRY-RUN] 预演派生新项目 -> {dest_resolved}")
         if existing_entries:
             print(f"  - 存档原有 {len(existing_entries)} 项内容 -> {planned_archive_name}/（根目录 .git/ 将保留）")
-        img_summary = (
-            f"底座基础镜像 {base_image}, box 镜像 {box_base_img}"
-            if box_base_img != base_image
-            else f"基础镜像 {base_image}"
-        )
-        print(f"  - 复制底座 {template_dir} (v{tpl_version}, {img_summary}) -> {dest_resolved}")
+        if docker_enabled:
+            print("  - 运行模式: Docker 容器沙箱 (box)")
+            img_summary = (
+                f"底座基础镜像 {base_image}, box 镜像 {box_base_img}"
+                if box_base_img != base_image
+                else f"基础镜像 {base_image}"
+            )
+            print(f"  - 复制底座 {template_dir} (v{tpl_version}, {img_summary}) -> {dest_resolved}")
+        else:
+            print("  - 运行模式: 本机虚拟环境 (--no-docker，不生成 .docker/)")
+            print(f"  - 复制底座 {template_dir} (v{tpl_version}, 跳过 .docker/) -> {dest_resolved}")
         plug_disp = [f"{pid} ({src_kind})" for pid, _, _, src_kind in selected_entries] or ["(无)"]
         print(f"  - 插件: {plug_disp}")
         print(f"  - 工具桥接文件: {bridges or ['(不生成)']}")
@@ -287,11 +303,12 @@ def main(
             print(f"  - 生成 Dev Container 桥接: {DEVCONTAINER_REL}")
         print(f"  - 创建标准目录: {', '.join(STANDARD_DIRS)}")
         print(f"  - 生成受管清单: {MANIFEST_REL}")
-        print(f"  - 生成自解释本机环境配置: {DOCKER_ENV_REL}")
-        if needs_host_fonts and detected_fonts:
-            print(f"  - 探测宿主机字体目录: {detected_fonts} -> {DOCKER_ENV_REL}")
-        if uid_gid != (0, 0):
-            print(f"  - 探测宿主机 UID/GID: {uid_gid[0]}:{uid_gid[1]} -> {DOCKER_ENV_REL}")
+        if docker_enabled:
+            print(f"  - 生成自解释本机环境配置: {DOCKER_ENV_REL}")
+            if needs_host_fonts and detected_fonts:
+                print(f"  - 探测宿主机字体目录: {detected_fonts} -> {DOCKER_ENV_REL}")
+            if uid_gid != (0, 0):
+                print(f"  - 探测宿主机 UID/GID: {uid_gid[0]}:{uid_gid[1]} -> {DOCKER_ENV_REL}")
         if has_changelog:
             print(f"  - 日志 tags: {list(preview_tags)}")
         return 0
@@ -319,11 +336,16 @@ def main(
         archive_name_used = planned_archive_name
         archived_count = len(existing_entries)
 
+    copy_ignore = (
+        shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+        if docker_enabled
+        else shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".docker")
+    )
     shutil.copytree(
         template_dir,
         dest_resolved,
         dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        ignore=copy_ignore,
     )
     for rel_dir in STANDARD_DIRS:
         (dest_resolved / rel_dir).mkdir(parents=True, exist_ok=True)
@@ -344,16 +366,51 @@ def main(
         )
 
     agents_path = dest_resolved / "AGENTS.md"
-    if archive_name_used and agents_path.is_file():
+    if agents_path.is_file():
         agents_txt = agents_path.read_text(encoding="utf-8")
-        agents_txt = re.sub(
-            r"^(- \*\*下一步\*\*：).*$",
-            rf"\g<1>启动容器，将 `{archive_name_used}/` 中的原有文件按 A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`。",
-            agents_txt,
-            count=1,
-            flags=re.MULTILINE,
-        )
-        agents_path.write_text(agents_txt, encoding="utf-8", newline="\n")
+        agents_changed = False
+        if not docker_enabled:
+            host_b1_updates = (
+                (
+                    r"^(- \*\*预期交付与验收条件\*\*：).*$",
+                    r"\g<1>待首批任务明确预期交付件、验收标准与可执行验证命令（在项目独立虚拟环境中运行 `python ...`）。",
+                ),
+                (
+                    r"^(- \*\*最近完成与验证结论\*\*：).*$",
+                    r"\g<1>通过模板完成项目初始化（本机无容器模式），基线治理自检待运行。",
+                ),
+                (
+                    r"^(- \*\*阻塞 / 待决 / 暂缓\*\*：).*$",
+                    r"\g<1>无阻塞；准备项目独立虚拟环境并补充项目约定。",
+                ),
+                (
+                    r"^(- \*\*下一步\*\*：).*$",
+                    r"\g<1>补充任务验收条件，配置项目独立虚拟环境与定制 `ai_docs/lint_config.json`，开展首批任务。",
+                ),
+            )
+            for pat, repl in host_b1_updates:
+                new_txt = re.sub(pat, repl, agents_txt, count=1, flags=re.MULTILINE)
+                if new_txt != agents_txt:
+                    agents_txt = new_txt
+                    agents_changed = True
+        if archive_name_used:
+            next_step_txt = (
+                f"启动容器，将 `{archive_name_used}/` 中的原有文件按 A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`。"
+                if docker_enabled
+                else f"在项目独立虚拟环境中将 `{archive_name_used}/` 中的原有文件按 A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`。"
+            )
+            new_txt = re.sub(
+                r"^(- \*\*下一步\*\*：).*$",
+                rf"\g<1>{next_step_txt}",
+                agents_txt,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            if new_txt != agents_txt:
+                agents_txt = new_txt
+                agents_changed = True
+        if agents_changed:
+            agents_path.write_text(agents_txt, encoding="utf-8", newline="\n")
 
     replacements = {
         "{{PROJECT_NAME}}": args.name,
@@ -387,12 +444,13 @@ def main(
         print(f"[FAIL] 存在未替换的模板占位符: {leftovers}", file=sys.stderr)
         return 1
 
-    # 始终生成带完整顶部说明的自解释 .docker/.env（保留人类配置区并写入宿主机探测项）
-    write_docker_env(
-        dest_resolved,
-        fonts_dir=detected_fonts if (needs_host_fonts and detected_fonts) else None,
-        uid_gid=uid_gid if uid_gid != (0, 0) else None,
-    )
+    # Docker 模式下生成带完整顶部说明的自解释 .docker/.env（保留人类配置区并写入宿主机探测项）
+    if docker_enabled:
+        write_docker_env(
+            dest_resolved,
+            fonts_dir=detected_fonts if (needs_host_fonts and detected_fonts) else None,
+            uid_gid=uid_gid if uid_gid != (0, 0) else None,
+        )
 
     # 统一执行插件宿主同步（技能存根、.docker/compose.yml 插件编排区块、缺失 workspace_seeds、log_tags、.docker/.env 幂等校验）
     sync_res = sync_project_plugins(dest_resolved)
@@ -411,12 +469,22 @@ def main(
         else f"基础镜像 `{base_image}`"
     )
     archive_note = f"；原有 {archived_count} 项内容已存档至 `{archive_name_used}/`" if archive_name_used else ""
+    if docker_enabled:
+        d001_decision = (
+            f"基于模板 v{tpl_version}（{box_img_desc}，插件：{plugins_desc}）初始化 `{args.name}`，"
+            f"采用原生 Docker Compose（`{COMPOSE_REL}` 服务 `box`）与 `AGENTS.md` + `ai_docs/` + `ai_plugins/` 协作体系{archive_note}。"
+        )
+    else:
+        d001_decision = (
+            f"基于模板 v{tpl_version}（本机无容器模式，插件：{plugins_desc}）初始化 `{args.name}`，"
+            f"采用独立虚拟环境与 `AGENTS.md` + `ai_docs/` + `ai_plugins/` 协作体系{archive_note}。"
+        )
     decisions_txt = (
         "# 关键决策记录\n\n"
         "> 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。\n\n"
         "## D001\n\n"
         f"- **日期**：{today}\n"
-        f"- **决策**：基于模板 v{tpl_version}（{box_img_desc}，插件：{plugins_desc}）初始化 `{args.name}`，采用原生 Docker Compose（`{COMPOSE_REL}` 服务 `box`）与 `AGENTS.md` + `ai_docs/` + `ai_plugins/` 协作体系{archive_note}。\n"
+        f"- **决策**：{d001_decision}\n"
         "- **原因**：隔离运行环境、固化依赖并保障多 AI 协作交接与插件扩展一致性。\n"
     )
     (dest_resolved / "ai_docs" / "decisions.md").write_text(decisions_txt, encoding="utf-8", newline="\n")
@@ -491,22 +559,30 @@ def main(
         project_name=args.name,
         project_title=title,
         project_desc=args.desc,
-        base_image=base_image,
+        base_image=base_image if docker_enabled else "",
         plugins_meta=plugins_meta,
         bridges=bridges,
         devcontainer=args.devcontainer,
         applied_migrations=all_migration_ids(),
         kit_source=kit_source or None,
+        docker=docker_enabled,
     )
     common.write_manifest(dest_resolved, manifest)
 
     print(f"[OK] 新项目已生成 (模板 v{tpl_version}, plugins={selected_ids or ['none']}): {dest_resolved}")
+    if not docker_enabled:
+        print("[INFO] 运行模式: 本机虚拟环境 (--no-docker，未生成 .docker/)")
     if written_bridges:
         print(f"[INFO] 已生成工具桥接文件: {written_bridges}")
     if written_devcontainer:
         print(f"[INFO] 已生成 Dev Container 桥接: {DEVCONTAINER_REL}")
     if archive_name_used:
         print(f"[INFO] 原目录 {archived_count} 项内容已原封不动存档至: {dest_resolved / archive_name_used}")
+        dep_migrate_line = (
+            "2. 提取原有环境依赖至 .docker/requirements.txt 或 .docker/apt-packages.txt；\n"
+            if docker_enabled
+            else "2. 提取原有环境依赖至项目独立虚拟环境（如 requirements.txt / pyproject.toml）；\n"
+        )
         print(
             f"\n你可以手动将 `{archive_name_used}/` 中的文件按 AGENTS.md A2 整理至 src/、docs/、reference/、deliverables/，"
             "或复制以下提示词发给任意 AI 工具协助改造：\n"
@@ -514,11 +590,46 @@ def main(
             f"请先阅读本项目 AGENTS.md。原项目的历史文件已原样存档在 `{archive_name_used}/` 目录下。\n"
             f"请你先盘点 `{archive_name_used}/` 的全部内容并给出迁移方案（确认后再动手）：\n"
             "1. 按 AGENTS.md A2 的文件归属规则，将代码、文档、原始只读参考资料与交付件分别归位至 src/、docs/、reference/、deliverables/；\n"
-            "2. 提取原有环境依赖至 .docker/requirements.txt 或 .docker/apt-packages.txt；\n"
+            f"{dep_migrate_line}"
             "3. 刷新 AGENTS.md 的 B1–B3 项目说明与交付线映射，并运行 `python ai_src/lint.py` 校验通过；\n"
             f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
             "------------------------------------------------------------"
         )
+    if not docker_enabled:
+        host_steps: list[str] = [
+            f"  1) 进入项目并运行基线体检：cd {dest_resolved} && python ai_src/lint.py --brief && python ai_src/lint.py",
+        ]
+        req_paths: list[str] = []
+        container_toolchain_plugins: list[str] = []
+        for pid, _, pdata, _ in selected_entries:
+            docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
+            if not isinstance(docker_cfg, dict):
+                continue
+            req_file = docker_cfg.get("requirements_file")
+            if isinstance(req_file, str) and req_file.strip():
+                norm_req = req_file.strip().replace("\\", "/")
+                req_paths.append(f"{PROJECT_PLUGINS_REL}/{pid}/{norm_req}")
+            if docker_cfg.get("base_image") or docker_cfg.get("compose_file"):
+                container_toolchain_plugins.append(pid)
+        step_idx = 2
+        if req_paths:
+            pip_cmds = " && ".join(f"pip install -r {p}" for p in req_paths)
+            host_steps.append(f"  {step_idx}) 在项目独立虚拟环境中安装插件 Python 依赖：{pip_cmds}")
+            step_idx += 1
+        if container_toolchain_plugins:
+            host_steps.append(
+                f"  {step_idx}) 插件 {', '.join(container_toolchain_plugins)} 的纯标准库质检与工具可在本机直接运行；"
+                "如需启用其完整容器工具链，可随时执行：awkit upgrade --dest . --docker"
+            )
+            step_idx += 1
+        if "remote-docker" in selected_ids:
+            host_steps.append(
+                f"  {step_idx}) 已选插件 remote-docker：如需本机 .docker/compose.yml 与 .docker/.env 配合远程编排，"
+                "可执行：awkit upgrade --dest . --docker"
+            )
+            step_idx += 1
+        print("\n后续步骤（本机无容器模式，建议在项目独立虚拟环境中运行业务代码）：\n" + "\n".join(host_steps))
+        return 0
     compose_cmd = f"docker compose -f {COMPOSE_REL}"
     box_base_svc = ""
     if box_base_img != base_image:

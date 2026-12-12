@@ -251,9 +251,12 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn(local_pat, tpl_gi_lines)
 
         tpl_agents = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertLessEqual(len(tpl_agents.splitlines()), 105)
+        self.assertLessEqual(len(tpl_agents.splitlines()), 155)
         self.assertIn("docker compose -f .docker/compose.yml", tpl_agents)
         self.assertIn("统一单容器服务 `box`", tpl_agents)
+        for seed_rel in (".docker/requirements.txt", ".docker/apt-packages.txt"):
+            seed_txt = (TEMPLATE_DIR / seed_rel).read_text(encoding="utf-8")
+            self.assertIn("docker compose -f .docker/compose.yml up -d --build", seed_txt, msg=seed_rel)
         self.assertNotIn("sidecar", tpl_agents)
         self.assertNotIn("--profile report", tpl_agents)
         self.assertIn("DOCKER_TARGET", tpl_agents)

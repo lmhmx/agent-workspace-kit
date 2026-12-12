@@ -157,3 +157,9 @@
 - **日期**：2026-12-12
 - **决策**：将 Docker 基础镜像标签与模板语义化版本及项目文档彻底解耦，切换为独立大版本标签 `:1`（`common-ai-base:1` / `common-ai-report:1`、`LABEL template.image_major="1"`，`Dockerfile.report` 参数化为 `ARG BASE_IMAGE` + `FROM ${BASE_IMAGE}`），移除 `template/AGENTS.md` 文首与 `plugins/report-cn/SKILL.md` 中的镜像标签硬编码，并在 `template/README.md` 补充 `docker image prune -f` 清理提示。
 - **原因**：避免模板例行迭代迫使全机重建重型镜像与引发多处文档版本号漂移，确保 `.docker/compose.yml` 与插件 `compose.plugin.yml` 为镜像配置唯一真源。
+
+## D027
+
+- **日期**：2026-12-12
+- **决策**：引入可选 Docker 运行模式（默认开启，零隐式插件绑定）：`awkit init` 默认生成 `.docker/` 容器沙箱，追加 `--no-docker` 可派生纯本机独立虚拟环境项目（不生成 `.docker/`，仅与 `--devcontainer` 互斥；`sci-compute`/`report-cn` 等全部业务插件均无隐式 Docker 绑定，可在双模式下独立工作）；本机项目可随时经 `awkit upgrade --docker` 补装容器编排，且 `hook_guard.py`、`lint.py --brief` 与 `awkit doctor` 按 `.docker/compose.yml` 存在与否自动适配。
+- **原因**：兼顾强容器隔离与轻量本机虚拟环境场景，避免按插件名隐式切换运行架构带来的认知黑箱。

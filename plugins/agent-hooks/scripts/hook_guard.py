@@ -982,7 +982,7 @@ def _check_command_string(root: Path, cmd: str, in_container: bool = False, dept
         if mut_err is not None:
             return mut_err
 
-        if not in_container:
+        if not in_container and (root / ".docker" / "compose.yml").is_file():
             py_err = _check_host_business_python(root, tokens)
             if py_err is not None:
                 return py_err
@@ -1098,7 +1098,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_edit.add_argument("--format", choices=fmt_choices, default="auto", help="钩子协议格式（默认 auto）")
     p_edit.set_defaults(func=_cmd_pre_edit)
 
-    p_bash = sub.add_parser("pre-bash", help="校验 Shell 命令（阻断 A3 高危 Git/rm -rf、受保护写入与宿主机业务 Python 执行）")
+    p_bash = sub.add_parser("pre-bash", help="校验 Shell 命令（阻断 A3 高危 Git/rm -rf、受保护写入；Docker 模式下阻断宿主机业务 Python 执行）")
     p_bash.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_bash.add_argument("--cmd", default=None, help="待执行命令文本（省略时从 stdin hook JSON 解析）")
     p_bash.add_argument("--format", choices=fmt_choices, default="auto", help="钩子协议格式（默认 auto）")

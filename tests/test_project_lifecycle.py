@@ -163,6 +163,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue(manifest_p.is_file())
             manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema_version"], 2)
+            self.assertIs(manifest["docker"], True)
             self.assertEqual(manifest["kit_version"], tpl_ver)
             self.assertEqual(manifest["plugins"], {})
             self.assertEqual(manifest["applied_migrations"], kit_migrations.all_migration_ids())
@@ -1129,6 +1130,198 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(_snapshot_tree(proj), snap_before_resolve)
             manifest_after = json.loads((proj / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest_after["upgrade_status"], "pending_merge")
+
+    def test_no_docker_host_mode_and_upgrade_to_docker_e2e(self) -> None:
+        _, img_major = _tpl_version_and_series()
+        base_img = f"common-ai-base:{img_major}"
+        report_img = f"common-ai-report:{img_major}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 0) 默认 awkit init 仍启用 Docker（docker=True、生成 .docker/compose.yml）
+            def_proj = tmp_dir / "default_docker_proj"
+            def_res = _awkit(["init", "--dest", str(def_proj), "--name", "default_docker_proj"])
+            self.assertEqual(def_res.returncode, 0, msg=def_res.stdout + def_res.stderr)
+            self.assertTrue((def_proj / ".docker" / "compose.yml").is_file())
+            def_manifest = json.loads((def_proj / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
+            self.assertIs(def_manifest["docker"], True)
+            self.assertEqual(def_manifest["project"]["base_image"], base_img)
+
+            # a) awkit init --no-docker --devcontainer 快速失败
+            bad_dc = tmp_dir / "bad_no_docker_dc"
+            bad_dc_res = _awkit(
+                ["init", "--dest", str(bad_dc), "--name", "bad_no_docker_dc", "--no-docker", "--devcontainer"]
+            )
+            self.assertNotEqual(bad_dc_res.returncode, 0)
+            self.assertFalse(bad_dc.exists())
+
+            # b) awkit init --no-docker --dry-run 正常预演且零落盘
+            dry_host = tmp_dir / "dry_host_proj"
+            dry_res = _awkit(["init", "--dest", str(dry_host), "--name", "dry_host_proj", "--no-docker", "--dry-run"])
+            self.assertEqual(dry_res.returncode, 0, msg=dry_res.stdout + dry_res.stderr)
+            self.assertFalse(dry_host.exists())
+            self.assertIn("--no-docker", dry_res.stdout)
+
+            # c) awkit init --no-docker --plugins report-cn,sci-compute,agent-hooks：
+            #    零隐式插件-Docker 绑定、无 .docker/、docker=False、base_image=""、lint/brief/doctor/check 全绿
+            host_proj = tmp_dir / "host_mode_proj"
+            init_res = _awkit(
+                [
+                    "init",
+                    "--dest",
+                    str(host_proj),
+                    "--name",
+                    "host_mode_proj",
+                    "--no-docker",
+                    "--plugins",
+                    "report-cn,sci-compute,agent-hooks",
+                ]
+            )
+            self.assertEqual(init_res.returncode, 0, msg=init_res.stdout + init_res.stderr)
+            self.assertFalse((host_proj / ".docker").exists(), "--no-docker 下即使带 report-cn/sci-compute 也不得创建 .docker/")
+            self.assertEqual(
+                {p.name for p in host_proj.iterdir() if p.is_file()},
+                {".gitignore", "AGENTS.md", "README.md"},
+            )
+            host_manifest_p = host_proj / "ai_docs" / ".kit-manifest.json"
+            host_manifest = json.loads(host_manifest_p.read_text(encoding="utf-8"))
+            self.assertIs(host_manifest["docker"], False)
+            self.assertEqual(host_manifest["project"]["base_image"], "")
+            self.assertEqual(sorted(host_manifest["plugins"].keys()), ["agent-hooks", "report-cn", "sci-compute"])
+            self.assertFalse(any(k.startswith(".docker/") for k in host_manifest["managed"]))
+
+            host_agents_b1 = (host_proj / "AGENTS.md").read_text(encoding="utf-8").split("## B2.", 1)[0]
+            self.assertIn("本机无容器模式", host_agents_b1)
+            self.assertNotIn("容器服务 `box`", host_agents_b1)
+            self.assertNotIn("按需启动容器", host_agents_b1)
+
+            scan_mix = json.loads(_awkit(["scan", str(tmp_dir), "--json"]).stdout)
+            modes_by_name = {p["name"]: (p["docker"], p["mode"]) for p in scan_mix["projects"]}
+            self.assertEqual(modes_by_name["default_docker_proj"], (True, "docker"))
+            self.assertEqual(modes_by_name["host_mode_proj"], (False, "host"))
+
+            lint_tool = host_proj / "ai_src" / "lint.py"
+            lint_res = _run([sys.executable, str(lint_tool), "--json"], cwd=host_proj)
+            self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
+            lint_data = json.loads(lint_res.stdout)
+            self.assertTrue(lint_data["ok"], msg=lint_data)
+            self.assertEqual(lint_data["issues"], [], msg=lint_data)
+            self.assertEqual(lint_data["warnings"], [], msg=lint_data)
+
+            brief_json_res = _run([sys.executable, str(lint_tool), "--brief", "--json"], cwd=host_proj)
+            self.assertEqual(brief_json_res.returncode, 0, msg=brief_json_res.stdout + brief_json_res.stderr)
+            brief_data = json.loads(brief_json_res.stdout)
+            self.assertIs(brief_data["container"]["configured"], False)
+            self.assertEqual(brief_data["container"]["mode"], "host")
+            brief_txt_res = _run([sys.executable, str(lint_tool), "--brief"], cwd=host_proj)
+            self.assertEqual(brief_txt_res.returncode, 0)
+            self.assertIn("未启用（本机模式", brief_txt_res.stdout)
+
+            doc_res = _awkit(["doctor", "--dest", str(host_proj), "--json"])
+            self.assertEqual(doc_res.returncode, 0, msg=doc_res.stdout + doc_res.stderr)
+            doc_data = json.loads(doc_res.stdout)
+            self.assertTrue(doc_data["ok"], msg=doc_data)
+            self.assertEqual(doc_data["checks"]["docker"]["status"], "ok", msg=doc_data["checks"]["docker"])
+            self.assertEqual(doc_data["checks"]["docker"]["warnings"], [], msg=doc_data["checks"]["docker"])
+            self.assertEqual(doc_data["checks"]["env"]["status"], "ok", msg=doc_data["checks"]["env"])
+            self.assertEqual(doc_data["checks"]["env"]["warnings"], [], msg=doc_data["checks"]["env"])
+            self.assertEqual(doc_data["checks"]["governance"]["status"], "ok", msg=doc_data["checks"]["governance"])
+            self.assertEqual(doc_data["checks"]["governance"]["warnings"], [], msg=doc_data["checks"]["governance"])
+            self.assertEqual(doc_data["checks"]["plugins"]["status"], "ok", msg=doc_data["checks"]["plugins"])
+
+            self.assertEqual(_awkit(["check", "--dest", str(host_proj)]).returncode, 0)
+
+            # d) awkit upgrade（不带 --docker）保持 docker=False 且不重建 .docker/
+            up_keep = _awkit(["upgrade", "--dest", str(host_proj)])
+            self.assertEqual(up_keep.returncode, 0, msg=up_keep.stdout + up_keep.stderr)
+            self.assertFalse((host_proj / ".docker").exists())
+            manifest_after_keep = json.loads(host_manifest_p.read_text(encoding="utf-8"))
+            self.assertIs(manifest_after_keep["docker"], False)
+            self.assertEqual(manifest_after_keep["project"]["base_image"], "")
+
+            # e) awkit upgrade --devcontainer（不带 --docker）快速失败
+            up_dc_fail = _awkit(["upgrade", "--dest", str(host_proj), "--devcontainer"])
+            self.assertNotEqual(up_dc_fail.returncode, 0)
+            self.assertIn("--docker", up_dc_fail.stderr)
+            self.assertFalse((host_proj / ".devcontainer").exists())
+            self.assertFalse((host_proj / ".docker").exists())
+
+            # f) 移除 manifest 后 awkit upgrade --adopt 干净反推 docker=False
+            host_manifest_p.unlink()
+            up_adopt = _awkit(["upgrade", "--dest", str(host_proj), "--adopt"])
+            self.assertEqual(up_adopt.returncode, 0, msg=up_adopt.stdout + up_adopt.stderr)
+            self.assertFalse((host_proj / ".docker").exists())
+            adopted_manifest = json.loads(host_manifest_p.read_text(encoding="utf-8"))
+            self.assertIs(adopted_manifest["docker"], False)
+            self.assertEqual(adopted_manifest["project"]["base_image"], "")
+            self.assertEqual(sorted(adopted_manifest["plugins"].keys()), ["agent-hooks", "report-cn", "sci-compute"])
+            self.assertEqual(_run([sys.executable, str(lint_tool)], cwd=host_proj).returncode, 0)
+            self.assertEqual(_awkit(["check", "--dest", str(host_proj)]).returncode, 0)
+
+            # g) awkit upgrade --docker：--check 返回 1、--diff 预览 4 个容器核心文件、应用后完整启用 Docker 并同步 report-cn
+            snap_before_docker = _snapshot_tree(host_proj)
+            chk_docker = _awkit(["upgrade", "--dest", str(host_proj), "--docker", "--check"])
+            self.assertEqual(chk_docker.returncode, 1, msg=chk_docker.stdout + chk_docker.stderr)
+            self.assertEqual(_awkit(["check", "--dest", str(host_proj), "--docker"]).returncode, 1)
+            self.assertEqual(_snapshot_tree(host_proj), snap_before_docker)
+
+            diff_docker = _awkit(["upgrade", "--dest", str(host_proj), "--docker", "--diff"])
+            self.assertEqual(diff_docker.returncode, 0, msg=diff_docker.stdout + diff_docker.stderr)
+            self.assertEqual(_snapshot_tree(host_proj), snap_before_docker)
+            for rel_hdr in (
+                "+++ b/.docker/compose.yml",
+                "+++ b/.docker/Dockerfile",
+                "+++ b/.docker/requirements.txt",
+                "+++ b/.docker/apt-packages.txt",
+            ):
+                self.assertIn(rel_hdr, diff_docker.stdout)
+
+            up_docker = _awkit(["upgrade", "--dest", str(host_proj), "--docker"])
+            self.assertEqual(up_docker.returncode, 0, msg=up_docker.stdout + up_docker.stderr)
+            self.assertIn("docker compose -f .docker/compose.yml", up_docker.stdout)
+            for rel_f in (
+                ".docker/compose.yml",
+                ".docker/Dockerfile",
+                ".docker/requirements.txt",
+                ".docker/apt-packages.txt",
+                ".docker/Dockerfile.dockerignore",
+                ".docker/base/Dockerfile.base",
+                ".docker/base/requirements.base.txt",
+                ".docker/.env",
+            ):
+                self.assertTrue((host_proj / rel_f).is_file(), f"upgrade --docker 后缺少文件: {rel_f}")
+
+            upgraded_manifest = json.loads(host_manifest_p.read_text(encoding="utf-8"))
+            self.assertIs(upgraded_manifest["docker"], True)
+            self.assertEqual(upgraded_manifest["project"]["base_image"], base_img)
+            self.assertIn(".docker/compose.yml", upgraded_manifest["managed"])
+
+            compose_txt = (host_proj / ".docker" / "compose.yml").read_text(encoding="utf-8")
+            self.assertIn(f"BASE_IMAGE: {report_img}", compose_txt)
+            self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", compose_txt)
+            self.assertIn("HOST_FONTS_DIR", compose_txt)
+
+            lint_after = _run([sys.executable, str(lint_tool), "--json"], cwd=host_proj)
+            self.assertEqual(lint_after.returncode, 0, msg=lint_after.stdout + lint_after.stderr)
+            lint_after_data = json.loads(lint_after.stdout)
+            self.assertTrue(lint_after_data["ok"], msg=lint_after_data)
+            self.assertEqual(lint_after_data["issues"], [], msg=lint_after_data)
+            self.assertEqual(lint_after_data["warnings"], [], msg=lint_after_data)
+            self.assertEqual(_awkit(["check", "--dest", str(host_proj)]).returncode, 0)
+
+            brief_after = json.loads(_run([sys.executable, str(lint_tool), "--brief", "--json"], cwd=host_proj).stdout)
+            self.assertIs(brief_after["container"]["configured"], True)
+            self.assertEqual(brief_after["container"]["mode"], "local")
+
+            # h) 模拟新电脑 git clone（删除已 gitignore 的 .docker/.env）：doctor 应给出 warn 并提示 --sync-plugins
+            (host_proj / ".docker" / ".env").unlink()
+            doc_no_env = json.loads(_awkit(["doctor", "--dest", str(host_proj), "--json"]).stdout)
+            self.assertEqual(doc_no_env["checks"]["env"]["status"], "warn", msg=doc_no_env["checks"]["env"])
+            self.assertTrue(
+                any("--sync-plugins" in w for w in doc_no_env["checks"]["env"]["warnings"]),
+                msg=doc_no_env["checks"]["env"],
+            )
 
 
 if __name__ == "__main__":

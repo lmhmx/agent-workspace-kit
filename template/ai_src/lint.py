@@ -471,7 +471,7 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
             "status": "remote_configured" if (host and rdir) else "remote_incomplete",
         }
     if not configured:
-        return {"configured": False, "mode": "local", "container": None, "status": "none"}
+        return {"configured": False, "mode": "host", "container": None, "status": "none"}
     if not shutil.which("docker"):
         return {"configured": True, "mode": "local", "container": "box", "status": "docker_cli_unavailable"}
     try:
@@ -634,7 +634,7 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     elif c.get("configured"):
         print(f"[容器] {c['container']} -> {c['status']} (模式=local)")
     else:
-        print("[容器] 未配置")
+        print("[容器] 未启用（本机模式，按项目独立虚拟环境运行）")
 
     if has_changelog:
         evs = payload["recent_events"]

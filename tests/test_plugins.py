@@ -1304,6 +1304,109 @@ class PluginsTests(unittest.TestCase):
             self.assertFalse((proj / "ai_plugins" / "report-cn").exists())
             self.assertFalse(pending_new.exists())
 
+    def test_host_mode_hook_guard_and_plugin_cli_adaptation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) hook_guard.py 经由 hook_bus.py 自适应：--no-docker 放行本机业务 Python，仍拦截 A3 高危命令；upgrade --docker 后自动拦截
+            hook_proj = tmp_dir / "host_hooks_proj"
+            init_h = _awkit(
+                ["init", "--dest", str(hook_proj), "--name", "host_hooks_proj", "--no-docker", "--plugins", "agent-hooks"]
+            )
+            self.assertEqual(init_h.returncode, 0, msg=init_h.stdout + init_h.stderr)
+            self.assertFalse((hook_proj / ".docker").exists())
+
+            bus_p = hook_proj / "ai_src" / "hook_bus.py"
+            for allowed_py in (
+                "python src/run.py",
+                "python -m src.app",
+                'python -c "import src.app"',
+            ):
+                ok_r = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", allowed_py], cwd=hook_proj)
+                self.assertEqual(
+                    ok_r.returncode,
+                    0,
+                    msg=f"--no-docker 本机模式应放行 {allowed_py!r}: {ok_r.stdout}\n{ok_r.stderr}",
+                )
+
+            for blocked_a3 in (
+                "git push --force",
+                "rm -rf src/",
+                "echo x > AGENTS.md",
+            ):
+                blk_r = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", blocked_a3], cwd=hook_proj)
+                self.assertEqual(
+                    blk_r.returncode,
+                    2,
+                    msg=f"--no-docker 本机模式仍应阻断高危命令 {blocked_a3!r}: {blk_r.stdout}\n{blk_r.stderr}",
+                )
+                self.assertIn("[BLOCK]", blk_r.stderr)
+
+            # 升级启用 Docker 后，hook_guard.py 立即自动恢复拦截宿主机 python src/run.py
+            up_h = _awkit(["upgrade", "--dest", str(hook_proj), "--docker"])
+            self.assertEqual(up_h.returncode, 0, msg=up_h.stdout + up_h.stderr)
+            self.assertTrue((hook_proj / ".docker" / "compose.yml").is_file())
+            for now_blocked_py in (
+                "python src/run.py",
+                "python -m src.app",
+                'python -c "import src.app"',
+            ):
+                blk_py = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", now_blocked_py], cwd=hook_proj)
+                self.assertEqual(
+                    blk_py.returncode,
+                    2,
+                    msg=f"upgrade --docker 后应自动阻断 {now_blocked_py!r}: {blk_py.stdout}\n{blk_py.stderr}",
+                )
+                self.assertIn("[BLOCK]", blk_py.stderr)
+
+            # 2) --no-docker 项目执行 awkit plugin add / remove (sci-compute, report-cn, remote-docker)：
+            #    不创建 .docker/，输出本机模式指引且卸载无 Docker 重建提示
+            pcli_proj = tmp_dir / "host_plugin_cli_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(pcli_proj), "--name", "host_plugin_cli_proj", "--no-docker", "--plugins", "none"]).returncode,
+                0,
+            )
+            self.assertFalse((pcli_proj / ".docker").exists())
+
+            add_sci = _awkit(["plugin", "add", "sci-compute", "--dest", str(pcli_proj)])
+            self.assertEqual(add_sci.returncode, 0, msg=add_sci.stdout + add_sci.stderr)
+            self.assertFalse((pcli_proj / ".docker").exists())
+            self.assertIn("pip install -r ai_plugins/sci-compute/requirements.txt", add_sci.stdout)
+            self.assertNotIn("docker compose", add_sci.stdout)
+
+            add_rep = _awkit(["plugin", "add", "report-cn", "--dest", str(pcli_proj)])
+            self.assertEqual(add_rep.returncode, 0, msg=add_rep.stdout + add_rep.stderr)
+            self.assertFalse((pcli_proj / ".docker").exists())
+            self.assertIn("awkit upgrade --dest . --docker", add_rep.stdout)
+            self.assertNotIn("docker compose", add_rep.stdout)
+
+            add_rem = _awkit(["plugin", "add", "remote-docker", "--dest", str(pcli_proj)])
+            self.assertEqual(add_rem.returncode, 0, msg=add_rem.stdout + add_rem.stderr)
+            self.assertFalse((pcli_proj / ".docker").exists())
+            self.assertIn("awkit upgrade --dest . --docker", add_rem.stdout)
+            self.assertNotIn("docker compose", add_rem.stdout)
+
+            lint_installed = _run([sys.executable, str(pcli_proj / "ai_src" / "lint.py"), "--json"], cwd=pcli_proj)
+            self.assertEqual(lint_installed.returncode, 0, msg=lint_installed.stdout + lint_installed.stderr)
+            installed_lint_data = json.loads(lint_installed.stdout)
+            self.assertTrue(installed_lint_data["ok"], msg=installed_lint_data)
+            self.assertEqual(installed_lint_data["issues"], [], msg=installed_lint_data)
+            self.assertEqual(installed_lint_data["warnings"], [], msg=installed_lint_data)
+
+            for pid in ("sci-compute", "report-cn", "remote-docker"):
+                rm_res = _awkit(["plugin", "remove", pid, "--dest", str(pcli_proj)])
+                self.assertEqual(rm_res.returncode, 0, msg=rm_res.stdout + rm_res.stderr)
+                self.assertFalse((pcli_proj / ".docker").exists())
+                self.assertNotIn("docker compose", rm_res.stdout)
+                self.assertNotIn("up -d --build", rm_res.stdout)
+
+            lint_pcli = _run([sys.executable, str(pcli_proj / "ai_src" / "lint.py"), "--json"], cwd=pcli_proj)
+            self.assertEqual(lint_pcli.returncode, 0, msg=lint_pcli.stdout + lint_pcli.stderr)
+            pcli_lint_data = json.loads(lint_pcli.stdout)
+            self.assertTrue(pcli_lint_data["ok"], msg=pcli_lint_data)
+            self.assertEqual(pcli_lint_data["issues"], [], msg=pcli_lint_data)
+            self.assertEqual(_awkit(["check", "--dest", str(pcli_proj)]).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

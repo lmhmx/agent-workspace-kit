@@ -29,6 +29,7 @@ from scripts.kit.common import (
     COMPOSE_REL,
     DEVCONTAINER_REL,
     DOCKER_ENV_REL,
+    DOCKER_SEED_FILES,
     MANIFEST_REL,
     NAME_RE,
     STANDARD_DIRS,
@@ -41,6 +42,7 @@ from scripts.kit.common import (
     extract_part_a,
     extract_sec0_normalized,
     extract_tools_managed,
+    managed_files_for_project,
     parse_bridges,
     parse_env_text,
     render_docker_env_text,
@@ -81,6 +83,8 @@ def _stage_reference_project(
     stage_dir: Path,
     proj: dict,
     bridges: list[str],
+    *,
+    use_docker: bool = True,
 ) -> None:
     argv = [
         "--dest",
@@ -92,6 +96,8 @@ def _stage_reference_project(
         "--plugins",
         "none",
     ]
+    if not use_docker:
+        argv.append("--no-docker")
     if bridges:
         argv.extend(["--bridges", ",".join(bridges)])
 
@@ -137,9 +143,9 @@ def _compute_planned_agents(
     return planned
 
 
-def _plan_env(dest: Path, *, needs_host_fonts: bool) -> EnvPlan:
+def _plan_env(dest: Path, *, needs_host_fonts: bool, allow_create: bool = False) -> EnvPlan:
     """基于单源 render_docker_env_text 规划 .docker/.env 就地更新（永不删除文件或覆盖注释/自定义键）。"""
-    if not (dest / ".docker").is_dir():
+    if not allow_create and not (dest / ".docker").is_dir():
         return EnvPlan(action="noop", content="")
     env_fp = dest / DOCKER_ENV_REL
     existing_text = env_fp.read_text(encoding="utf-8-sig") if env_fp.is_file() else None
@@ -184,6 +190,7 @@ def plan_upgrade(
     *,
     bridges_raw: str = "",
     devcontainer: bool = False,
+    enable_docker: bool = False,
     adopt: bool = False,
     resolve: bool = False,
     force: bool = False,
@@ -236,6 +243,12 @@ def plan_upgrade(
         if old_ver is not None and old_ver < mig_ver:
             m_plan = plan_fn(dest=dest, manifest=manifest, adopted_now=adopted_now)
             pending_migrations.append((mig_id, m_plan, apply_fn))
+
+    prev_docker = bool(manifest.get("docker", True))
+    if devcontainer and not (prev_docker or enable_docker):
+        raise PlanError("--devcontainer 依赖 Docker 容器编排，请同时追加 --docker 启用容器支持")
+    use_docker = bool(prev_docker or enable_docker)
+    enable_docker_now = bool(enable_docker and not prev_docker)
 
     all_bridges = list(dict.fromkeys(list(manifest.get("bridges", [])) + extra_bridges))
     use_devcontainer = bool(manifest.get("devcontainer", False) or devcontainer)
@@ -355,7 +368,7 @@ def plan_upgrade(
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "stage"
-        _stage_reference_project(stage, proj, all_bridges)
+        _stage_reference_project(stage, proj, all_bridges, use_docker=use_docker)
 
         # 1. Part A 检查与升级
         cur_agents = agents_path.read_text(encoding="utf-8-sig")
@@ -431,10 +444,11 @@ def plan_upgrade(
 
         # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块并保留插件编排配置）
         old_managed = manifest.get("managed", {})
+        managed_files = managed_files_for_project(use_docker)
         file_plans: list[tuple[str, str]] = []
         staged_managed_bytes: dict[str, bytes] = {}
         staged_managed_hashes: dict[str, str] = {}
-        for rel in BASE_MANAGED_FILES:
+        for rel in managed_files:
             src_fp = stage / rel
             if not src_fp.is_file():
                 continue
@@ -478,6 +492,15 @@ def plan_upgrade(
                 staged_managed_bytes[rel] = target_bytes
                 conflicts.append(f"受管文件有本地改动: {rel} -> 生成 {rel}.new")
 
+        staged_docker_seeds: dict[str, bytes] = {}
+        if enable_docker_now:
+            for rel in DOCKER_SEED_FILES:
+                src_fp = stage / rel
+                dst_fp = dest / rel
+                if not dst_fp.is_file() and src_fp.is_file():
+                    staged_docker_seeds[rel] = src_fp.read_bytes()
+                    actions.append(f"新增容器模板文件: {rel}")
+
         # 2b. TOOLS.md 受管区局部升级（保留项目自定义工具区）
         tools_mode = "none"
         tools_dst = dest / "ai_src" / "TOOLS.md"
@@ -519,7 +542,7 @@ def plan_upgrade(
                 actions.append("更新 ai_src/TOOLS.md 受管工具表（保留项目自定义工具区）")
 
         # 3. 清理已退役基础受管文件
-        remaining_managed_set = set(BASE_MANAGED_FILES)
+        remaining_managed_set = set(managed_files_for_project(use_docker))
         remove_plans: list[tuple[str, str]] = []
         for rel, exp_h in old_managed.items():
             if rel in remaining_managed_set:
@@ -542,7 +565,7 @@ def plan_upgrade(
         update_dockerfile_from = False
         cur_dockerfile = ""
         planned_dockerfile = ""
-        if dockerfile_path.is_file():
+        if use_docker and dockerfile_path.is_file():
             cur_dockerfile = dockerfile_path.read_text(encoding="utf-8-sig")
             m_arg = re.search(r"^ARG\s+BASE_IMAGE=(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
             m_from = re.search(r"^FROM\s+(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
@@ -596,7 +619,11 @@ def plan_upgrade(
             actions.append("更新 AGENTS.md 文首基线或 Part A 内容")
 
         # 7. 规划 .docker/.env 与最终 applied_migrations
-        env_plan = _plan_env(dest, needs_host_fonts=needs_host_fonts)
+        env_plan = (
+            _plan_env(dest, needs_host_fonts=needs_host_fonts, allow_create=enable_docker_now)
+            if use_docker
+            else EnvPlan(action="noop", content="")
+        )
 
         final_applied_migrations = list(applied_migrations)
         for mig_id, _, _ in pending_migrations:
@@ -622,6 +649,9 @@ def plan_upgrade(
         project_title=project_title,
         project_desc=proj.get("desc") or "",
         target_base_image=target_base_image,
+        use_docker=use_docker,
+        enable_docker_now=enable_docker_now,
+        staged_docker_seeds=staged_docker_seeds,
         needs_host_fonts=needs_host_fonts,
         extra_bridges=extra_bridges,
         all_bridges=all_bridges,
@@ -738,6 +768,14 @@ def apply_upgrade(plan: UpgradePlan) -> int:
                 guard.snapshot(new_fp)
                 guard.ensure_parent(new_fp)
                 new_fp.write_bytes(plan.staged_managed_bytes[rel])
+
+        # 5b. 启用 Docker 模式时补齐项目专属容器种子文件（.docker/Dockerfile / requirements.txt / apt-packages.txt）
+        if plan.enable_docker_now:
+            for rel, raw_bytes in plan.staged_docker_seeds.items():
+                dst_fp = dest / rel
+                guard.snapshot(dst_fp)
+                guard.ensure_parent(dst_fp)
+                dst_fp.write_bytes(raw_bytes)
 
         # 6. 内置插件原子升级 / 冲突 .new（本地/第三方插件完整保留）
         plugins_meta: dict[str, dict[str, str]] = {}
@@ -862,8 +900,9 @@ def apply_upgrade(plan: UpgradePlan) -> int:
 
         # 10. 重新同步插件宿主资产（技能存根 + .docker/compose.yml # KIT:PLUGINS-INCLUDE/# KIT:BOX-BASE-IMAGE/# KIT:BOX-VOLUMES + 缺失种子/log_tags + .docker/.env）
         guard.snapshot_tree(dest / ".agents")
-        guard.snapshot(dest / COMPOSE_REL)
-        guard.snapshot(dest / DOCKER_ENV_REL)
+        if plan.use_docker:
+            guard.snapshot(dest / COMPOSE_REL)
+            guard.snapshot(dest / DOCKER_ENV_REL)
         guard.snapshot(dest / "ai_docs" / "log_schema.json")
         rt = common.get_plugin_runtime()
         for _, pdata in plugins.discover_project_plugins(dest).values():
@@ -891,7 +930,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             project_name=plan.project_name,
             project_title=plan.project_title,
             project_desc=plan.project_desc,
-            base_image=plan.target_base_image,
+            base_image=plan.target_base_image if plan.use_docker else "",
             plugins_meta=plugins_meta,
             bridges=plan.all_bridges,
             part_a_override=plan.override_note,
@@ -899,6 +938,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             devcontainer=plan.use_devcontainer,
             applied_migrations=plan.final_applied_migrations,
             kit_source=plan.kit_source or None,
+            docker=plan.use_docker,
         )
         if plan.part_a_mode == "conflict":
             new_manifest["part_a"]["sha256"] = plan.expected_pa_hash
@@ -948,6 +988,11 @@ def apply_upgrade(plan: UpgradePlan) -> int:
 
     installed_ids = [pp.plugin_id for pp in plan.plugin_plans]
     print(f"[OK] 升级完成: {dest} -> v{plan.tpl_version} (plugins={installed_ids or ['none']})")
+    if plan.enable_docker_now:
+        print(
+            f"[INFO] 已启用 Docker 容器编排（{COMPOSE_REL}）；后续可执行：\n"
+            f"  docker compose -f {COMPOSE_REL} --profile base build base-image && docker compose -f {COMPOSE_REL} up -d --build"
+        )
     return 0
 
 
@@ -962,6 +1007,7 @@ def check_project_sync(dest: Path) -> dict:
             "has_manifest": False,
             "manifest_path": None,
             "name": resolved_dest.name,
+            "docker": (resolved_dest / COMPOSE_REL).is_file(),
             "kit_version": "",
             "baseline_version": baseline_version,
             "plugins": [],
@@ -982,6 +1028,7 @@ def check_project_sync(dest: Path) -> dict:
             "has_manifest": True,
             "manifest_path": MANIFEST_REL,
             "name": resolved_dest.name,
+            "docker": (resolved_dest / COMPOSE_REL).is_file(),
             "kit_version": "",
             "baseline_version": baseline_version,
             "plugins": [],
@@ -996,6 +1043,7 @@ def check_project_sync(dest: Path) -> dict:
 
     proj = raw_manifest.get("project", {}) if isinstance(raw_manifest, dict) else {}
     proj_name = str(proj.get("name") or resolved_dest.name)
+    docker_enabled = bool(raw_manifest.get("docker", True)) if isinstance(raw_manifest, dict) else True
     kit_ver = str(raw_manifest.get("kit_version", ""))
     plugins_map = raw_manifest.get("plugins", {})
     plugins_list = sorted(plugins_map.keys()) if isinstance(plugins_map, dict) else []
@@ -1011,6 +1059,7 @@ def check_project_sync(dest: Path) -> dict:
             "has_manifest": True,
             "manifest_path": MANIFEST_REL,
             "name": proj_name,
+            "docker": docker_enabled,
             "kit_version": kit_ver,
             "baseline_version": baseline_version,
             "plugins": plugins_list,
@@ -1035,6 +1084,7 @@ def check_project_sync(dest: Path) -> dict:
         "has_manifest": True,
         "manifest_path": MANIFEST_REL,
         "name": plan.project_name,
+        "docker": bool(plan.use_docker),
         "kit_version": plan.old_kit_version,
         "baseline_version": plan.tpl_version,
         "plugins": sorted(pp.plugin_id for pp in plan.plugin_plans),
@@ -1058,6 +1108,11 @@ def build_parser(prog: str | None = None, *, default_dest: Path | None = None) -
         "--bridges",
         default="",
         help="可选：补充生成工具桥接文件（现代主流客户端已原生读取 AGENTS.md；可选 claude,gemini 供旧版或串联 CLAUDE.local.md，copilot 仅旧版兼容，亦可传 all）",
+    )
+    ap.add_argument(
+        "--docker",
+        action="store_true",
+        help="可选：为未启用 Docker 的本机项目补装 .docker/ 容器编排并切换至 Docker 模式",
     )
     ap.add_argument(
         "--devcontainer",
@@ -1091,6 +1146,7 @@ def main(
             args.dest,
             bridges_raw=args.bridges,
             devcontainer=args.devcontainer,
+            enable_docker=args.docker,
             adopt=args.adopt,
             resolve=args.resolve,
             force=args.force,

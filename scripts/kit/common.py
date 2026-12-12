@@ -46,6 +46,19 @@ BASE_MANAGED_FILES: tuple[str, ...] = (
     ".docker/base/requirements.base.txt",
 )
 
+DOCKER_SEED_FILES: tuple[str, ...] = (
+    ".docker/Dockerfile",
+    ".docker/requirements.txt",
+    ".docker/apt-packages.txt",
+)
+
+
+def managed_files_for_project(docker_enabled: bool = True) -> tuple[str, ...]:
+    """返回指定运行模式下的受管文件清单（docker_enabled=False 时排除 .docker/*）。"""
+    if docker_enabled:
+        return BASE_MANAGED_FILES
+    return tuple(p for p in BASE_MANAGED_FILES if not p.startswith(".docker/"))
+
 # 现代 Cursor/Codex/Antigravity/Copilot/Claude Code(>=2.1.277) 均原生读取 AGENTS.md；
 # 工具桥接默认关闭：claude/gemini 供旧版客户端或串联 CLAUDE.local.md 使用，copilot 仅作旧版兼容。
 BRIDGE_SPECS: dict[str, tuple[str, str]] = {
@@ -360,14 +373,16 @@ def build_manifest(
     devcontainer: bool = False,
     applied_migrations: list[str] | None = None,
     kit_source: str | None = None,
+    docker: bool = True,
 ) -> dict:
     agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8-sig")
     pa = extract_part_a(agents_txt)
     part_a_hash = sha256_text(pa[0]) if pa else ""
     sec0_hash = sha256_text(extract_sec0_normalized(agents_txt))
 
+    docker_enabled = bool(docker)
     managed_hashes: dict[str, str] = {}
-    for rel in BASE_MANAGED_FILES:
+    for rel in managed_files_for_project(docker_enabled):
         fp = dest / rel
         if fp.is_file():
             managed_hashes[rel] = sha256_managed_file(fp, rel)
@@ -392,11 +407,12 @@ def build_manifest(
 
     manifest.update(
         {
+            "docker": docker_enabled,
             "project": {
                 "name": project_name,
                 "title": project_title,
                 "desc": project_desc,
-                "base_image": base_image,
+                "base_image": base_image if docker_enabled else "",
             },
             "plugins": normalized_plugins,
             "bridges": list(bridges or []),

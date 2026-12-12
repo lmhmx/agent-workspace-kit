@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from scripts.kit import common
-from scripts.kit.common import BRIDGE_SPECS, DEVCONTAINER_REL, NAME_RE
+from scripts.kit.common import BRIDGE_SPECS, COMPOSE_REL, DEVCONTAINER_REL, NAME_RE
 from scripts.kit.plugins import PROJECT_PLUGINS_REL
 
 
@@ -63,6 +63,9 @@ class UpgradePlan:
     project_title: str
     project_desc: str
     target_base_image: str
+    use_docker: bool
+    enable_docker_now: bool
+    staged_docker_seeds: dict[str, bytes]
     needs_host_fonts: bool
     extra_bridges: list[str]
     all_bridges: list[str]
@@ -110,6 +113,7 @@ class UpgradePlan:
             bool(self.actions)
             or bool(self.conflicts)
             or self.adopted_now
+            or self.enable_docker_now
             or self.plugin_sync_needed
             or self.manifest.get("upgrade_status") == "pending_merge"
             or self.manifest.get("kit_version") != self.tpl_version
@@ -160,15 +164,17 @@ def _infer_legacy_project(dest: Path, builtin_plugins: dict[str, tuple[Path, dic
                 "digest": "",
             }
 
+    has_docker = (dest / COMPOSE_REL).is_file()
     return {
         "schema_version": 2,
         "kit_version": inferred_ver,
         "kit_commit": "adopted",
+        "docker": has_docker,
         "project": {
             "name": name,
             "title": title,
             "desc": desc,
-            "base_image": common.parse_base_image(),
+            "base_image": common.parse_base_image() if has_docker else "",
         },
         "plugins": inferred_plugins,
         "bridges": [],
@@ -292,6 +298,17 @@ def format_upgrade_diffs(plan: UpgradePlan) -> list[str]:
         d = _format_unified_diff(old_txt, new_txt, from_label, f"b/{rel}", to_note)
         if d:
             chunks.append(d)
+
+    if plan.enable_docker_now:
+        for rel, raw_bytes in plan.staged_docker_seeds.items():
+            try:
+                new_txt = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                chunks.append(f"Binary files /dev/null and b/{rel} differ (copy)\n")
+                continue
+            d = _format_unified_diff("", new_txt, "/dev/null", f"b/{rel}")
+            if d:
+                chunks.append(d)
 
     # 内置插件升级/冲突差异预览
     for pp in plan.plugin_plans:

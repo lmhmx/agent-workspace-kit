@@ -1,6 +1,8 @@
 # {{PROJECT_NAME}}
 
-基于原生 Docker Compose 沙箱（`.docker/compose.yml`）、`AGENTS.md` 规范与自包含扩展插件体系搭建的多 AI 协作项目。项目根目录保持极简（仅保留 `AGENTS.md`、`README.md`、`.gitignore` 三个文件），所有容器编排、忽略清单与本机环境变量均收纳于 `.docker/`。
+基于 `AGENTS.md` 规范、自包含扩展插件体系及可选原生 Docker Compose 沙箱（默认启用 `.docker/compose.yml`，亦可 `--no-docker` 纯本机运行）搭建的多 AI 协作项目。
+
+项目根目录保持极简，仅保留 `AGENTS.md`、`README.md`、`.gitignore` 三个文件；启用 Docker 时，所有容器编排、忽略清单与本机环境变量均收纳于 `.docker/`。
 
 > **AI 操作规范入口**：参与本项目的任何 AI 工具开始任务前，必须先完整阅读 [AGENTS.md](AGENTS.md) 并严格遵守其中的全部操作规范、容器约定与交接流程。
 
@@ -9,9 +11,11 @@
 在项目根目录运行：
 
 ```powershell
-# 1. 开工状态快照、动态工具总清单与治理门禁（宿主机直跑，纯标准库）
+# 1. 开工状态快照、动态工具总清单、插件同步与治理门禁（宿主机直跑，纯标准库）
+#    注：在新电脑上 git clone 后，先跑一次 --sync-plugins 可自动探测并生成本机 .docker/.env
 python ai_src/lint.py --brief
 python ai_src/lint.py --tools
+python ai_src/lint.py --sync-plugins
 python ai_src/lint.py --only governance
 python ai_src/lint.py --install-hook
 
@@ -24,7 +28,8 @@ docker compose -f .docker/compose.yml exec box python src/<script>.py
 docker compose -f .docker/compose.yml exec box python ai_src/lint.py
 docker compose -f .docker/compose.yml exec box python ai_src/lint.py --json
 
-# 4. 增补依赖（写入 .docker/requirements.txt 或 .docker/apt-packages.txt 后重建）并在容器内安全锁版本（避免 PowerShell UTF-16 重定向编码坑；升级依赖或卸载插件前先刷新/移除旧 .docker/requirements.lock）
+# 4. 增补依赖（写入 .docker/requirements.txt 或 .docker/apt-packages.txt 后重建）并在容器内安全锁版本
+#    提示：容器内重定向可避免 PowerShell UTF-16 编码坑；升级依赖或卸载插件前先刷新/移除旧 .docker/requirements.lock
 docker compose -f .docker/compose.yml up -d --build
 docker compose -f .docker/compose.yml exec -T box sh -c "pip freeze > /workspace/.docker/requirements.lock"
 
@@ -37,21 +42,47 @@ docker image prune -f
 
 ## 自包含插件体系与容器边界
 
-- **自包含扩展插件（`ai_plugins/<id>/`）**：项目支持即插即用的自包含插件，对 `AGENTS.md` 与 `ai_src/TOOLS.md` 零侵入。可通过统一 CLI 管理或新建插件，也可直接将符合契约的本地第三方插件目录放入 `ai_plugins/<id>/` 后同步：
-  ```powershell
-  awkit plugin list                    # 查看可用与已安装插件
-  awkit plugin new <id>                # 生成自定义插件脚手架
-  awkit plugin add <name-or-path>      # 安装内置或本地路径插件
-  awkit plugin remove <id>             # 原子卸载插件并清理同步存根
-  awkit plugin validate <dir>          # 校验插件契约（plugin.json schema v1）
-  awkit plugin sync                    # 或宿主机直接运行 python ai_src/lint.py --sync-plugins
-  ```
-- **按需延迟加载与底座钩子总线**：
-  - `python ai_src/lint.py --sync-plugins` 自动在 `.agents/skills/<id>/SKILL.md` 生成薄路由存根、更新 `.docker/compose.yml` 插件编排区块（`include:`、`box` 基础镜像与只读卷挂载）、补齐缺失的工作区种子、合并日志标签并维护 `.docker/.env`；AI 仅在任务命中触发条件时按需阅读对应 `ai_plugins/<id>/SKILL.md`。
-  - 底座内置 `ai_src/hook_bus.py`（共享 `ai_src/hook_utils.py`）统一分发 `session-start` / `pre-edit` / `pre-bash` / `stop` 事件并注入归一化 `_awkit` 负载至已安装插件的 `contributions.hooks`；无钩子插件时安全放行（退出码 0），确保卸载插件不会锁死 IDE。
-- **统一单容器 `box` 与只读边界**：所有项目始终仅运行一个工作容器 `box`（由 `.docker/compose.yml` 与 `.docker/Dockerfile.dockerignore` 驱动，自动汇总 `.docker/` 与 `ai_plugins/*/{requirements.txt,apt-packages.txt}`，并由顶级 `name:` 按项目名隔离命名）；安装需专用底座或宿主机字体的插件时自动切换 `box` 基础镜像并补充只读卷挂载，无需记忆多套容器命令；`reference/` 以 `:ro` 只读挂载至 `/workspace/reference`；临时编排覆写可放 `.docker/compose.override.yml`（通过 `-f .docker/compose.yml -f .docker/compose.override.yml` 加载，已 `.gitignore`）。
-- **本地与远程服务器执行模式**：`.docker/.env`（已 `.gitignore`，顶部自带完整格式说明，新克隆后运行 `python ai_src/lint.py --sync-plugins` 可自动生成）通过 `DOCKER_TARGET=local|remote-ssh` 区分执行目标；默认 `local`（亦为远程服务器首选，直接连接服务器工作区即可零副本原位工作）；无法直连远程工作区时再启用 `DOCKER_TARGET=remote-ssh` 作为本地控制桩跨机桥接，由人类补全 `REMOTE_SSH_HOST` 与 `REMOTE_PROJECT_DIR`（以服务器文件为唯一真源，禁整仓复制同步，禁全局 `docker context use`，可按需通过 `awkit plugin list` 选用远程协作插件）。
-- **人类维护的统一 `.gitignore`**：项目根目录 `.gitignore` 由人类自主维护（模板升级与插件同步脚本永不改写），默认忽略 `.ai-tmp/`、`deliverables/*`、本机私有配置及常见构建/测试/科研/LaTeX 缓存，并保持 `reference/`、`handover/` 与 `ai_docs/reports/` 入库跟踪；自定义忽略规则直接追加至文件末尾即可。
+### 自包含扩展插件（`ai_plugins/<id>/`）
+
+项目支持即插即用的自包含插件，对 `AGENTS.md` 与 `ai_src/TOOLS.md` 零侵入。可通过统一 CLI 管理或新建插件，也可直接将符合契约的本地第三方插件目录放入 `ai_plugins/<id>/` 后同步：
+
+```powershell
+awkit plugin list                    # 查看可用与已安装插件
+awkit plugin new <id>                # 生成自定义插件脚手架
+awkit plugin add <name-or-path>      # 安装内置或本地路径插件
+awkit plugin remove <id>             # 原子卸载插件并清理同步存根
+awkit plugin validate <dir>          # 校验插件契约（plugin.json schema v1）
+awkit plugin sync                    # 或宿主机直接运行 python ai_src/lint.py --sync-plugins
+```
+
+### 按需延迟加载与底座钩子总线
+
+- **宿主同步与懒加载**：`python ai_src/lint.py --sync-plugins` 自动完成以下维护，AI 仅在命中触发条件时按需阅读对应 `ai_plugins/<id>/SKILL.md`：
+  - 在 `.agents/skills/<id>/SKILL.md` 生成薄路由存根；
+  - 更新 `.docker/compose.yml` 插件编排区块（`include:`、`box` 基础镜像与只读卷挂载）；
+  - 补齐缺失的工作区种子、合并日志标签并维护 `.docker/.env`。
+- **底座钩子总线**：内置 `ai_src/hook_bus.py`（共享 `ai_src/hook_utils.py`）统一分发 `session-start` / `pre-edit` / `pre-bash` / `stop` 事件并注入归一化 `_awkit` 负载至已安装插件；无钩子插件时安全放行（退出码 0），确保卸载插件不会锁死 IDE。
+
+### 统一单容器 `box` 与只读边界
+
+- **单一工作容器**：所有项目始终仅运行一个工作容器 `box`，由 `.docker/compose.yml` 与 `.docker/Dockerfile.dockerignore` 驱动，自动汇总 `.docker/` 与 `ai_plugins/*/{requirements.txt,apt-packages.txt}`，并由顶层 `name:` 按项目名隔离命名。
+- **插件自动切底座**：安装需专用底座或宿主机字体的插件时，自动切换 `box` 基础镜像并补充只读卷挂载，无需记忆多套容器命令。
+- **只读与局部覆写**：`reference/` 以 `:ro` 只读挂载至 `/workspace/reference`；临时编排覆写可放 `.docker/compose.override.yml`（通过 `-f .docker/compose.yml -f .docker/compose.override.yml` 加载，已 `.gitignore`）。
+
+### 执行模式（Docker 本地 / 远程 / 本机无容器）
+
+- **Docker 模式（默认）**：
+  - 本机私有配置位于 `.docker/.env`（已 `.gitignore`，顶部自带完整格式说明；新克隆后运行 `python ai_src/lint.py --sync-plugins` 可自动生成），通过 `DOCKER_TARGET=local|remote-ssh` 区分执行目标。
+  - 默认 `local`（亦为远程服务器首选，直接连接服务器工作区即可零副本原位工作）。
+  - 无法直连远程工作区时再启用 `DOCKER_TARGET=remote-ssh` 作为本地控制桩跨机桥接，由人类补全 `REMOTE_SSH_HOST` 与 `REMOTE_PROJECT_DIR`（以服务器文件为唯一真源，禁整仓复制同步，禁全局 `docker context use`，可按需通过 `awkit plugin list` 选用远程协作插件）。
+- **本机无容器模式（`--no-docker`）**：
+  - 未启用 Docker 时不生成 `.docker/` 目录，直接在项目独立虚拟环境（`.venv` / `conda`）内安装依赖（插件依赖可按需 `pip install -r ai_plugins/<id>/requirements.txt`）并运行 `python src/<script>.py` 与 `python ai_src/lint.py`。
+  - 日后随时可通过 `awkit upgrade --dest . --docker` 补装容器编排并切换至 Docker 模式。
+
+### 人类维护的统一 `.gitignore`
+
+- 项目根目录 `.gitignore` 由人类自主维护（模板升级与插件同步脚本永不改写）。
+- 默认忽略 `.ai-tmp/`、`deliverables/*`、本机私有配置及常见构建/测试/科研/LaTeX 缓存，并保持 `reference/`、`handover/` 与 `ai_docs/reports/` 入库跟踪；自定义忽略规则直接追加至文件末尾即可。
 
 如需进一步加固容器（零外网出站或按需降权），可在 `.docker/` 新建 `.docker/compose.override.yml`：
 

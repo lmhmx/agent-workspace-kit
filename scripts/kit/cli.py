@@ -78,6 +78,7 @@ def _cmd_check(argv: list[str]) -> int:
     ap.add_argument("--diff", action="store_true", help="同时输出待更新文件的 unified diff")
     ap.add_argument("--adopt", action="store_true", help="对无受管清单的存量项目执行反推检查")
     ap.add_argument("--bridges", default="", help="可选：检查追加工具桥接后的同步差异")
+    ap.add_argument("--docker", action="store_true", help="可选：检查为本机项目启用 Docker 容器编排后的同步差异")
     ap.add_argument("--devcontainer", action="store_true", help="可选：检查追加 Dev Container 后的同步差异")
     args = ap.parse_args(argv)
 
@@ -88,6 +89,8 @@ def _cmd_check(argv: list[str]) -> int:
         fwd.append("--adopt")
     if args.bridges:
         fwd.extend(["--bridges", args.bridges])
+    if args.docker:
+        fwd.append("--docker")
     if args.devcontainer:
         fwd.append("--devcontainer")
     return upgrader.main(fwd, prog="awkit check", default_dest=Path("."), configure_io=False)
@@ -177,6 +180,8 @@ def _cmd_scan(argv: list[str]) -> int:
                 "name": sync["name"],
                 "path": rel_path or ".",
                 "abs_path": str(pdir),
+                "docker": bool(sync.get("docker", True)),
+                "mode": "docker" if sync.get("docker", True) else "host",
                 "kit_version": sync["kit_version"],
                 "baseline_version": sync["baseline_version"],
                 "plugins": sync["plugins"],
@@ -215,13 +220,14 @@ def _cmd_scan(argv: list[str]) -> int:
             [
                 rec["name"],
                 rec["path"],
+                rec["mode"],
                 ver_disp,
                 plugs_disp,
                 rec["upgrade_status"],
                 rec["sync_status"],
             ]
         )
-    print(_format_table(["NAME", "PATH", "VERSION", "PLUGINS", "UPGRADE_STATUS", "SYNC"], table_rows))
+    print(_format_table(["NAME", "PATH", "MODE", "VERSION", "PLUGINS", "UPGRADE_STATUS", "SYNC"], table_rows))
     print(
         f"\n共发现 {len(records)} 个派生项目: "
         f"ok={summary['ok']}, out_of_sync={summary['out_of_sync']}, pending_merge={summary['pending_merge']}"
@@ -449,8 +455,36 @@ def _extract_plugin_base_images(dest: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def _project_docker_enabled(dest: Path) -> bool:
+    """判断项目是否启用 Docker 模式：优先读取清单 docker 字段；无清单时依据 .docker/compose.yml 存在性反推。"""
+    mp = resolve_manifest_path(dest)
+    if mp is not None:
+        try:
+            m_obj = json.loads(mp.read_text(encoding="utf-8-sig"))
+            if isinstance(m_obj, dict) and "docker" in m_obj:
+                return bool(m_obj["docker"])
+            return True
+        except Exception:
+            pass
+    return (dest / COMPOSE_REL).is_file()
+
+
 def _doctor_check_docker(dest: Path) -> dict[str, Any]:
     compose_configured = (dest / COMPOSE_REL).is_file()
+    docker_enabled = _project_docker_enabled(dest)
+    if not docker_enabled and not compose_configured:
+        return {
+            "status": "ok",
+            "mode": "host",
+            "compose_configured": False,
+            "compose_path": COMPOSE_REL,
+            "cli_available": bool(shutil.which("docker")),
+            "compose_available": False,
+            "compose_version": "",
+            "issues": [],
+            "warnings": [],
+            "message": "本机模式（未启用 Docker；如需启用可执行 awkit upgrade --docker）",
+        }
     docker_env = read_docker_env(dest)
     target = (docker_env.get("DOCKER_TARGET") or "local").strip().lower() or "local"
 
@@ -601,6 +635,16 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
 
 
 def _doctor_check_env(dest: Path) -> dict[str, Any]:
+    if not _project_docker_enabled(dest) and not (dest / COMPOSE_REL).is_file():
+        return {
+            "status": "ok",
+            "env_path": DOCKER_ENV_REL,
+            "has_env": False,
+            "docker_target": "host",
+            "issues": [],
+            "warnings": [],
+            "message": "本机模式（无需 .docker/.env）",
+        }
     issues: list[str] = []
     warnings: list[str] = []
     env_path = dest / DOCKER_ENV_REL
@@ -611,6 +655,10 @@ def _doctor_check_env(dest: Path) -> dict[str, Any]:
             env_data = read_docker_env(dest)
         except Exception as exc:
             issues.append(f"{DOCKER_ENV_REL} 读取失败: {exc}")
+    else:
+        warnings.append(
+            f"{DOCKER_ENV_REL} 尚未生成（新克隆项目请运行 `python ai_src/lint.py --sync-plugins` 自动探测并生成本机配置）"
+        )
 
     target = (env_data.get("DOCKER_TARGET") or "local").strip().lower() or "local"
     if target == "remote-ssh":
@@ -858,56 +906,76 @@ def _cmd_plugin_add(argv: list[str]) -> int:
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
 
     dinfo = info.get("docker_info") or {}
-    if dinfo.get("affects_docker"):
-        compose_cmd = f"docker compose -f {COMPOSE_REL}"
-        base_img = common.parse_base_image(dest_res / COMPOSE_REL)
-        docker_bin = shutil.which("docker")
-        svc_by_img: dict[str, str] = {}
-        for item in dinfo.get("base_services") or []:
-            img = item.get("image", "")
-            if img and img not in svc_by_img:
-                svc_by_img[img] = item.get("service", "")
+    has_compose = (dest_res / COMPOSE_REL).is_file()
+    if has_compose:
+        if dinfo.get("affects_docker"):
+            compose_cmd = f"docker compose -f {COMPOSE_REL}"
+            base_img = common.parse_base_image(dest_res / COMPOSE_REL)
+            docker_bin = shutil.which("docker")
+            svc_by_img: dict[str, str] = {}
+            for item in dinfo.get("base_services") or []:
+                img = item.get("image", "")
+                if img and img not in svc_by_img:
+                    svc_by_img[img] = item.get("service", "")
 
-        next_steps: list[str] = []
-        base_present: bool | None = None
+            next_steps: list[str] = []
+            base_present: bool | None = None
 
-        def _is_base_present() -> bool:
-            nonlocal base_present
-            if base_present is None:
-                base_present = bool(docker_bin and _docker_image_present(docker_bin, base_img))
-            return base_present
+            def _is_base_present() -> bool:
+                nonlocal base_present
+                if base_present is None:
+                    base_present = bool(docker_bin and _docker_image_present(docker_bin, base_img))
+                return base_present
 
-        plug_bimg = str(dinfo.get("base_image") or "").strip()
-        checked_imgs: set[str] = set()
-        if plug_bimg and plug_bimg != base_img:
-            checked_imgs.add(plug_bimg)
-            plug_present = bool(docker_bin and _docker_image_present(docker_bin, plug_bimg))
-            if not plug_present:
-                plug_svc = svc_by_img.get(plug_bimg, "")
-                if plug_svc:
-                    build_cmds: list[str] = []
+            plug_bimg = str(dinfo.get("base_image") or "").strip()
+            checked_imgs: set[str] = set()
+            if plug_bimg and plug_bimg != base_img:
+                checked_imgs.add(plug_bimg)
+                plug_present = bool(docker_bin and _docker_image_present(docker_bin, plug_bimg))
+                if not plug_present:
+                    plug_svc = svc_by_img.get(plug_bimg, "")
+                    if plug_svc:
+                        build_cmds: list[str] = []
+                        if not _is_base_present():
+                            build_cmds.append(f"{compose_cmd} --profile base build base-image")
+                        build_cmds.append(f"{compose_cmd} --profile base build {plug_svc}")
+                        next_steps.append(f"构建基础镜像（仅本机首次需要）: {' && '.join(build_cmds)}")
+                    else:
+                        next_steps.append(f"先构建或拉取插件所需基础镜像 `{plug_bimg}`")
+            for item in dinfo.get("base_services") or []:
+                img = str(item.get("image") or "").strip()
+                svc = str(item.get("service") or "").strip()
+                if not img or not svc or img == base_img or img in checked_imgs:
+                    continue
+                checked_imgs.add(img)
+                if not (docker_bin and _docker_image_present(docker_bin, img)):
+                    build_cmds = []
                     if not _is_base_present():
                         build_cmds.append(f"{compose_cmd} --profile base build base-image")
-                    build_cmds.append(f"{compose_cmd} --profile base build {plug_svc}")
+                    build_cmds.append(f"{compose_cmd} --profile base build {svc}")
                     next_steps.append(f"构建基础镜像（仅本机首次需要）: {' && '.join(build_cmds)}")
-                else:
-                    next_steps.append(f"先构建或拉取插件所需基础镜像 `{plug_bimg}`")
-        for item in dinfo.get("base_services") or []:
-            img = str(item.get("image") or "").strip()
-            svc = str(item.get("service") or "").strip()
-            if not img or not svc or img == base_img or img in checked_imgs:
-                continue
-            checked_imgs.add(img)
-            if not (docker_bin and _docker_image_present(docker_bin, img)):
-                build_cmds = []
-                if not _is_base_present():
-                    build_cmds.append(f"{compose_cmd} --profile base build base-image")
-                build_cmds.append(f"{compose_cmd} --profile base build {svc}")
-                next_steps.append(f"构建基础镜像（仅本机首次需要）: {' && '.join(build_cmds)}")
-        next_steps.append(f"重建并启动容器: {compose_cmd} up -d --build")
-        print("[INFO] 容器生效下一步:")
-        for idx, step in enumerate(next_steps, 1):
-            print(f"  {idx}) {step}")
+            next_steps.append(f"重建并启动容器: {compose_cmd} up -d --build")
+            print("[INFO] 容器生效下一步:")
+            for idx, step in enumerate(next_steps, 1):
+                print(f"  {idx}) {step}")
+    else:
+        host_steps: list[str] = []
+        if dinfo.get("has_pkg_deps") and (dest_res / PROJECT_PLUGINS_REL / pid / "requirements.txt").is_file():
+            host_steps.append(
+                f"在项目独立虚拟环境中安装插件 Python 依赖: pip install -r {PROJECT_PLUGINS_REL}/{pid}/requirements.txt"
+            )
+        if dinfo.get("base_image") or dinfo.get("compose_file") or dinfo.get("base_services"):
+            host_steps.append(
+                "本机模式下该插件的纯标准库质检与工具可直接使用；如需启用完整容器工具链，可随时执行: awkit upgrade --dest . --docker"
+            )
+        if pid == "remote-docker":
+            host_steps.append(
+                "如需本机 .docker/compose.yml 与 .docker/.env 配合远程编排，可执行: awkit upgrade --dest . --docker"
+            )
+        if host_steps:
+            print("[INFO] 本机模式后续提示:")
+            for idx, step in enumerate(host_steps, 1):
+                print(f"  {idx}) {step}")
     return 0
 
 
@@ -938,7 +1006,9 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
     if sync.get("env_updated"):
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
     dinfo = res.get("docker_info") or {}
-    if sync["compose_updated"] or dinfo.get("has_pkg_deps") or dinfo.get("affects_docker"):
+    if (args.dest.resolve() / COMPOSE_REL).is_file() and (
+        sync["compose_updated"] or dinfo.get("has_pkg_deps") or dinfo.get("affects_docker")
+    ):
         print(
             f"[INFO] 提示: 请运行 docker compose -f {COMPOSE_REL} up -d --build 重建 box 容器"
             "（若存在 .docker/requirements.lock 请先刷新或移除旧锁）。"

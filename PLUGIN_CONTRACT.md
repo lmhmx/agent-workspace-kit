@@ -9,7 +9,9 @@
 1. **目录即边界与洁净项目根**：
    - 每个插件全部文件完整收敛在派生项目的 `ai_plugins/<id>/` 目录下，移除该目录即可彻底卸载，不污染 `ai_src/` 或其他业务目录。
    - 派生项目根目录仅保留 3 个核心文件（`AGENTS.md`、`README.md`、`.gitignore`）；容器编排、忽略白名单与本机容器变量统一收敛至 `.docker/compose.yml`、`.docker/Dockerfile.dockerignore` 与 `.docker/.env`。
-2. **对 `AGENTS.md`、`TOOLS.md` 与 `.gitignore` 零侵入**：插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落或占位槽位（`v0.6.0` 已彻底移除 `<!-- PACK:... -->` 槽位）；项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略及 `reference/` 保护），插件与同步脚本永不自动改写 `.gitignore`。
+2. **对 `AGENTS.md`、`TOOLS.md` 与 `.gitignore` 零侵入**：
+   - 插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落或占位槽位（`v0.6.0` 已彻底移除 `<!-- PACK:... -->` 槽位）。
+   - 项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略及 `reference/` 保护），插件与同步脚本永不自动改写 `.gitignore`。
 3. **懒加载按需激活（Lazy Activation）**：
    - 宿主同步命令（`python ai_src/lint.py --sync-plugins` 或 `awkit plugin sync`）为每个已安装插件在 `.agents/skills/<id>/SKILL.md` 生成极薄 AAIF 触发桩（仅含 `activation.when` 与指向 `ai_plugins/<id>/<skill>` 的相对链接）。
    - `python ai_src/lint.py --brief` 动态输出 `[已安装插件 (N)]` 单行触发索引（`- <id>: <when> -> ai_plugins/<id>/<skill>`）。
@@ -91,7 +93,10 @@
 `contributions` 及其全部子键均可选，按需声明：
 
 1. **`checks`**（模块化质检插件）
-   - `dir`：包含 `check_*.py` 的插件内相对目录；`enable`：默认随 `python ai_src/lint.py` 启用的常驻检查模块名列表；`on_demand`：按 CLI 参数（`CLI_TRIGGERS`）、`lint_config.json` 中非空 `targets.<name>` 或 `--only <name>` 按需激活的检查模块名列表（如 `report-cn` 的 `markdown`/`tex`/`docx`/`pptx`，避免裸跑 `lint.py` 刷出无意义的 `[SKIP]` 噪音）。`enable` 与 `on_demand` 不可重叠，且全局不得与内置 `governance` 或其他插件重名。
+   - `dir`：包含 `check_*.py` 的插件内相对目录。
+   - `enable`：默认随 `python ai_src/lint.py` 启用的常驻检查模块名列表。
+   - `on_demand`：按 CLI 参数（`CLI_TRIGGERS`）、`lint_config.json` 中非空 `targets.<name>` 或 `--only <name>` 按需激活的检查模块名列表（如 `report-cn` 的 `markdown`/`tex`/`docx`/`pptx`，避免裸跑 `lint.py` 刷出无意义的 `[SKIP]` 噪音）。
+   - `enable` 与 `on_demand` 不可重叠，且全局不得与内置 `governance` 或其他插件重名。
    - `default_options`：按 `plugin_id` 严格隔离作用域的默认参数（仅对本插件检查器生效，不污染其他插件或 `governance`），优先级：`plugin.default_options < lint_config.json options < plugins.<id> < options.<check_name>`。
    - `ai_src/lint.py` 自动扫描 `ai_plugins/<id>/<dir>/check_*.py`，无需手动改配置即可即插即用。
 2. **`tools`**（动态工具索引）
@@ -99,22 +104,26 @@
    - 运行 `python ai_src/lint.py --tools [--json]` 时与核心工具表动态聚合展示。
 3. **`hooks`**（底座运行时钩子事件总线）
    - 键取自 `session-start`、`pre-edit`、`pre-bash`、`stop`，值为插件内 Python 脚本相对路径。
-   - 通用底座内置受管事件总线 `ai_src/hook_bus.py`（配合共享辅助 `ai_src/hook_utils.py`），**即使未安装 `agent-hooks` 插件**，任何声明 `contributions.hooks.<event>` 的第三方插件也可直接经由 `ai_src/hook_bus.py` 原生生效；若当前 0 个插件声明某事件，`hook_bus.py` 以退出码 `0` 静默放行，卸载 `agent-hooks` 绝不会导致 Cursor `failClosed: true` 锁死；若本地第三方插件的 `plugin.json` 写坏，`pre-edit` 放行对该损坏 `plugin.json` 本身的编辑以解除死锁（受保护内置插件与其余路径保持 fail-closed）。
+   - **独立于 `agent-hooks` 与防自锁设计**：
+     - 通用底座内置受管事件总线 `ai_src/hook_bus.py`（配合共享辅助 `ai_src/hook_utils.py`），即使未安装 `agent-hooks` 插件，任何声明 `contributions.hooks.<event>` 的第三方插件也可原生生效。
+     - 若当前 0 个插件声明某事件，`hook_bus.py` 以退出码 `0` 静默放行，卸载 `agent-hooks` 绝不会导致 Cursor `failClosed: true` 锁死。
+     - 若本地第三方插件的 `plugin.json` 写坏，`pre-edit` 放行对该损坏 `plugin.json` 本身的编辑以解除死锁（受保护内置插件与其余路径保持 fail-closed）。
    - **调度、归一化信封与传参契约**：`ai_src/hook_bus.py` 按插件 `id` 字典序依次执行：
-     - `python <script> <event> --root <root> --format <fmt>`（`pre-edit` 透传 `--path <target>`，`pre-bash` 透传 `--cmd <command>`）
-     - 通过 `stdin` 透传原始 Claude / Cursor JSON 负载，并统一注入归一化字段 `"_awkit": {"version": 1, "event": ..., "root": ..., "format": ..., "path": ..., "rel_path": ..., "command": ...}`；同时将 `ai_src/` 注入 `PYTHONPATH`（便于复用 `hook_utils.py`）并设置 `AWKIT_HOOK_BUS_ACTIVE=1` 防止递归调用。
+     - `python <script> <event> --root <root> --format <fmt>`（`pre-edit` 透传 `--path <target>`，`pre-bash` 透传 `--cmd <command>`）；
+     - 通过 `stdin` 透传原始 Claude / Cursor JSON 负载，并注入归一化字段 `"_awkit": {"version": 1, "event": ..., "root": ..., "format": ..., "path": ..., "rel_path": ..., "command": ...}`；
+     - 自动将 `ai_src/` 注入 `PYTHONPATH`（便于复用 `hook_utils.py`）并设置 `AWKIT_HOOK_BUS_ACTIVE=1` 防止递归调用。
    - **退出码与输出约定**：
      - `pre-edit` / `pre-bash`：退出 `0` 放行；任一插件钩子退出非零（推荐 `2`）即立刻短路阻断（总线返回 `2` 并透传其 `stderr` 原因）。
      - `session-start` / `stop`：永不阻断会话（总线始终退出 `0`）；各插件向 `stdout` 输出的纯文本或 JSON（`hookSpecificOutput.additionalContext` / `additional_context` / `systemMessage` / `user_message`）会被合并到单份钩子响应中。
 4. **`docker`**（统一单容器 `box` 分层构建模型）
    - **严格依赖文件名契约（校验器强制执行）**：
      - 若声明 `requirements_file`，其规范化相对路径**必须严格为 `"requirements.txt"`**（且文件位于插件根目录 `ai_plugins/<id>/requirements.txt`）；
-     - 若声明 `apt_packages_file`，其规范化相对路径**必须严格为 `"apt-packages.txt"`**（且文件位于插件根目录 `ai_plugins/<id>/apt-packages.txt`）。
+     - 若声明 `apt_packages_file`，其规范化相对路径**必须严格为 `"apt-packages.txt"`**（且文件位于插件根目录 `ai_plugins/<id>/apt-packages.txt`）；
      - 此约束与 `.docker/Dockerfile.dockerignore` 白名单及 `.docker/Dockerfile` 自动收集规则精确对齐，杜绝因自定义子路径导致依赖被静默漏装。
    - **专用基础镜像与字体挂载（统一单容器 `box`）**：
      - 若插件需要专用重型系统工具链（如 `report-cn` 的 TeX Live / LibreOffice / Pandoc），可声明 `base_image`（如 `"common-ai-report:1"`）与 `compose_file`（如 `"compose.plugin.yml"`，仅定义 `--profile base` 构建服务）。
-     - 插件同步会自动更新 `.docker/compose.yml` 中的 `# KIT:PLUGINS-INCLUDE`、`# KIT:BOX-BASE-IMAGE` 与 `# KIT:BOX-VOLUMES` 三个受管区块：将项目唯一主容器 `box` 的 `BASE_IMAGE` 切换为插件声明的基础镜像，并在 `needs_host_fonts: true` 时自动为 `box` 追加 `${HOST_FONTS_DIR:-../ai_plugins/<id>/<empty_fonts_dir>}:/usr/local/share/fonts/hostfonts:ro` 只读字体挂载（卸载插件时自动回退为默认基础镜像并清空挂载）。
-     - 所有日常执行命令统一使用 `docker compose -f .docker/compose.yml exec box ...`，无需引入多套容器服务名或侧车命令；多插件声明不同 `base_image` 时冲突检测器自动拦截。
+     - 插件同步会自动更新 `.docker/compose.yml` 中的 `# KIT:PLUGINS-INCLUDE`、`# KIT:BOX-BASE-IMAGE` 与 `# KIT:BOX-VOLUMES` 三个受管区块：将 `box` 的 `BASE_IMAGE` 切换为插件声明的基础镜像，并在 `needs_host_fonts: true` 时追加 `${HOST_FONTS_DIR:-../ai_plugins/<id>/<empty_fonts_dir>}:/usr/local/share/fonts/hostfonts:ro` 只读字体挂载（卸载插件时自动回退）。
+     - 所有日常执行命令统一使用 `docker compose -f .docker/compose.yml exec box ...`，无需引入多套容器服务名；多插件声明不同 `base_image` 时冲突检测器自动拦截。
 5. **`workspace_seeds`**（项目工作区种子文件）
    - 映射 `{"<插件内相对源路径>": "<项目根相对目标路径>"}`。初始化或执行同步时**仅在目标文件不存在时复制**，绝不覆盖用户已定制的文件。
 6. **`log_tags`**（变更日志领域标签）
@@ -130,7 +139,9 @@
 - **目录摘要与升级策略**：`ai_docs/.kit-manifest.json`（`schema_version: 2`）按 `plugins.<id> = {version, source, digest}` 记录插件状态；`digest` 为确定性目录 SHA-256（按排序后的相对 POSIX 路径与规范化换行字节计算，忽略 `__pycache__`/`*.pyc`/`*.pyo`）。
   - `source: "builtin"`：升级模板时自动比对目录摘要，未改动则静默升级，本地改动则生成冲突提示。
   - `source: "local"` 或手动放入 `ai_plugins/` 的第三方插件：升级模板时原样保留，绝不覆写。
-- **薄桩与 Compose 同步保护**：`.agents/skills/<id>/SKILL.md` 由 `<!-- AUTO-GENERATED BY KIT PLUGIN SYNC; DO NOT EDIT MANUALLY -->` 标记，清理过期桩时不触碰人工编写的自定义技能；`.docker/compose.yml` 校验哈希时自动归一 `# KIT:PLUGINS-INCLUDE`、`# KIT:BOX-BASE-IMAGE` 与 `# KIT:BOX-VOLUMES` 三个受管区块，避免同步插件触发误报漂移。
+- **薄桩与 Compose 同步保护**：
+  - `.agents/skills/<id>/SKILL.md` 由 `<!-- AUTO-GENERATED BY KIT PLUGIN SYNC; DO NOT EDIT MANUALLY -->` 标记，清理过期桩时不触碰人工编写的自定义技能。
+  - `.docker/compose.yml` 校验哈希时自动归一 `# KIT:PLUGINS-INCLUDE`、`# KIT:BOX-BASE-IMAGE` 与 `# KIT:BOX-VOLUMES` 三个受管区块，避免同步插件触发误报漂移。
 
 ---
 

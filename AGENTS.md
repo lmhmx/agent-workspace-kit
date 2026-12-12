@@ -1,15 +1,33 @@
 # AI 项目管理模板维护指南
 
-本仓库是 **AI 项目管理规范与容器化模板产品**（采用“外层维护项目 + 内层通用底座 `template/` + VS Code 风格自包含插件目录 `plugins/`”结构）。此处**不存放具体业务代码或业务数据**。
+本仓库是 **AI 项目管理规范与容器化模板产品**，采用“外层维护项目 + 内层通用底座 `template/` + VS Code 风格自包含插件目录 `plugins/`”分层结构。此处**不存放具体业务代码或业务数据**。
 
 ## 1. 权限与角色边界
 
-- **维护者视角**：与派生后的业务项目不同，在本仓库中 **AI 被允许**按用户指令修改 `template/`（含 `AGENTS.md` 的 `Part A 🔒`）与 `plugins/` 下的全部文件。
-- **职责隔离**：外层维护工作与业务项目运行容器完全解耦；纯标准库回归测试拆分至 `tests/test_governance.py`、`tests/test_plugins.py`、`tests/test_report_cn.py`、`tests/test_project_lifecycle.py`（由 `tests/test_template.py` 聚合兼容运行，不耦合 Docker），另提供可选 `tests/test_docker_smoke.py`。派生项目根目录保持极简 3 文件（`AGENTS.md`、`README.md`、`.gitignore`），容器编排与机器本机环境全量收拢至 `.docker/`（`.docker/compose.yml` 顶层 `name:` 防撞名、`box` 不硬编码 `image:`、`.docker/Dockerfile.dockerignore` 严格白名单自动汇总 `ai_plugins/*/{requirements.txt,apt-packages.txt}`、`.docker/.env` 存本机参数与 `DOCKER_TARGET=local|remote-ssh`、统一单容器 `box` 按插件声明自动切换 `BASE_IMAGE` 与只读字体卷）；提供可选 `--devcontainer`、底座通用钩子事件总线 `ai_src/hook_bus.py`、单一真源插件运行时 `ai_src/lint_checks/_plugin_runtime.py`、5 个自包含可选插件（`sci-compute`、`report-cn`、`changelog`、`agent-hooks`、`remote-docker`，遵循 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)）、零侵入 `AGENTS.md`/`TOOLS.md`（通过 `.agents/skills/<id>/SKILL.md` 薄桩与 `lint.py --brief`/`--tools` 动态懒加载），以及 `ai_docs/.kit-manifest.json`（`schema_version: 2`）。
-- **模块化引擎与统一 CLI**：派生/升级/插件核心位于纯标准库包 `scripts/kit/`（`common.py`、`plugins.py` 单源复用 `template/ai_src/lint_checks/_plugin_runtime.py`、`migrations.py`、`creator.py`、`upgrade_support.py`、`upgrader.py` Plan-Apply 单一真源、`cli.py`），通过 `pyproject.toml` 暴露零依赖 `awkit` 短命令 CLI（`init`/`upgrade`/`check`/`scan`/`doctor`/`plugin list|new|add|remove|validate|sync`），并保留 `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py` 薄垫片。
-- **不污染载荷**：任何面向模板自身的架构说明、决策记录、演进日志与测试脚本，一律放在外层目录，禁止写入 `template/` 或 `plugins/`。
-- **低耦合与渐进式披露**：`template/ai_src/` 与 `plugins/*/scripts/` 坚持单职责低耦合拆分；AI 默认不预读插件内容，按 `lint.py --brief`、`--tools` 与 `.agents/skills/` 薄桩按需进入对应 `ai_plugins/<id>/SKILL.md`。
-- **默认闭合（fail-closed）与编码一致**：受管门禁在关键文件缺失、插件契约违背、配置损坏、非法 hook JSON 或 Git 异常时必须显式阻断或告警，严禁静默放行；子进程与 JSON/IO 统一显式使用 `utf-8` / `utf-8-sig`。
+- **维护者视角**
+  - 与派生后的业务项目不同，在本仓库中 **AI 被允许**按用户指令修改 `template/`（含 `AGENTS.md` 的 `Part A 🔒`）与 `plugins/` 下的全部文件。
+- **职责隔离与底座边界**
+  - 外层维护工作与业务项目运行容器完全解耦。
+  - 纯标准库回归测试拆分为 `tests/test_governance.py`、`tests/test_plugins.py`、`tests/test_report_cn.py`、`tests/test_project_lifecycle.py`（由 `tests/test_template.py` 聚合兼容运行，不耦合 Docker），另提供可选真实容器冒烟 `tests/test_docker_smoke.py`。
+  - 派生项目根目录保持极简 3 文件（`AGENTS.md`、`README.md`、`.gitignore`），受管状态记录在 `ai_docs/.kit-manifest.json`（`schema_version: 2`）。
+- **可选 Docker 沙箱与统一单容器 `box`**
+  - 默认启用 Docker 容器沙箱，编排与本机配置收拢至 `.docker/`：
+    - `.docker/compose.yml` 设顶层 `name:` 防多项目撞名，`box` 不硬编码 `image:`，按插件声明动态切换 `BASE_IMAGE` 与只读字体卷；
+    - `.docker/Dockerfile.dockerignore` 采用严格白名单，自动汇总 `ai_plugins/*/{requirements.txt,apt-packages.txt}`；
+    - `.docker/.env` 存放本机私有配置与 `DOCKER_TARGET=local|remote-ssh`（已 `.gitignore`），同时支持可选 `--devcontainer`。
+  - 追加 `awkit init --no-docker` 可派生纯本机独立虚拟环境项目：零隐式插件-Docker 绑定，所有业务插件双模可用，可随时通过 `awkit upgrade --docker` 补装 `.docker/`，`hook_guard.py`、`lint.py --brief` 与 `awkit doctor` 按 `.docker/compose.yml` 存在与否自动适配。
+- **自包含插件与通用钩子总线**
+  - 底座内置通用钩子事件总线 `ai_src/hook_bus.py` 与单源插件运行时 `ai_src/lint_checks/_plugin_runtime.py`。
+  - 内置 5 个可选插件（`sci-compute`、`report-cn`、`changelog`、`agent-hooks`、`remote-docker`，遵循 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)），对 `AGENTS.md`/`TOOLS.md`/`.gitignore` 零侵入，通过 `.agents/skills/<id>/SKILL.md` 薄桩与 `lint.py --brief`/`--tools` 懒加载。
+- **模块化引擎与统一 CLI**
+  - 核心引擎位于纯标准库包 `scripts/kit/`：`common.py`、`plugins.py`（单源复用 `_plugin_runtime.py`）、`migrations.py`、`creator.py`、`upgrade_support.py`、`upgrader.py`（Plan-Apply 单一真源）、`cli.py`。
+  - 通过 `pyproject.toml` 暴露零依赖 `awkit` 短命令（`init` / `upgrade` / `check` / `scan` / `doctor` / `plugin list|new|add|remove|validate|sync`），并保留 `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py` 薄垫片。
+- **不污染载荷与低耦合**
+  - 任何面向模板自身的架构说明、决策记录、演进日志与测试脚本，一律放在外层目录，禁止写入 `template/` 或 `plugins/`。
+  - `template/ai_src/` 与 `plugins/*/scripts/` 坚持单职责低耦合拆分；AI 默认不预读插件内容，按 `lint.py --brief`、`--tools` 与 `.agents/skills/` 薄桩按需进入对应 `ai_plugins/<id>/SKILL.md`。
+- **默认闭合（fail-closed）与编码一致**
+  - 受管门禁在关键文件缺失、插件契约违背、配置损坏、非法 hook JSON 或 Git 异常时必须显式阻断或告警，严禁静默放行。
+  - 子进程与 JSON/IO 统一显式使用 `utf-8` / `utf-8-sig`。
 
 ## 2. 架构联动修改矩阵
 
@@ -28,7 +46,10 @@
 | `scripts/kit/`、`pyproject.toml` 或兼容垫片 | `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`.github/workflows/ci.yml`、外层 `AGENTS.md` / `README.md`、`tests/test_project_lifecycle.py` |
 | `template/ai_src/` 或 `plugins/*/scripts/` 工具增删或 CLI 变更 | `template/ai_src/TOOLS.md`、`plugins/*/plugin.json`、外层 `AGENTS.md` / `README.md`、`template/README.md`、`tests/` 对应测试模块 |
 
-> **版本粒度约定（三层解耦）**：模板语义化版本（如 `v0.6.0` → `v0.6.1`/`v0.7.0`）与 Docker 基础镜像大版本标签（`:1`，如 `common-ai-base:1` / `common-ai-report:1`）及项目文档完全解耦；常规基础镜像依赖增补/维护在 `:1` 上原地重建，仅底层 Python/OS 发生破坏性换代时递增镜像大版本号（`:1` → `:2`）；早期高频迭代依托 `awkit upgrade` 的受管文件 SHA-256 摘要按内容增量同步，无需为小改动频繁升版。
+> **版本粒度约定（三层解耦）**
+> - 模板语义化版本（如 `v0.6.0` → `v0.6.1`/`v0.7.0`）与 Docker 基础镜像大版本标签（`:1`，如 `common-ai-base:1` / `common-ai-report:1`）及项目文档完全解耦。
+> - 常规基础镜像依赖增补与维护在 `:1` 上原地重建，仅底层 Python/OS 发生破坏性换代时递增镜像大版本号（`:1` → `:2`）。
+> - 早期高频迭代依托 `awkit upgrade` 的受管文件 SHA-256 摘要按内容增量同步，无需为小改动频繁升版。
 
 ## 3. 验收与交接规范
 
@@ -41,7 +62,9 @@
    ```powershell
    python template/ai_src/lint.py
    ```
-3. **决策与日志记账**：实质性架构调整或功能变更，须追加记录至外层 `ai_docs/decisions.md`（编号按当前末尾顺延，每条 ≤ 5 行），并调用 `plugins/changelog/scripts/log_tool.py`（注意 `--root` 须置于子命令之前）写入外层 `ai_docs/events.jsonl`：
+3. **决策与日志记账**：
+   - 实质性架构调整或功能变更，须追加记录至外层 `ai_docs/decisions.md`（编号按当前末尾顺延，每条 ≤ 5 行）。
+   - 同时调用 `plugins/changelog/scripts/log_tool.py`（注意 `--root` 须置于子命令之前）写入外层 `ai_docs/events.jsonl`：
    ```powershell
    python plugins/changelog/scripts/log_tool.py --root . add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"
    ```
