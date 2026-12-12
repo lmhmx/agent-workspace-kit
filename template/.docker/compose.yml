@@ -19,6 +19,9 @@ services:
       context: ..
       dockerfile: .docker/Dockerfile
       args:
+        # KIT:BOX-BASE-IMAGE BEGIN
+        BASE_IMAGE: common-ai-base:0.6
+        # KIT:BOX-BASE-IMAGE END
         PIP_INDEX_URL: ${PIP_INDEX_URL-https://pypi.tuna.tsinghua.edu.cn/simple}
     user: "${HOST_UID:-0}:${HOST_GID:-0}"
     init: true
@@ -31,3 +34,5 @@ services:
     volumes:
       - ..:/workspace
       - ../reference:/workspace/reference:ro
+      # KIT:BOX-VOLUMES BEGIN
+      # KIT:BOX-VOLUMES END

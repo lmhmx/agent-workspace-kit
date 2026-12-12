@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""report-cn 自包含插件（sidecar 编排、markdown/tex/docx/pptx 检查与 OOXML/OMML 精修脚本）回归测试。"""
+"""report-cn 自包含插件（单容器 box 底座扩展、markdown/tex/docx/pptx 检查与 OOXML/OMML 精修脚本）回归测试。"""
 from __future__ import annotations
 
 import json
@@ -10,6 +10,7 @@ import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -54,23 +55,30 @@ class ReportCnTests(unittest.TestCase):
                 self.assertFalse(PLACEHOLDER_RE.search(txt), f"存在未替换占位符或插槽: {fp}")
 
             tpl_ver, series = _tpl_version_and_series()
-            # 干净的 3 文件项目根目录 + 底座 Dockerfile 保持轻量 common-ai-base:0.6 + .docker/compose.yml 原生 include sidecar
+            # 干净的 3 文件项目根目录 + 底座 Dockerfile 通过 ARG BASE_IMAGE 动态继承 + .docker/compose.yml 自动切换 box 底座镜像与字体卷
             root_files = {p.name for p in dest.iterdir() if p.is_file()}
             self.assertEqual(root_files, {".gitignore", "AGENTS.md", "README.md"}, f"派生项目根目录存在多余文件: {root_files}")
             self.assertFalse((dest / "compose.yml").exists())
             self.assertFalse((dest / ".env").exists())
-            self.assertIn(f"FROM common-ai-base:{series}", (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8"))
+            proj_df = (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8")
+            self.assertIn(f"ARG BASE_IMAGE=common-ai-base:{series}", proj_df)
+            self.assertIn("FROM ${BASE_IMAGE}", proj_df)
             compose_txt = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
             self.assertIn("include:", compose_txt)
             self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", compose_txt)
+            self.assertIn(f"BASE_IMAGE: common-ai-report:{series}", compose_txt)
+            self.assertIn(
+                "${HOST_FONTS_DIR:-../ai_plugins/report-cn/docker/empty_fonts}:/usr/local/share/fonts/hostfonts:ro",
+                compose_txt,
+            )
 
-            sidecar_compose = (dest / "ai_plugins" / "report-cn" / "compose.plugin.yml").read_text(encoding="utf-8")
-            self.assertIn("report-base:", sidecar_compose)
-            self.assertIn("report:", sidecar_compose)
-            self.assertIn(f"common-ai-report:{series}", sidecar_compose)
-            self.assertIn("HOST_FONTS_DIR", sidecar_compose)
-            self.assertIn("PIP_INDEX_URL: ${PIP_INDEX_URL-", sidecar_compose)
-            self.assertNotIn("PIP_INDEX_URL: ${PIP_INDEX_URL:-", sidecar_compose)
+            plugin_compose = (dest / "ai_plugins" / "report-cn" / "compose.plugin.yml").read_text(encoding="utf-8")
+            self.assertIn("report-base:", plugin_compose)
+            self.assertNotIn("\n  report:", plugin_compose)
+            self.assertIn(f"common-ai-report:{series}", plugin_compose)
+            self.assertNotIn("HOST_FONTS_DIR", plugin_compose)
+            self.assertIn("PIP_INDEX_URL: ${PIP_INDEX_URL-", plugin_compose)
+            self.assertNotIn("PIP_INDEX_URL: ${PIP_INDEX_URL:-", plugin_compose)
 
             self.assertTrue((dest / ".docker" / ".env").is_file())
             self.assertIn("HOST_FONTS_DIR=", (dest / ".docker" / ".env").read_text(encoding="utf-8"))
@@ -604,6 +612,403 @@ class ReportCnTests(unittest.TestCase):
             tex_lint_data = json.loads(tex_lint.stdout)
             self.assertTrue(tex_lint_data["ok"])
             self.assertTrue(any("图=1, 表=1, 标签=1, 引用=1" in ln for ln in tex_lint_data["logs"]), msg=tex_lint_data["logs"])
+
+    def test_report_cn_scripts_ooxml_polish_template_and_omml_regressions(self) -> None:
+        scripts_dir = PLUGINS_DIR / "report-cn" / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+
+        ooxml = _load_module("docx_ooxml_reg", scripts_dir / "docx_ooxml.py")
+        polish = _load_module("docx_polish_reg", scripts_dir / "docx_polish.py")
+        t2d = _load_module("tex_to_docx_reg", scripts_dir / "tex_to_docx.py")
+        rp = _load_module("render_preview_reg", scripts_dir / "render_preview.py")
+        dt = _load_module("docx_template_reg", scripts_dir / "docx_template.py")
+        omml = _load_module("latex_to_omml_reg", scripts_dir / "latex_to_omml.py")
+
+        W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) docx_polish.py + docx_ooxml.py 综合回归：
+            #    - OMML <m:r><m:rPr>...<w:rPr>...</m:r> 与 DrawingML <a:rPr><a:cs/><a:rtl/></a:rPr> 不误报且不被 finalize_docx 重排破坏
+            #    - 自闭合 <Relationships .../> 与 <Types .../>
+            #    - 非 SDT TOCHeading + TOC1/TOC2 分节符落点（置于目录项之后、正文标题之前，且 TOCHeading 自身带 pageBreakBefore）
+            #    - 合并单元格 gridSpan 表列数计算与 tblGrid 顺序
+            #    - 表格单元格内 <m:oMathPara> 不计入正文公式编号
+            #    - 跨 <w:t> run 的 "等" + "." -> "et al."（不产生 "et al.."）
+            raw_docx = tmp_dir / "polish_reg_raw.docx"
+            out_docx = tmp_dir / "polish_reg_out.docx"
+            content_types = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/word/document.xml" '
+                'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                '<Override PartName="/word/styles.xml" '
+                'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+                "</Types>"
+            )
+            styles_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="TOCHeading"><w:name w:val="TOC Heading"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="TOC2"><w:name w:val="toc 2"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Bibliography"><w:name w:val="Bibliography"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="MTDisplayEquation"><w:name w:val="MTDisplayEquation"/></w:style>'
+                "</w:styles>"
+            )
+            doc_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                "<w:body>"
+                '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>报告题目</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>目录</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>一、引言</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="TOC2"/></w:pPr><w:r><w:t>1.1 背景</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>一、引言</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1.1 背景</w:t></w:r></w:p>'
+                '<w:p><m:oMath><m:r><m:rPr><m:sty m:val="p"/></m:rPr><w:rPr><w:b/></w:rPr><m:t>x</m:t></m:r></m:oMath></w:p>'
+                '<w:p><w:r><w:drawing><a:rPr><a:cs typeface="Arial"/><a:rtl/></a:rPr></w:drawing></w:r></w:p>'
+                "<w:tbl><w:tblPr/>"
+                '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="4"/></w:tcPr><w:p><w:r><w:t>总表头</w:t></w:r></w:p></w:tc></w:tr>'
+                '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>'
+                "<w:p><m:oMathPara><m:oMath><m:r><m:t>t</m:t></m:r></m:oMath></m:oMathPara></w:p></w:tc>"
+                '<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>数值</w:t></w:r></w:p></w:tc></w:tr>'
+                "</w:tbl>"
+                "<w:p><m:oMathPara><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></m:oMathPara></w:p>"
+                '<w:p><w:pPr><w:pStyle w:val="Bibliography"/></w:pPr>'
+                "<w:r><w:t>SMITH J, DOE A, 等</w:t></w:r><w:r><w:t>. Deep Learning</w:t></w:r></w:p>"
+                "<w:sectPr/>"
+                "</w:body></w:document>"
+            )
+            self_closing_rels = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'
+            )
+            with zipfile.ZipFile(raw_docx, "w") as zf:
+                zf.writestr("[Content_Types].xml", content_types)
+                zf.writestr("word/styles.xml", styles_xml)
+                zf.writestr("word/document.xml", doc_xml)
+                zf.writestr("word/_rels/document.xml.rels", self_closing_rels)
+
+            self.assertEqual(ooxml.audit_ooxml(raw_docx), [])
+            stats = polish.finalize_docx(raw_docx, out_docx)
+            self.assertEqual(ooxml.audit_ooxml(out_docx), [])
+            self.assertEqual(stats["equations"], 1)
+            self.assertEqual(stats["bib_etal_fixed"], 1)
+
+            with zipfile.ZipFile(out_docx) as zout:
+                out_doc = ET.fromstring(zout.read("word/document.xml"))
+                out_rels = ET.fromstring(zout.read("word/_rels/document.xml.rels"))
+                out_doc_txt = zout.read("word/document.xml").decode("utf-8")
+
+            # 自闭合 <Relationships .../> 被正确展开并注册 3 个页脚关系
+            rel_targets = {el.attrib.get("Target") for el in out_rels}
+            self.assertTrue({"footer_cover.xml", "footer_toc.xml", "footer_body.xml"}.issubset(rel_targets), msg=rel_targets)
+            # 自闭合 <Types .../> 同样支持 _add_footer
+            sc_data = {
+                "word/_rels/document.xml.rels": self_closing_rels.encode("utf-8"),
+                "[Content_Types].xml": b'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+            }
+            polish._add_footer(sc_data, "word/footer_sc.xml", "rId200", page_field=True)
+            ET.fromstring(sc_data["word/_rels/document.xml.rels"])
+            ET.fromstring(sc_data["[Content_Types].xml"])
+            self.assertIn(b"/word/footer_sc.xml", sc_data["[Content_Types].xml"])
+
+            # DrawingML <a:rPr><a:cs/><a:rtl/></a:rPr> 顺序完整保留不被损坏
+            arpr = out_doc.find(f".//{A}rPr")
+            self.assertIsNotNone(arpr)
+            assert arpr is not None
+            self.assertEqual([ch.tag for ch in arpr], [f"{A}cs", f"{A}rtl"])
+
+            # 非 SDT 目录分节符落点在 TOC2 之后、Heading1 之前，且 TOCHeading 自身带 pageBreakBefore
+            body = out_doc.find(f"{W}body")
+            assert body is not None
+            body_kids = list(body)
+            idx_toc_h = next(i for i, el in enumerate(body_kids) if el.tag == f"{W}p" and polish._pstyle(el) == "TOCHeading")
+            idx_toc2 = next(i for i, el in enumerate(body_kids) if el.tag == f"{W}p" and polish._pstyle(el) == "TOC2")
+            idx_h1 = next(i for i, el in enumerate(body_kids) if el.tag == f"{W}p" and polish._pstyle(el) == "Heading1")
+            toc_sect_idx = next(
+                i
+                for i, el in enumerate(body_kids)
+                if el.tag == f"{W}p" and el.find(f"{W}pPr/{W}sectPr/{W}pgNumType[@{W}fmt='lowerRoman']") is not None
+            )
+            self.assertGreater(toc_sect_idx, idx_toc2)
+            self.assertLess(toc_sect_idx, idx_h1)
+            self.assertIsNotNone(body_kids[idx_toc_h].find(f"{W}pPr/{W}pageBreakBefore"))
+
+            # gridSpan 合并表格补齐 4 列 tblGrid 且紧随 tblPr
+            tbl = out_doc.find(f".//{W}tbl")
+            assert tbl is not None
+            tbl_kids = [ch.tag for ch in tbl]
+            self.assertEqual(tbl_kids[:2], [f"{W}tblPr", f"{W}tblGrid"])
+            grid = tbl.find(f"{W}tblGrid")
+            assert grid is not None
+            self.assertEqual(len(grid.findall(f"{W}gridCol")), 4)
+            # 表格内公式未编号，正文公式编号为 (1.1.1)
+            self.assertNotIn("(1.1.1)", "".join(t.text or "" for t in tbl.iter(f"{W}t")))
+            self.assertIn("(1.1.1)", out_doc_txt)
+            self.assertNotIn("(1.1.2)", out_doc_txt)
+
+            # 跨 run "等" + "." -> "et al."（无双点 "et al.."）
+            bib_p = next(p for p in body.findall(f"{W}p") if polish._pstyle(p) == "Bibliography")
+            bib_txt = "".join(t.text or "" for t in bib_p.iter(f"{W}t"))
+            self.assertEqual(bib_txt, "SMITH J, DOE A, et al. Deep Learning")
+            self.assertNotIn("et al..", out_doc_txt)
+
+            # 2) docx_template.py 样式值与嵌套 docs/AGENTS.md 不劫持 _resolve_project_root + LUA_FILTER 检查
+            tpl_out = tmp_dir / "tpl_reg.docx"
+            self.assertEqual(_run([sys.executable, str(scripts_dir / "docx_template.py"), "--out", str(tpl_out)]).returncode, 0)
+            with zipfile.ZipFile(tpl_out) as ztpl:
+                tpl_styles = ET.fromstring(ztpl.read("word/styles.xml"))
+            bib_st = next(s for s in tpl_styles.findall(f".//{W}style") if s.get(f"{W}styleId") == "Bibliography")
+            bib_ind = bib_st.find(f"{W}pPr/{W}ind")
+            self.assertIsNotNone(bib_ind)
+            assert bib_ind is not None
+            self.assertEqual(bib_ind.get(f"{W}left"), "480")
+            norm_st = next(s for s in tpl_styles.findall(f".//{W}style") if s.get(f"{W}styleId") == "Normal")
+            norm_ind = norm_st.find(f"{W}pPr/{W}ind")
+            self.assertIsNotNone(norm_ind)
+            assert norm_ind is not None
+            self.assertEqual(norm_ind.get(f"{W}firstLine"), "480")
+
+            nested_root = tmp_dir / "nested_root_proj"
+            (nested_root / "ai_src").mkdir(parents=True)
+            (nested_root / "AGENTS.md").write_text("# root agents\n", encoding="utf-8")
+            (nested_root / "docs" / "sub").mkdir(parents=True)
+            (nested_root / "docs" / "AGENTS.md").write_text("# nested docs agents\n", encoding="utf-8")
+            deep_tex = nested_root / "docs" / "sub" / "main.tex"
+            deep_tex.write_text("\\section{测试}\n", encoding="utf-8")
+            self.assertEqual(t2d._resolve_project_root(deep_tex), nested_root.resolve())
+            self.assertEqual(rp._resolve_project_root(deep_tex), nested_root.resolve())
+            self.assertEqual(dt._resolve_project_root(deep_tex), nested_root.resolve())
+
+            for lua_tok in (
+                "reference_numbers[b.identifier] = sec_num",
+                '"BulletList"',
+                '"OrderedList"',
+                '"DefinitionList"',
+                '"Plain"',
+                '"Emph"',
+                '"Strong"',
+            ):
+                self.assertIn(lua_tok, t2d.LUA_FILTER)
+
+            # 3) latex_to_omml.py：% 注释与空行剥离、$$ 独立成行、--color "#1A1A1A" 归一、多 <m:oMath> 保留
+            self.assertEqual(
+                omml._sanitize_latex_math("a + b % inline comment\n\n  c \\% d % trailing\n  \n"),
+                "a + b\nc \\% d",
+            )
+            self.assertEqual(omml._normalize_hex_color("#1a1a1a"), "1A1A1A")
+            with self.assertRaises(ValueError):
+                omml._normalize_hex_color("#GGGGGG")
+            bad_col_cli = _run([sys.executable, str(scripts_dir / "latex_to_omml.py"), "--latex", "x", "--color", "#BAD"])
+            self.assertEqual(bad_col_cli.returncode, 1)
+
+            captured_md: list[str] = []
+
+            def _fake_pandoc(cmd, **_kwargs):
+                md_in = Path(cmd[1])
+                captured_md.append(md_in.read_text(encoding="utf-8"))
+                out_idx = cmd.index("-o") + 1
+                out_p = Path(cmd[out_idx])
+                mock_doc = (
+                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                    "<w:body>"
+                    "<w:p><w:r><w:t>KEYIDX:0</w:t></w:r></w:p>"
+                    "<w:p><m:oMathPara>"
+                    "<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>"
+                    "<m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath>"
+                    "</m:oMathPara></w:p>"
+                    "</w:body></w:document>"
+                )
+                with zipfile.ZipFile(out_p, "w") as zf:
+                    zf.writestr("word/document.xml", mock_doc)
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(omml.subprocess, "run", side_effect=_fake_pandoc):
+                om_map = omml.build_omml_via_pandoc({"multi": "x = 1 % c1\n\ny = 2 % c2"}, pandoc_exe="fake-pandoc")
+
+            self.assertEqual(len(captured_md), 1)
+            self.assertIn("\n$$\nx = 1\ny = 2\n$$\n", captured_md[0])
+            self.assertNotIn("% c1", captured_md[0])
+            self.assertEqual(om_map["multi"].tag, f"{M}oMathPara")
+            self.assertEqual(len(om_map["multi"].findall(f"{M}oMath")), 2)
+
+            ap_xml = omml.strip_w_and_inject_arpr(om_map["multi"], 12, color="#1a1a1a")
+            self.assertIn('val="1A1A1A"', ap_xml)
+            self.assertIn("x=1", ap_xml)
+            self.assertIn("y=2", ap_xml)
+            self.assertEqual(ap_xml.count("<m:oMath>"), 2)
+
+    def test_report_cn_checks_tex_markdown_pptx_docx_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "checks_reg"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "checks_reg", "--plugins", "report-cn"]).returncode,
+                0,
+            )
+            lint_tool = dest / "ai_src" / "lint.py"
+
+            # 1) check_tex.py：含点文件主干 sec1.1 / fig1.1、多行 \graphicspath、\\% 注释、\section[short]{long}、嵌套 \qty、标题内 $f(t)$
+            tex_dir = dest / "docs" / "tex_reg"
+            (tex_dir / "figs").mkdir(parents=True)
+            (tex_dir / "extra_figs").mkdir(parents=True)
+            (tex_dir / "extra_figs" / "fig1.1.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (tex_dir / "sec1.1.tex").write_text(
+                "\\section[短标题(含括号)]{长标题正常}\n"
+                "\\subsection{函数 $f(t)$ 特性}\n"
+                "参数速率为 \\qty{1.5e-4}{m\\cdot s^{-1}}，表格行末尾 a & b \\\\% 1.5e-4 筑底筑底筑底\n"
+                "\\includegraphics{fig1.1}\n",
+                encoding="utf-8",
+            )
+            main_ok = tex_dir / "main.tex"
+            main_ok.write_text(
+                "\\graphicspath{\n  {figs/}\n  {extra_figs/}\n}\n"
+                "\\input{sec1.1}\n",
+                encoding="utf-8",
+            )
+            tex_ok = _run([sys.executable, str(lint_tool), "--only", "tex", "--tex", str(main_ok), "--json"], cwd=dest)
+            self.assertEqual(tex_ok.returncode, 0, msg=tex_ok.stdout + tex_ok.stderr)
+            tex_ok_data = json.loads(tex_ok.stdout)
+            self.assertTrue(tex_ok_data["ok"], msg=tex_ok_data)
+            self.assertEqual(tex_ok_data["issues"], [], msg=tex_ok_data)
+
+            # 负向：\section[short]{长标题（含中文括号）} 与 \\$x$ 裸美元符均应命中
+            bad_tex = tex_dir / "bad_reg.tex"
+            bad_tex.write_text(
+                "\\section[短标题]{长标题（禁止括号）}\n"
+                "换行后裸美元符 \\\\$x$\n",
+                encoding="utf-8",
+            )
+            tex_bad = _run([sys.executable, str(lint_tool), "--only", "tex", "--tex", str(bad_tex), "--json"], cwd=dest)
+            self.assertEqual(tex_bad.returncode, 1, msg=tex_bad.stdout + tex_bad.stderr)
+            tex_bad_data = json.loads(tex_bad.stdout)
+            self.assertTrue(any("小节标题含括号" in iss for iss in tex_bad_data["issues"]), msg=tex_bad_data["issues"])
+            self.assertTrue(any("裸美元符" in w for w in tex_bad_data["warnings"]), msg=tex_bad_data["warnings"])
+
+            # 2) check_markdown.py：加粗 **结论** 正文段受检、行内三反引号不静音后文、双反引号行内代码不误报
+            md_bold = dest / "docs" / "bold_prose.md"
+            md_bold.write_text(
+                "# 标题\n\n**结论**：这里包含（第一）（第二）（第三）（第四）四对括号应触发串烧告警。\n",
+                encoding="utf-8",
+            )
+            md_bold_res = json.loads(_run([sys.executable, str(lint_tool), "--only", "markdown", "--md", str(md_bold), "--json"], cwd=dest).stdout)
+            self.assertTrue(md_bold_res["ok"])
+            self.assertTrue(any("中文括号串烧" in w for w in md_bold_res["warnings"]), msg=md_bold_res["warnings"])
+
+            md_bt = dest / "docs" / "backticks.md"
+            md_bt.write_text(
+                "# 标题\n\n"
+                "双反引号行内代码 ``1.5e-4`` 不误报。\n\n"
+                "行内 ```code``` 不得开启围栏静音后文。\n\n"
+                "后文误差 2.5e-3 必须拦截。\n",
+                encoding="utf-8",
+            )
+            md_bt_res = _run([sys.executable, str(lint_tool), "--only", "markdown", "--md", str(md_bt), "--json"], cwd=dest)
+            self.assertEqual(md_bt_res.returncode, 1, msg=md_bt_res.stdout + md_bt_res.stderr)
+            md_bt_data = json.loads(md_bt_res.stdout)
+            self.assertTrue(any("代码式科学计数法" in iss and "L[7]" in iss for iss in md_bt_data["issues"]), msg=md_bt_data["issues"])
+
+            # 3) check_pptx.py：./slides/slide1.xml 路径规范化 + OMML <m:t> 扫描（捕获 U+200B 与科学计数法）
+            pptx_norm = dest / "deliverables" / "rel_norm.pptx"
+            pptx_omml = dest / "deliverables" / "omml_bad.pptx"
+            ct_pptx = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+                '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+                "</Types>"
+            )
+            pres_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>'
+                "</p:presentation>"
+            )
+            pres_rels_dot = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" '
+                'Target="./slides/slide1.xml"/>'
+                "</Relationships>"
+            )
+            clean_slide = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr sz="1400"/><a:t>路径归一正常</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
+                "</p:sld>"
+            )
+            omml_bad_slide = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                '<p:cSld><p:spTree><p:sp><p:txBody><a:p>'
+                "<m:oMath><m:r><m:t>1.5e-4\u200b</m:t></m:r></m:oMath>"
+                "</a:p></p:txBody></p:sp></p:spTree></p:cSld>"
+                "</p:sld>"
+            )
+            for out_p, sld_xml in ((pptx_norm, clean_slide), (pptx_omml, omml_bad_slide)):
+                with zipfile.ZipFile(out_p, "w") as zf:
+                    zf.writestr("[Content_Types].xml", ct_pptx)
+                    zf.writestr("ppt/presentation.xml", pres_xml)
+                    zf.writestr("ppt/_rels/presentation.xml.rels", pres_rels_dot)
+                    zf.writestr("ppt/slides/slide1.xml", sld_xml)
+
+            pptx_norm_res = _run([sys.executable, str(lint_tool), "--only", "pptx", "--pptx", str(pptx_norm), "--json"], cwd=dest)
+            self.assertEqual(pptx_norm_res.returncode, 0, msg=pptx_norm_res.stdout + pptx_norm_res.stderr)
+            self.assertTrue(json.loads(pptx_norm_res.stdout)["ok"])
+
+            pptx_omml_res = _run([sys.executable, str(lint_tool), "--only", "pptx", "--pptx", str(pptx_omml), "--json"], cwd=dest)
+            self.assertEqual(pptx_omml_res.returncode, 1, msg=pptx_omml_res.stdout + pptx_omml_res.stderr)
+            pptx_omml_data = json.loads(pptx_omml_res.stdout)
+            self.assertTrue(any("代码式科学计数法" in iss for iss in pptx_omml_data["issues"]), msg=pptx_omml_data["issues"])
+            self.assertTrue(any("U+200B" in iss for iss in pptx_omml_data["issues"]), msg=pptx_omml_data["issues"])
+
+            # 4) check_docx.py：OMML <m:r><m:rPr><w:rPr>、DrawingML <a:rPr><a:cs/><a:rtl/>、纯图表格、vMerge 续接单元均零误报
+            docx_clean = dest / "deliverables" / "ns_tbl_ok.docx"
+            _build_docx(
+                docx_clean,
+                '<w:p><m:oMath><m:r><m:rPr><m:sty m:val="p"/></m:rPr><w:rPr><w:b/></w:rPr><m:t>x</m:t></m:r></m:oMath></w:p>'
+                '<w:p><w:r><w:drawing><a:rPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:cs typeface="Arial"/><a:rtl/></a:rPr></w:drawing></w:r></w:p>'
+                '<w:tbl><w:tr><w:tc><w:p><w:r><w:drawing>'
+                '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="1000000" cy="1000000"/></wp:inline>'
+                "</w:drawing></w:r></w:p></w:tc></w:tr></w:tbl>"
+                "<w:tbl>"
+                '<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>分组</w:t></w:r></w:p></w:tc>'
+                "<w:tc><w:p><w:r><w:t>项一</w:t></w:r></w:p></w:tc></w:tr>"
+                "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>"
+                "<w:tc><w:p><w:r><w:t>项二</w:t></w:r></w:p></w:tc></w:tr>"
+                '<w:tr><w:tc><w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p/></w:tc>'
+                "<w:tc><w:p><w:r><w:t>项三</w:t></w:r></w:p></w:tc></w:tr>"
+                "</w:tbl>",
+            )
+            docx_clean_res = _run([sys.executable, str(lint_tool), "--only", "docx", "--docx", str(docx_clean), "--json"], cwd=dest)
+            self.assertEqual(docx_clean_res.returncode, 0, msg=docx_clean_res.stdout + docx_clean_res.stderr)
+            docx_clean_data = json.loads(docx_clean_res.stdout)
+            self.assertTrue(docx_clean_data["ok"], msg=docx_clean_data)
+            self.assertEqual(docx_clean_data["issues"], [], msg=docx_clean_data)
+            self.assertEqual(docx_clean_data["warnings"], [], msg=docx_clean_data)
 
 
 if __name__ == "__main__":

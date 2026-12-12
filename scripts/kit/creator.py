@@ -207,6 +207,8 @@ def main(
     kit_commit = common.get_kit_commit()
     kit_source = common.get_kit_source()
     base_image = common.parse_base_image()
+    selected_plugins_map = {pid: (pdir, pdata) for pid, pdir, pdata, _ in selected_entries}
+    box_base_img = plugins.expected_box_base_image(selected_plugins_map, base_image)
     needs_host_fonts = any(
         bool((pdata.get("contributions", {}) or {}).get("docker", {}).get("needs_host_fonts"))
         for _, _, pdata, _ in selected_entries
@@ -272,7 +274,12 @@ def main(
         print(f"[DRY-RUN] 预演派生新项目 -> {dest_resolved}")
         if existing_entries:
             print(f"  - 存档原有 {len(existing_entries)} 项内容 -> {planned_archive_name}/（根目录 .git/ 将保留）")
-        print(f"  - 复制底座 {template_dir} (v{tpl_version}, 基础镜像 {base_image}) -> {dest_resolved}")
+        img_summary = (
+            f"底座基础镜像 {base_image}, box 镜像 {box_base_img}"
+            if box_base_img != base_image
+            else f"基础镜像 {base_image}"
+        )
+        print(f"  - 复制底座 {template_dir} (v{tpl_version}, {img_summary}) -> {dest_resolved}")
         plug_disp = [f"{pid} ({src_kind})" for pid, _, _, src_kind in selected_entries] or ["(无)"]
         print(f"  - 插件: {plug_disp}")
         print(f"  - 工具桥接文件: {bridges or ['(不生成)']}")
@@ -387,7 +394,7 @@ def main(
         uid_gid=uid_gid if uid_gid != (0, 0) else None,
     )
 
-    # 统一执行插件宿主同步（技能存根、.docker/compose.yml include、缺失 workspace_seeds、log_tags、.docker/.env 幂等校验）
+    # 统一执行插件宿主同步（技能存根、.docker/compose.yml 插件编排区块、缺失 workspace_seeds、log_tags、.docker/.env 幂等校验）
     sync_res = sync_project_plugins(dest_resolved)
     if sync_res["errors"]:
         for err in sync_res["errors"]:
@@ -398,13 +405,18 @@ def main(
     written_devcontainer = write_devcontainer_file(dest_resolved, title) if args.devcontainer else None
 
     plugins_desc = ", ".join(selected_ids) if selected_ids else "无（纯净通用底座）"
+    box_img_desc = (
+        f"底座镜像 `{base_image}`、`box` 使用 `{box_base_img}`"
+        if box_base_img != base_image
+        else f"基础镜像 `{base_image}`"
+    )
     archive_note = f"；原有 {archived_count} 项内容已存档至 `{archive_name_used}/`" if archive_name_used else ""
     decisions_txt = (
         "# 关键决策记录\n\n"
         "> 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。\n\n"
         "## D001\n\n"
         f"- **日期**：{today}\n"
-        f"- **决策**：基于模板 v{tpl_version}（基础镜像 `{base_image}`，插件：{plugins_desc}）初始化 `{args.name}`，采用原生 Docker Compose（`{COMPOSE_REL}` 服务 `box`）与 `AGENTS.md` + `ai_docs/` + `ai_plugins/` 协作体系{archive_note}。\n"
+        f"- **决策**：基于模板 v{tpl_version}（{box_img_desc}，插件：{plugins_desc}）初始化 `{args.name}`，采用原生 Docker Compose（`{COMPOSE_REL}` 服务 `box`）与 `AGENTS.md` + `ai_docs/` + `ai_plugins/` 协作体系{archive_note}。\n"
         "- **原因**：隔离运行环境、固化依赖并保障多 AI 协作交接与插件扩展一致性。\n"
     )
     (dest_resolved / "ai_docs" / "decisions.md").write_text(decisions_txt, encoding="utf-8", newline="\n")
@@ -507,24 +519,41 @@ def main(
             f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
             "------------------------------------------------------------"
         )
-    has_report = "report-cn" in selected_ids
     compose_cmd = f"docker compose -f {COMPOSE_REL}"
-    if _docker_image_exists(base_image):
+    box_base_svc = ""
+    if box_base_img != base_image:
+        for _, pdir, pdata, _ in selected_entries:
+            dinfo = plugins.extract_plugin_docker_info(pdir, pdata)
+            for item in dinfo["base_services"]:
+                if item["image"] == box_base_img:
+                    box_base_svc = item["service"]
+                    break
+            if box_base_svc:
+                break
+
+    if _docker_image_exists(box_base_img):
         steps = [
-            f"  1) 启动容器：cd {dest_resolved} && {compose_cmd} up -d",
+            f"  1) 启动容器：cd {dest_resolved} && {compose_cmd} up -d --build",
             f"  2) 运行基线体检：python ai_src/lint.py --brief && {compose_cmd} exec box python ai_src/lint.py",
         ]
-        if has_report:
-            steps.append(f"  3) 按需构建报告侧车镜像：{compose_cmd} --profile base build report-base")
-        print(f"\n后续步骤（本机已有 {base_image}）：\n" + "\n".join(steps))
+        print(f"\n后续步骤（本机已有 {box_base_img}）：\n" + "\n".join(steps))
     else:
-        build_cmd = f"{compose_cmd} --profile base build base-image"
-        if has_report:
-            build_cmd += f" && {compose_cmd} --profile base build report-base"
+        build_cmds: list[str] = []
+        if box_base_img == base_image:
+            build_cmds.append(f"{compose_cmd} --profile base build base-image")
+        elif box_base_svc:
+            if not _docker_image_exists(base_image):
+                build_cmds.append(f"{compose_cmd} --profile base build base-image")
+            build_cmds.append(f"{compose_cmd} --profile base build {box_base_svc}")
+        if build_cmds:
+            build_cmd = " && ".join(build_cmds)
+            step1 = f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {dest_resolved} && {build_cmd}"
+        else:
+            step1 = f"  1) 先构建或拉取插件所需基础镜像 `{box_base_img}` 后进入项目目录：cd {dest_resolved}"
         print(
             "\n后续步骤：\n"
-            f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {dest_resolved} && {build_cmd}\n"
-            f"  2) 启动容器：{compose_cmd} up -d\n"
+            f"{step1}\n"
+            f"  2) 启动统一工作容器 box：{compose_cmd} up -d --build\n"
             f"  3) 运行基线体检：python ai_src/lint.py --brief && {compose_cmd} exec box python ai_src/lint.py"
         )
     return 0

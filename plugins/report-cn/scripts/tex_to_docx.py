@@ -7,10 +7,10 @@
   - 可选调用 `latexmk`/`xelatex` 同步编译 PDF；
   - 组合调用 `docx_ooxml.check_template`、`docx_polish.finalize_docx`、`docx_ooxml.audit_ooxml`。
 
-用法示例（建议在 report 侧车容器内执行）：
-    docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex
-    docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex --template docs/templates/style.docx --with-pdf
-    docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex --no-polish
+用法示例（在 box 容器内执行）：
+    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex
+    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex --template docs/templates/style.docx --with-pdf
+    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex --no-polish
 """
 from __future__ import annotations
 
@@ -70,15 +70,22 @@ local function prepend_caption(blocks, text)
   return prepend_inlines(blocks, text)
 end
 
+local walk_block
+
 local function walk_inlines(inlines)
   if not inlines then return inlines end
   for _, el in ipairs(inlines) do
     if el.t == "Math" and el.mathtype == "DisplayMath" and el.text then
       eq = eq + 1
-      local lbl = el.text:match("\\label%{([^%}]+)%}")
-      if lbl and lbl ~= "" then
-        reference_numbers[lbl] = string.format("(%d.%d.%d)", h1, h2, eq)
-        el.text = el.text:gsub("\\label%{[^%}]+%}", "")
+      local eq_num = string.format("(%d.%d.%d)", h1, h2, eq)
+      for lbl in el.text:gmatch("\\label%{([^%}]+)%}") do
+        lbl = lbl:gsub("^%s+", ""):gsub("%s+$", "")
+        if lbl ~= "" then
+          reference_numbers[lbl] = eq_num
+        end
+      end
+      if el.text:find("\\label{", 1, true) then
+        el.text = el.text:gsub("\\label%{[^%}]*%}", "")
       end
       if el.text:find("\\begin{equation}", 1, true) then
         el.text = el.text:gsub("\\begin{equation}", ""):gsub("\\end{equation}", "")
@@ -87,18 +94,23 @@ local function walk_inlines(inlines)
     elseif el.t == "Str" then
       if el.text:find("图\u{00a0}", 1, true) then el.text = el.text:gsub("图\u{00a0}", "图") end
       if el.text:find("表\u{00a0}", 1, true) then el.text = el.text:gsub("表\u{00a0}", "表") end
-    elseif el.t == "Link" then
+    elseif el.t == "Link" or el.t == "Cite" or el.t == "Emph" or el.t == "Strong"
+        or el.t == "Span" or el.t == "Quoted" or el.t == "Underline"
+        or el.t == "Strikeout" or el.t == "Superscript" or el.t == "Subscript"
+        or el.t == "SmallCaps" then
       walk_inlines(el.content)
     elseif el.t == "Image" then
       walk_inlines(el.caption)
-    elseif el.t == "Cite" then
-      walk_inlines(el.content)
+    elseif el.t == "Note" then
+      if el.content then
+        for _, sb in ipairs(el.content) do walk_block(sb) end
+      end
     end
   end
   return inlines
 end
 
-local function walk_block(b)
+walk_block = function(b)
   if b.t == "Header" then
     local text = pandoc.utils.stringify(b.content):gsub("^%s+", ""):gsub("%s+$", "")
     local text_l = text:lower()
@@ -106,31 +118,41 @@ local function walk_block(b)
       or text == "参考文献" or text == "References" or text_l == "references"
       or text == "摘要" or text == "Abstract" or text_l == "abstract"
       or text == "致谢" or text == "目录"
+      or text == "前言" or text == "序言"
+      or text_l == "preface" or text_l == "foreword"
       or text == "Acknowledgments" or text == "Acknowledgements"
       or text_l == "acknowledgments" or text_l == "acknowledgements"
     if is_unnum then
       walk_inlines(b.content); return b
     end
+    local sec_num = nil
     if b.level == 1 then
       h1 = h1 + 1; h2 = 0; h3 = 0; h4 = 0; fig = 0; tab = 0; eq = 0
+      sec_num = tostring(h1)
       if ENABLE_CN_HEADING then
         b.content = prepend_inlines(b.content, cn_num(h1) .. "、")
       end
     elseif b.level == 2 then
       h2 = h2 + 1; h3 = 0; h4 = 0; fig = 0; tab = 0; eq = 0
+      sec_num = string.format("%d.%d", h1, h2)
       if ENABLE_CN_HEADING then
         b.content = prepend_inlines(b.content, string.format("%d.%d ", h1, h2))
       end
     elseif b.level == 3 then
       h3 = h3 + 1; h4 = 0
+      sec_num = string.format("%d.%d.%d", h1, h2, h3)
       if ENABLE_CN_HEADING then
         b.content = prepend_inlines(b.content, string.format("%d.%d.%d ", h1, h2, h3))
       end
     elseif b.level == 4 then
       h4 = h4 + 1
+      sec_num = string.format("%d.%d.%d.%d", h1, h2, h3, h4)
       if ENABLE_CN_HEADING then
         b.content = prepend_inlines(b.content, string.format("（%d）", h4))
       end
+    end
+    if sec_num and b.identifier and b.identifier ~= "" then
+      reference_numbers[b.identifier] = sec_num
     end
     walk_inlines(b.content)
   elseif b.t == "Para" then
@@ -148,6 +170,8 @@ local function walk_block(b)
         end
       end
     end
+    walk_inlines(b.content)
+  elseif b.t == "Plain" then
     walk_inlines(b.content)
   elseif b.t == "Figure" then
     fig = fig + 1
@@ -171,6 +195,23 @@ local function walk_block(b)
     end
   elseif b.t == "BlockQuote" or b.t == "Div" then
     if b.content then for _, sb in ipairs(b.content) do walk_block(sb) end end
+  elseif b.t == "BulletList" or b.t == "OrderedList" then
+    if b.content then
+      for _, item in ipairs(b.content) do
+        for _, sb in ipairs(item) do walk_block(sb) end
+      end
+    end
+  elseif b.t == "DefinitionList" then
+    if b.content then
+      for _, item in ipairs(b.content) do
+        walk_inlines(item[1])
+        if item[2] then
+          for _, def_blocks in ipairs(item[2]) do
+            for _, sb in ipairs(def_blocks) do walk_block(sb) end
+          end
+        end
+      end
+    end
   end
   return b
 end
@@ -195,17 +236,30 @@ end
 """
 
 
+_ROOT_MARKERS = ("ai_src", "ai_docs", ".docker", "ai_plugins")
+
+
+def _is_project_root(cand: Path) -> bool:
+    return (cand / "AGENTS.md").is_file() and any((cand / m).is_dir() for m in _ROOT_MARKERS)
+
+
 def _resolve_project_root(tex_path: Path) -> Path:
-    cur = tex_path.resolve().parent
+    resolved_hint = tex_path.resolve()
+    cur = resolved_hint if resolved_hint.is_dir() else resolved_hint.parent
+    fallback_agents: Path | None = None
     for cand in (cur, *cur.parents):
-        if (cand / "AGENTS.md").is_file():
+        if _is_project_root(cand):
             return cand
+        if (cand / "AGENTS.md").is_file() and fallback_agents is None:
+            fallback_agents = cand
     resolved = Path(__file__).resolve()
     if len(resolved.parents) >= 4 and resolved.parents[2].name == "ai_plugins":
         cand = resolved.parents[3]
         if (cand / "AGENTS.md").is_file() or (cand / "ai_plugins").is_dir():
             return cand
-    return Path.cwd()
+    if fallback_agents is not None:
+        return fallback_agents
+    return Path.cwd().resolve()
 
 
 def _run_cmd(cmd: list[str], cwd: Path) -> None:
@@ -228,12 +282,21 @@ def convert_tex_to_docx(
     pandoc_exe: str | None = None,
     project_root: Path | None = None,
 ) -> dict[str, int]:
+    tex_path = Path(tex_path).resolve()
+    out_docx = Path(out_docx).resolve()
+    template_path = Path(template_path).resolve() if template_path is not None else None
+    bib_path = Path(bib_path).resolve() if bib_path is not None else None
+    csl_path = Path(csl_path).resolve() if csl_path is not None else None
+    pdf_out = Path(pdf_out).resolve() if pdf_out is not None else None
+
     if not tex_path.is_file():
         raise FileNotFoundError(f"输入 TeX 文件不存在: {tex_path}")
     if bib_path is not None and not bib_path.is_file():
         raise FileNotFoundError(f"参考文献库 .bib 文件不存在: {bib_path}")
     if csl_path is not None and not csl_path.is_file():
         raise FileNotFoundError(f"引用样式 .csl 文件不存在: {csl_path}")
+    if template_path is not None and not template_path.is_file():
+        raise FileNotFoundError(f"样式模板 .docx 文件不存在: {template_path}")
 
     pandoc = pandoc_exe or shutil.which("pandoc")
     if not pandoc:
@@ -244,8 +307,8 @@ def convert_tex_to_docx(
             print(f"[WARN] 样式模板缺少以下样式（将回退默认值）: {missing}")
 
     if with_pdf and pdf_out is not None:
-        root_dir = project_root or _resolve_project_root(tex_path)
-        tmp_tex_dir = root_dir / ".ai-tmp" / "tex_build"
+        root_dir = Path(project_root).resolve() if project_root is not None else _resolve_project_root(tex_path)
+        tmp_tex_dir = root_dir / ".ai-tmp" / "tex_build" / tex_path.stem
         tmp_tex_dir.mkdir(parents=True, exist_ok=True)
         latexmk = shutil.which("latexmk")
         if latexmk:

@@ -53,6 +53,7 @@ configure_stdio = _hu.configure_stdio
 emit_block = _hu.emit_block
 extract_bash_command = _hu.extract_bash_command
 extract_edit_inputs = _hu.extract_edit_inputs
+extract_redirection_targets = _hu.extract_redirection_targets
 extract_shell_wrapper_command = _hu.extract_shell_wrapper_command
 extract_ssh_remote_command = _hu.extract_ssh_remote_command
 normalize_repo_rel = _hu.normalize_repo_rel
@@ -89,7 +90,6 @@ ALWAYS_PROTECTED_PLUGINS: frozenset[str] = frozenset({"agent-hooks", "remote-doc
 PYTHON_BIN_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$")
 PY_LAUNCHER_VER_RE = re.compile(r"^-\d+(?:\.\d+)?(?:-\d+)?$")
 PY_SRC_IMPORT_RE = re.compile(r"(?:^|[;\s])(?:from\s+src(?:\.|\s+import)|import\s+src(?:\b|\.))")
-REDIR_OP_RE = re.compile(r"^(?:\d*>>?|\d*>\|&?|&>>?)(.*)$")
 
 GIT_GLOBAL_OPTS_WITH_ARG = frozenset({
     "-C",
@@ -123,6 +123,7 @@ COMPOSE_OPTS_WITH_ARG = frozenset({
     "--profile",
     "--ansi",
     "--progress",
+    "--parallel",
 })
 DOCKER_EXEC_OPTS_WITH_ARG = frozenset({
     "-e",
@@ -142,7 +143,48 @@ DOCKER_EXEC_OPTS_WITH_ARG = frozenset({
     "--label",
     "-p",
     "--publish",
+    "--network",
+    "--net",
+    "-m",
+    "--memory",
+    "--gpus",
+    "--cpus",
+    "--mount",
+    "--platform",
+    "-h",
+    "--hostname",
+    "--add-host",
+    "--ipc",
+    "--pid",
+    "--uts",
+    "--ulimit",
+    "--shm-size",
+    "--restart",
+    "--pull",
+    "--runtime",
+    "--device",
+    "--cap-add",
+    "--cap-drop",
+    "--security-opt",
+    "--tmpfs",
+    "--expose",
+    "--log-driver",
+    "--log-opt",
 })
+CP_MV_OPTS_WITH_ARG = frozenset({"-t", "--target-directory", "-S", "--suffix"})
+PS_WRITE_PATH_OPTS = frozenset({"-path", "-literalpath", "-filepath"})
+PS_WRITE_VALUE_OPTS = frozenset({
+    "-value",
+    "-encoding",
+    "-width",
+    "-filter",
+    "-include",
+    "-exclude",
+    "-credential",
+    "-delimiter",
+    "-stream",
+})
+PS_REMOVE_VALUE_OPTS = frozenset({"-filter", "-include", "-exclude", "-credential", "-stream"})
 
 
 def _is_manifest_path(rel: str) -> bool:
@@ -454,6 +496,9 @@ def _extract_docker_inner_tokens(tokens: list[str]) -> list[str] | None:
         return None
 
     while i < len(tokens) and tokens[i].startswith("-"):
+        if tokens[i] == "--":
+            i += 1
+            break
         if tokens[i] in DOCKER_EXEC_OPTS_WITH_ARG and i + 1 < len(tokens):
             i += 2
         else:
@@ -498,68 +543,318 @@ def _check_destructive_git(tokens: list[str]) -> str | None:
 
 
 def _check_destructive_rm(tokens: list[str]) -> str | None:
-    if not tokens or cmd_basename(tokens[0]) != "rm":
+    if not tokens:
         return None
-    has_recursive = False
-    has_force = False
-    for tok in tokens[1:]:
-        if tok == "--":
-            break
-        if tok == "--recursive":
-            has_recursive = True
-        elif tok == "--force":
-            has_force = True
-        elif tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
-            flags = tok[1:]
-            if "r" in flags or "R" in flags:
+    base = cmd_basename(tokens[0])
+    if base == "rm":
+        has_recursive = False
+        has_force = False
+        for tok in tokens[1:]:
+            if tok == "--":
+                break
+            tl = tok.lower()
+            if tl in ("--recursive", "-recurse"):
                 has_recursive = True
-            if "f" in flags:
+            elif tl in ("--force", "-force"):
                 has_force = True
-    if has_recursive and has_force:
-        return "A3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `rm -rf` / 递归强制删除。"
+            elif tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                flags = tok[1:]
+                if "r" in flags or "R" in flags:
+                    has_recursive = True
+                if "f" in flags:
+                    has_force = True
+        if has_recursive and has_force:
+            return "A3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `rm -rf` / 递归强制删除。"
+        return None
+
+    if base in ("remove-item", "ri"):
+        has_recursive = False
+        has_force = False
+        for tok in tokens[1:]:
+            if tok == "--":
+                break
+            tl = tok.lower()
+            if tl == "--recursive" or (tl.startswith("-") and not tl.startswith("--") and len(tl) >= 2 and "-recurse".startswith(tl)):
+                has_recursive = True
+            elif tl == "--force" or (tl.startswith("-") and not tl.startswith("--") and len(tl) >= 2 and "-force".startswith(tl)):
+                has_force = True
+        if has_recursive and has_force:
+            return "A3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `Remove-Item -Recurse -Force` / 递归强制删除。"
     return None
 
 
-def _check_protected_shell_writes(root: Path, tokens: list[str]) -> str | None:
-    """拦截通过 Shell 输出重定向或 `tee` 改写受保护文件（.docker/.env、.kit-manifest.json、受管核心脚本等）。"""
-    write_targets: list[str] = []
-    n = len(tokens)
-    i = 0
-    while i < n:
-        tok = tokens[i]
-        m = REDIR_OP_RE.match(tok)
-        if m:
-            inline_tgt = m.group(1).strip()
-            if inline_tgt:
-                if not inline_tgt.startswith("&"):
-                    write_targets.append(inline_tgt)
-            elif i + 1 < n:
-                nxt = tokens[i + 1].strip()
-                if nxt and not nxt.startswith("&"):
-                    write_targets.append(nxt)
-                i += 1
-        i += 1
+def _check_protected_shell_target(root: Path, raw_tgt: str, action_desc: str) -> str | None:
+    cleaned = raw_tgt.strip()
+    if not cleaned or cleaned in ("/dev/null", "NUL", "nul", "-"):
+        return None
+    norm_raw = cleaned.replace("\\", "/")
+    if norm_raw.startswith("/workspace/"):
+        norm_raw = norm_raw[len("/workspace/") :]
+    rel, in_repo = normalize_repo_rel(root, norm_raw)
+    if not in_repo or not rel:
+        return None
+    if _is_agents_root_path(rel):
+        return (
+            f"{action_desc}命中只读保护: 禁止通过 Shell 命令直接覆写/修改 AGENTS.md"
+            "（以免破坏 Part A / [U] 规则；请通过编辑器工具局部更新 Part B）。"
+        )
+    prot_err = _check_protected_edit_path(root, rel)
+    if prot_err is not None:
+        return f"{action_desc}命中只读保护: {prot_err}"
+    return None
+
+
+def _check_protected_shell_writes(root: Path, seg: str, tokens: list[str]) -> str | None:
+    """拦截通过未加引号 Shell 输出重定向或 `tee` 改写受保护文件（AGENTS.md、.docker/.env、.kit-manifest.json、受管核心脚本等）。"""
+    write_targets: list[str] = extract_redirection_targets(seg) if seg else []
 
     if tokens and cmd_basename(tokens[0]) == "tee":
+        after_dd = False
         for tok in tokens[1:]:
-            if tok == "--":
+            if not after_dd and tok == "--":
+                after_dd = True
                 continue
-            if tok.startswith("-"):
+            if not after_dd and tok.startswith("-"):
                 continue
             write_targets.append(tok)
 
     for raw_tgt in write_targets:
-        if raw_tgt in ("/dev/null", "NUL", "nul"):
-            continue
-        norm_raw = raw_tgt.replace("\\", "/")
-        if norm_raw.startswith("/workspace/"):
-            norm_raw = norm_raw[len("/workspace/") :]
-        rel, in_repo = normalize_repo_rel(root, norm_raw)
-        if not in_repo or not rel:
-            continue
-        prot_err = _check_protected_edit_path(root, rel)
-        if prot_err is not None:
-            return f"Shell 写入重定向命中只读保护: {prot_err}"
+        err = _check_protected_shell_target(root, raw_tgt, "Shell 写入重定向")
+        if err is not None:
+            return err
+    return None
+
+
+def _check_protected_shell_mutations(root: Path, tokens: list[str]) -> str | None:
+    """拦截通过 sed -i、cp/mv、PowerShell Set-Content/Out-File/Add-Content/Remove-Item 改写或删除受保护文件。"""
+    if not tokens:
+        return None
+    base = cmd_basename(tokens[0])
+
+    if base == "sed":
+        in_place = False
+        has_script_opt = False
+        positional: list[str] = []
+        after_dd = False
+        i = 1
+        n = len(tokens)
+        while i < n:
+            tok = tokens[i]
+            if after_dd:
+                positional.append(tok)
+                i += 1
+                continue
+            if tok == "--":
+                after_dd = True
+                i += 1
+                continue
+            if tok == "--in-place" or tok.startswith("--in-place="):
+                in_place = True
+                i += 1
+                continue
+            if tok in ("-e", "--expression", "-f", "--file"):
+                has_script_opt = True
+                i += 2
+                continue
+            if tok.startswith(("--expression=", "--file=")):
+                has_script_opt = True
+                i += 1
+                continue
+            if tok in ("-l", "--line-length"):
+                i += 2
+                continue
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                flags = tok[1:]
+                for pos, ch in enumerate(flags):
+                    if ch == "i":
+                        in_place = True
+                        break
+                    if ch in ("e", "f"):
+                        has_script_opt = True
+                        if pos == len(flags) - 1:
+                            i += 1
+                        break
+                    if ch == "l":
+                        if pos == len(flags) - 1:
+                            i += 1
+                        break
+                i += 1
+                continue
+            positional.append(tok)
+            i += 1
+        if not in_place:
+            return None
+        targets = positional
+        if not has_script_opt and targets:
+            # 兼容 GNU `sed -i 's/a/b/' file` 与 BSD `sed -i '' 's/a/b/' file`
+            if targets[0] == "" and len(targets) >= 2:
+                targets = targets[2:]
+            else:
+                targets = targets[1:]
+        for tgt in targets:
+            err = _check_protected_shell_target(root, tgt, "Shell 原地修改 (sed -i)")
+            if err is not None:
+                return err
+        return None
+
+    if base in ("cp", "mv"):
+        target_dir: str | None = None
+        positional = []
+        after_dd = False
+        i = 1
+        n = len(tokens)
+        while i < n:
+            tok = tokens[i]
+            if after_dd:
+                positional.append(tok)
+                i += 1
+                continue
+            if tok == "--":
+                after_dd = True
+                i += 1
+                continue
+            if tok in ("-t", "--target-directory"):
+                if i + 1 < n:
+                    target_dir = tokens[i + 1]
+                i += 2
+                continue
+            if tok.startswith("--target-directory="):
+                target_dir = tok.split("=", 1)[1]
+                i += 1
+                continue
+            if tok.startswith("-t") and len(tok) > 2:
+                target_dir = tok[2:]
+                i += 1
+                continue
+            if tok in CP_MV_OPTS_WITH_ARG:
+                i += 2
+                continue
+            if tok.startswith("-") and tok != "-":
+                i += 1
+                continue
+            positional.append(tok)
+            i += 1
+
+        dst_candidates: list[str] = []
+        sources: list[str] = []
+        if target_dir is not None:
+            sources = positional
+            dst_candidates.append(target_dir)
+            base_dir = target_dir.replace("\\", "/").rstrip("/")
+            for src in sources:
+                src_name = src.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                if src_name:
+                    dst_candidates.append(f"{base_dir}/{src_name}" if base_dir else src_name)
+        elif len(positional) >= 2:
+            sources = positional[:-1]
+            dst = positional[-1]
+            dst_candidates.append(dst)
+            dst_norm = dst.replace("\\", "/")
+            if dst_norm in ("/workspace", "/workspace/"):
+                dst_probe = "."
+            elif dst_norm.startswith("/workspace/"):
+                dst_probe = dst_norm[len("/workspace/") :]
+            else:
+                dst_probe = dst_norm
+            dst_rel, dst_in_repo = normalize_repo_rel(root, dst_probe)
+            is_dst_dir = (
+                dst_norm.endswith("/")
+                or dst_norm in (".", "..")
+                or len(sources) > 1
+                or (dst_in_repo and dst_rel is not None and (root / dst_rel).is_dir())
+            )
+            if is_dst_dir:
+                prefix = dst_norm.rstrip("/")
+                for src in sources:
+                    src_name = src.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                    if src_name:
+                        dst_candidates.append(f"{prefix}/{src_name}" if prefix else src_name)
+
+        for dst_cand in dst_candidates:
+            err = _check_protected_shell_target(root, dst_cand, f"Shell 文件操作 ({base})")
+            if err is not None:
+                return err
+        if base == "mv":
+            for src in sources:
+                err = _check_protected_shell_target(root, src, "Shell 移动受保护文件 (mv)")
+                if err is not None:
+                    return err
+        return None
+
+    if base in ("set-content", "out-file", "add-content"):
+        explicit_paths: list[str] = []
+        positional = []
+        i = 1
+        n = len(tokens)
+        while i < n:
+            tok = tokens[i]
+            tl = tok.lower()
+            if tok == "--":
+                positional.extend(tokens[i + 1 :])
+                break
+            if ":" in tl and tl.split(":", 1)[0] in PS_WRITE_PATH_OPTS:
+                explicit_paths.append(tok.split(":", 1)[1])
+                i += 1
+                continue
+            if tl in PS_WRITE_PATH_OPTS:
+                if i + 1 < n:
+                    explicit_paths.append(tokens[i + 1])
+                i += 2
+                continue
+            if ":" in tl and tl.split(":", 1)[0] in PS_WRITE_VALUE_OPTS:
+                i += 1
+                continue
+            if tl in PS_WRITE_VALUE_OPTS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            positional.append(tok)
+            i += 1
+        targets = explicit_paths if explicit_paths else (positional[:1] if positional else [])
+        for tgt in targets:
+            err = _check_protected_shell_target(root, tgt, f"PowerShell 写入命令 ({tokens[0]})")
+            if err is not None:
+                return err
+        return None
+
+    if base in ("remove-item", "ri"):
+        del_targets: list[str] = []
+        i = 1
+        n = len(tokens)
+        while i < n:
+            tok = tokens[i]
+            tl = tok.lower()
+            if tok == "--":
+                del_targets.extend(tokens[i + 1 :])
+                break
+            if ":" in tl and tl.split(":", 1)[0] in ("-path", "-literalpath"):
+                del_targets.append(tok.split(":", 1)[1])
+                i += 1
+                continue
+            if tl in ("-path", "-literalpath"):
+                if i + 1 < n:
+                    del_targets.append(tokens[i + 1])
+                i += 2
+                continue
+            if ":" in tl and tl.split(":", 1)[0] in PS_REMOVE_VALUE_OPTS:
+                i += 1
+                continue
+            if tl in PS_REMOVE_VALUE_OPTS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            del_targets.append(tok)
+            i += 1
+        for tgt in del_targets:
+            err = _check_protected_shell_target(root, tgt, f"PowerShell 删除命令 ({tokens[0]})")
+            if err is not None:
+                return err
+        return None
+
     return None
 
 
@@ -577,30 +872,40 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
         if tok == "--":
             i += 1
             break
-        if tok == "-c":
-            if i + 1 < n and PY_SRC_IMPORT_RE.search(tokens[i + 1]):
-                return (
-                    "A5 容器沙箱规范阻断宿主机内联导入业务代码: `python -c ... src ...`"
-                    "（业务代码请通过 `docker compose -f .docker/compose.yml exec box python ...` 在容器内执行）。"
-                )
-            return None
-        if tok == "-m":
-            if i + 1 < n:
-                mod_name = tokens[i + 1].strip()
-                if mod_name == "src" or mod_name.startswith("src."):
-                    return (
-                        f"A5 容器沙箱规范阻断宿主机业务 Python 执行: `{tokens[0]} -m {mod_name}`"
-                        "（请改用 `docker compose -f .docker/compose.yml exec box python ...` 在容器内执行）。"
-                    )
-            return None
         if tok in PYTHON_OPTS_WITH_ARG:
             i += 2
             continue
         if base == "py" and PY_LAUNCHER_VER_RE.match(tok):
             i += 1
             continue
-        if tok.startswith("-"):
+        if tok.startswith("--"):
             i += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            flags = tok[1:]
+            consumed_next = False
+            for pos, ch in enumerate(flags):
+                if ch in ("W", "X"):
+                    if pos == len(flags) - 1:
+                        consumed_next = True
+                    break
+                if ch == "c":
+                    code = flags[pos + 1 :] if pos + 1 < len(flags) else (tokens[i + 1] if i + 1 < n else "")
+                    if code and PY_SRC_IMPORT_RE.search(code):
+                        return (
+                            "A5 容器沙箱规范阻断宿主机内联导入业务代码: `python -c ... src ...`"
+                            "（业务代码请通过 `docker compose -f .docker/compose.yml exec box python ...` 在容器内执行）。"
+                        )
+                    return None
+                if ch == "m":
+                    mod_name = (flags[pos + 1 :] if pos + 1 < len(flags) else (tokens[i + 1] if i + 1 < n else "")).strip()
+                    if mod_name == "src" or mod_name.startswith("src."):
+                        return (
+                            f"A5 容器沙箱规范阻断宿主机业务 Python 执行: `{tokens[0]} -m {mod_name}`"
+                            "（请改用 `docker compose -f .docker/compose.yml exec box python ...` 在容器内执行）。"
+                        )
+                    return None
+            i += 2 if consumed_next else 1
             continue
         break
 
@@ -630,16 +935,16 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
 
 
 def _check_command_string(root: Path, cmd: str, in_container: bool = False, depth: int = 0) -> str | None:
-    if depth > 3 or not cmd.strip():
+    if depth > 5 or not cmd.strip():
         return None
     for seg in split_shell_segments(cmd):
         tokens = strip_leading_wrappers(tokenize_segment(seg))
-        if not tokens:
-            continue
 
-        write_err = _check_protected_shell_writes(root, tokens)
+        write_err = _check_protected_shell_writes(root, seg, tokens)
         if write_err is not None:
             return write_err
+        if not tokens:
+            continue
 
         docker_inner = _extract_docker_inner_tokens(tokens)
         if docker_inner is not None:
@@ -648,9 +953,12 @@ def _check_command_string(root: Path, cmd: str, in_container: bool = False, dept
                 err = chk(inner_tokens)
                 if err is not None:
                     return err
-            w_err = _check_protected_shell_writes(root, inner_tokens)
+            w_err = _check_protected_shell_writes(root, "", inner_tokens)
             if w_err is not None:
                 return w_err
+            m_err = _check_protected_shell_mutations(root, inner_tokens)
+            if m_err is not None:
+                return m_err
             wrapped_inner = extract_shell_wrapper_command(inner_tokens)
             if wrapped_inner is not None:
                 sub_err = _check_command_string(root, wrapped_inner, in_container=True, depth=depth + 1)
@@ -669,6 +977,10 @@ def _check_command_string(root: Path, cmd: str, in_container: bool = False, dept
             err = chk(tokens)
             if err is not None:
                 return err
+
+        mut_err = _check_protected_shell_mutations(root, tokens)
+        if mut_err is not None:
+            return mut_err
 
         if not in_container:
             py_err = _check_host_business_python(root, tokens)

@@ -58,6 +58,7 @@ from scripts.kit.common import (
 from scripts.kit.migrations import MIGRATIONS
 from scripts.kit.plugins import (
     PROJECT_PLUGINS_REL,
+    apply_compose_plugin_blocks,
     apply_compose_plugins_include,
     inspect_plugins_health,
     sync_project_plugins,
@@ -258,6 +259,7 @@ def plan_upgrade(
     # 0. 规划已安装插件目录升级（内置插件按目录摘要对比，本地/第三方插件完整保留）
     old_plugins_meta: dict[str, dict] = manifest.get("plugins", {}) if isinstance(manifest.get("plugins"), dict) else {}
     plugin_plans: list[PluginPlan] = []
+    planned_plugins_map: dict[str, tuple[Path, dict]] = {}
     expected_compose_includes: list[str] = []
     needs_host_fonts = False
 
@@ -335,6 +337,8 @@ def plan_upgrade(
                 eff_pdata = up_data if pmode == "update" else pdata
 
             if isinstance(eff_pdata, dict):
+                eff_dir = up_dir if (source_kind == "builtin" and pid in builtin_plugins and plugin_plans[-1].mode == "update") else entry
+                planned_plugins_map[pid] = (eff_dir, eff_pdata)
                 docker_cfg = (eff_pdata.get("contributions") or {}).get("docker") or {}
                 if docker_cfg.get("compose_file"):
                     norm_cf = str(docker_cfg["compose_file"]).strip().replace("\\", "/")
@@ -348,15 +352,15 @@ def plan_upgrade(
     sync_status = inspect_plugins_health(dest, kit_version=tpl_version)
     plugin_sync_needed = not sync_status["ok"]
     if sync_status["out_of_sync"]:
-        actions.append(f"同步插件技能存根与 {COMPOSE_REL} include 配置")
+        actions.append(f"同步插件技能存根与 {COMPOSE_REL} 插件编排区块")
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "stage"
         _stage_reference_project(stage, proj, all_bridges)
 
         # 1. Part A 检查与升级
-        cur_agents = agents_path.read_text(encoding="utf-8")
-        new_agents = (stage / "AGENTS.md").read_text(encoding="utf-8")
+        cur_agents = agents_path.read_text(encoding="utf-8-sig")
+        new_agents = (stage / "AGENTS.md").read_text(encoding="utf-8-sig")
         new_pa = extract_part_a(new_agents)
         assert new_pa is not None
         cur_pa = extract_part_a(cur_agents)
@@ -426,7 +430,7 @@ def plan_upgrade(
 
         planned_part_a_new = (new_pa[0] + "\n") if part_a_mode == "conflict" else None
 
-        # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE 区块并保留项目 include 列表）
+        # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块并保留插件编排配置）
         old_managed = manifest.get("managed", {})
         file_plans: list[tuple[str, str]] = []
         staged_managed_bytes: dict[str, bytes] = {}
@@ -439,9 +443,10 @@ def plan_upgrade(
             stage_h = sha256_managed_file(src_fp, rel)
             staged_managed_hashes[rel] = stage_h
             if rel == COMPOSE_REL:
-                rendered_compose = apply_compose_plugins_include(
-                    src_fp.read_text(encoding="utf-8"),
-                    expected_compose_includes,
+                rendered_compose = apply_compose_plugin_blocks(
+                    src_fp.read_text(encoding="utf-8-sig"),
+                    planned_plugins_map,
+                    default_base_image=target_base_image,
                 )
                 target_bytes = rendered_compose.encode("utf-8")
             else:
@@ -479,7 +484,7 @@ def plan_upgrade(
         tools_dst = dest / "ai_src" / "TOOLS.md"
         tools_stage = stage / "ai_src" / "TOOLS.md"
         cur_tools = ""
-        new_tools = tools_stage.read_text(encoding="utf-8")
+        new_tools = tools_stage.read_text(encoding="utf-8-sig")
         new_tm = extract_tools_managed(new_tools)
         planned_tools: str | None = None
         planned_tools_new: str | None = None
@@ -488,7 +493,7 @@ def plan_upgrade(
             planned_tools = new_tools
             actions.append("新增工具索引: ai_src/TOOLS.md")
         else:
-            cur_tools = tools_dst.read_text(encoding="utf-8")
+            cur_tools = tools_dst.read_text(encoding="utf-8-sig")
             cur_tm = extract_tools_managed(cur_tools)
             if cur_tm is None:
                 t_res = old_resolved.get("ai_src/TOOLS.md")
@@ -532,24 +537,40 @@ def plan_upgrade(
         for _, mig_plan, _ in pending_migrations:
             actions.extend(mig_plan.get("actions", []))
 
-        # 4. 检查 .docker/Dockerfile FROM 基线镜像是否需要同步
+        # 4. 检查 .docker/Dockerfile 默认基础镜像是否需要同步（旧版硬编码 FROM 统一迁移为 ARG BASE_IMAGE + FROM ${BASE_IMAGE}）
+        compose_in_conflict = any(rel == COMPOSE_REL and mode == "conflict" for rel, mode in file_plans)
         dockerfile_path = dest / ".docker" / "Dockerfile"
         update_dockerfile_from = False
         cur_dockerfile = ""
         planned_dockerfile = ""
         if dockerfile_path.is_file():
-            cur_dockerfile = dockerfile_path.read_text(encoding="utf-8")
+            cur_dockerfile = dockerfile_path.read_text(encoding="utf-8-sig")
+            m_arg = re.search(r"^ARG\s+BASE_IMAGE=(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
             m_from = re.search(r"^FROM\s+(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
-            if m_from and m_from.group(1) != target_base_image:
+            if m_arg:
+                if m_arg.group(1) != target_base_image and not compose_in_conflict:
+                    update_dockerfile_from = True
+                    planned_dockerfile = re.sub(
+                        r"^ARG\s+BASE_IMAGE=common-ai-[a-z0-9-]+:\S+",
+                        lambda _m: f"ARG BASE_IMAGE={target_base_image}",
+                        cur_dockerfile,
+                        count=1,
+                        flags=re.MULTILINE,
+                    )
+                    actions.append(f"更新 .docker/Dockerfile 默认基础镜像: {m_arg.group(1)} -> {target_base_image}")
+            elif m_from:
+                migrated_base_img = m_from.group(1) if compose_in_conflict else target_base_image
                 update_dockerfile_from = True
                 planned_dockerfile = re.sub(
                     r"^FROM\s+common-ai-[a-z0-9-]+:\S+",
-                    f"FROM {target_base_image}",
+                    lambda _m: f"ARG BASE_IMAGE={migrated_base_img}\nFROM ${{BASE_IMAGE}}",
                     cur_dockerfile,
                     count=1,
                     flags=re.MULTILINE,
                 )
-                actions.append(f"更新 .docker/Dockerfile FROM 基线镜像: {m_from.group(1)} -> {target_base_image}")
+                actions.append(
+                    f"升级 .docker/Dockerfile 支持动态 BASE_IMAGE: {m_from.group(1)} -> ARG BASE_IMAGE={migrated_base_img}"
+                )
 
         # 5. 检查待新增桥接文件与 Dev Container
         pending_bridges: list[str] = []
@@ -841,16 +862,29 @@ def apply_upgrade(plan: UpgradePlan) -> int:
                 remove_fonts_dir=plan.env_plan.remove_fonts_dir,
             )
 
-        # 10. 重新同步插件宿主资产（技能存根 + .docker/compose.yml include + .gitignore 区块 + 缺失种子/log_tags + .docker/.env）
+        # 10. 重新同步插件宿主资产（技能存根 + .docker/compose.yml # KIT:PLUGINS-INCLUDE/# KIT:BOX-BASE-IMAGE/# KIT:BOX-VOLUMES + .gitignore 区块 + 缺失种子/log_tags + .docker/.env）
         guard.snapshot_tree(dest / ".agents")
         guard.snapshot(dest / COMPOSE_REL)
         guard.snapshot(dest / ".gitignore")
         guard.snapshot(dest / DOCKER_ENV_REL)
         guard.snapshot(dest / "ai_docs" / "log_schema.json")
+        rt = common.get_plugin_runtime()
         for _, pdata in plugins.discover_project_plugins(dest).values():
-            for dst_rel in ((pdata.get("contributions") or {}).get("workspace_seeds") or {}).values():
-                guard.snapshot(dest / dst_rel)
-        sync_project_plugins(dest)
+            contrib = pdata.get("contributions")
+            seeds = contrib.get("workspace_seeds") if isinstance(contrib, dict) else None
+            if isinstance(seeds, dict):
+                for dst_rel in seeds.values():
+                    if isinstance(dst_rel, str) and dst_rel.strip():
+                        norm_dst, derr = rt.safe_rel_posix(dst_rel, "workspace_seeds")
+                        if not derr and norm_dst:
+                            guard.snapshot(dest / Path(*norm_dst.split("/")))
+        sync_res = sync_project_plugins(dest, kit_version=plan.tpl_version)
+        if sync_res["errors"]:
+            if plan.conflicts:
+                for err in sync_res["errors"]:
+                    print(f"[WARN] 插件宿主同步待收口: {err}")
+            else:
+                raise RuntimeError("插件宿主同步失败: " + "; ".join(sync_res["errors"]))
 
         # 11. 生成并写入最新清单 (schema_version: 2)
         new_manifest = build_manifest(

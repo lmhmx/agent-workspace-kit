@@ -7,19 +7,3 @@ services:
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL-https://pypi.tuna.tsinghua.edu.cn/simple}
     image: common-ai-report:0.6
-
-  report:
-    profiles: ["report"]
-    image: common-ai-report:0.6
-    user: "${HOST_UID:-0}:${HOST_GID:-0}"
-    init: true
-    security_opt: ["no-new-privileges:true"]
-    pids_limit: 2048
-    environment:
-      - HOME=/tmp
-    working_dir: /workspace
-    command: ["sleep", "infinity"]
-    volumes:
-      - ../..:/workspace
-      - ../../reference:/workspace/reference:ro
-      - ${HOST_FONTS_DIR:-./docker/empty_fonts}:/usr/local/share/fonts/hostfonts:ro

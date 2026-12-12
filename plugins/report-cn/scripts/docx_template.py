@@ -33,6 +33,37 @@ from docx_ooxml import (  # noqa: E402
 )
 
 DEFAULT_OUT = Path("docs/templates/样式模板.docx")
+_ROOT_MARKERS = ("ai_src", "ai_docs", ".docker", "ai_plugins")
+
+
+def _is_project_root(cand: Path) -> bool:
+    return (cand / "AGENTS.md").is_file() and any((cand / m).is_dir() for m in _ROOT_MARKERS)
+
+
+def _resolve_project_root(hint_path: Path | None = None) -> Path:
+    fallback_agents: Path | None = None
+    if hint_path is not None:
+        resolved_hint = hint_path.resolve()
+        cur = resolved_hint if resolved_hint.is_dir() else resolved_hint.parent
+        for cand in (cur, *cur.parents):
+            if _is_project_root(cand):
+                return cand
+            if (cand / "AGENTS.md").is_file() and fallback_agents is None:
+                fallback_agents = cand
+    resolved = Path(__file__).resolve()
+    if len(resolved.parents) >= 4 and resolved.parents[2].name == "ai_plugins":
+        cand = resolved.parents[3]
+        if (cand / "AGENTS.md").is_file() or (cand / "ai_plugins").is_dir():
+            return cand
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        if _is_project_root(cand):
+            return cand
+        if (cand / "AGENTS.md").is_file() and fallback_agents is None:
+            fallback_agents = cand
+    if fallback_agents is not None:
+        return fallback_agents
+    return cwd
 
 CONTENT_TYPES_XML = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="{CT_NS}">
@@ -153,7 +184,7 @@ def _build_styles_xml() -> bytes:
         ui_priority="1",
         ppr_fn=lambda p: (
             _sub(p, "spacing", after="0", line="360", lineRule="auto"),
-            _sub(p, "ind", firstLineChars="200", firstLine="200"),
+            _sub(p, "ind", firstLineChars="200", firstLine="480"),
             _sub(p, "jc", val="both"),
         ),
         rpr_fn=lambda r: (
@@ -244,7 +275,7 @@ def _build_styles_xml() -> bytes:
             based_on="Normal",
             ppr_fn=lambda p: (
                 _sub(p, "spacing", after="0", line="360", lineRule="auto"),
-                _sub(p, "ind", firstLineChars="200", firstLine="200"),
+                _sub(p, "ind", firstLineChars="200", firstLine="480"),
                 _sub(p, "jc", val="both"),
             ),
             rpr_fn=lambda r: (
@@ -264,7 +295,7 @@ def _build_styles_xml() -> bytes:
         based_on="Normal",
         ppr_fn=lambda p: (
             _sub(p, "spacing", after="0", line="360", lineRule="auto"),
-            _sub(p, "ind", firstLineChars="200", firstLine="200"),
+            _sub(p, "ind", firstLineChars="200", firstLine="480"),
             _sub(p, "jc", val="both"),
         ),
         rpr_fn=lambda r: (
@@ -379,7 +410,7 @@ def _build_styles_xml() -> bytes:
         based_on="Normal",
         ppr_fn=lambda p: (
             _sub(p, "spacing", line="288", lineRule="auto"),
-            _sub(p, "ind", hangingChars="200", hanging="200"),
+            _sub(p, "ind", left="480", leftChars="200", hanging="480", hangingChars="200"),
         ),
         rpr_fn=lambda r: (
             _sub(r, "sz", val="24"),
@@ -682,14 +713,14 @@ def _configure_stdio() -> None:
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"输出样式模板路径（默认 {DEFAULT_OUT}）")
+    ap.add_argument("--out", type=Path, default=None, help=f"输出样式模板路径（默认 <项目根>/{DEFAULT_OUT}）")
     ap.add_argument("--title", default="技术研究报告标题示例", help="封面主标题示例文本")
     ap.add_argument("--org", default="研发单位名称示例", help="封面单位示例文本")
     ap.add_argument("--date", default="二零二六年十二月", help="封面日期示例文本")
     ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的样式模板")
     args = ap.parse_args(argv)
 
-    out_path = args.out
+    out_path = args.out if args.out is not None else (_resolve_project_root() / DEFAULT_OUT)
     if out_path.exists() and not args.overwrite:
         print(f"[FAIL] 目标样式模板已存在（传 --overwrite 允许覆盖）: {out_path}", file=sys.stderr)
         return 1

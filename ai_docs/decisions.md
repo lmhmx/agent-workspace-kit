@@ -113,7 +113,7 @@
 ## D019
 
 - **日期**：2026-12-12
-- **决策**：发布 `v0.6.0`（`docker_series="0.6"`，全新预发布基线）：以 VS Code 风格原子自包含插件体系（`plugins/<id>/` → 派生项目 `ai_plugins/<id>/`，契约 `PLUGIN_CONTRACT.md` `schema_version: 1`）全面替代 `packs/`，彻底移除 `AGENTS.md`/`TOOLS.md` 中的 `PACK:` 槽位及 `parallel`/`task_ctl.py`/v0.4-v0.5 历史迁移包袱；`lint.py` 自动发现插件检查器并提供 `--tools`/`--sync-plugins`（薄 `.agents/skills/` 触发桩 + `compose.yml` 原生 `include:`），Docker 采用轻量依赖自动汇总（`.dockerignore` + `Dockerfile`）与重型 sidecar（`report-cn`）分层混合模型，`agent-hooks` 升级为可扩展插件钩子总线，`awkit` 新增 `plugin list/add/remove/validate/sync` 子命令。
+- **决策**：发布 `v0.6.0`（`docker_series="0.6"`，全新预发布基线）：以 VS Code 风格原子自包含插件体系（`plugins/<id>/` → 派生项目 `ai_plugins/<id>/`，契约 `PLUGIN_CONTRACT.md` `schema_version: 1`）全面替代 `packs/`，彻底移除 `AGENTS.md`/`TOOLS.md` 中的 `PACK:` 槽位及 `parallel`/`task_ctl.py`/v0.4-v0.5 历史迁移包袱；`lint.py` 自动发现插件检查器并提供 `--tools`/`--sync-plugins`（薄 `.agents/skills/` 触发桩 + `compose.yml` 原生 `include:`），Docker 采用轻量依赖自动汇总（`.dockerignore` + `Dockerfile`）与重型 sidecar（`report-cn`）分层混合模型，`agent-hooks` 升级为可扩展插件钩子总线，`awkit` 新增 `plugin list/add/remove/validate/sync` 子命令。（侧车部分已被 D024 替代）
 - **原因**：实现核心规范零侵入、支持第三方即插即用插件扩展、保持主容器轻量快速构建并简化维护面与心智负担。
 
 ## D020
@@ -139,3 +139,9 @@
 - **日期**：2026-12-12
 - **决策**：对 `v0.6.0` 实施全仓架构与护栏深度加固：抽取共享 `ai_src/hook_utils.py` 并在 `hook_bus.py` 注入归一化 `_awkit` 负载与损坏本地插件 `plugin.json` 防自锁机制；加固 `agent-hooks` 拦截 `.docker/.env`/受管 🔒 文件/内置插件/`[U]` 人类规则/`rm -rf`/受保护 Shell 重定向/`python -c` 导入 `src` 及 `ssh` 高危命令；升级 `remote-docker` 明确同机 `local` 首选并补齐 `ps`/`kill`/`fetch`；修复 `plugins.py` 目标项目版本校验、`.gitignore` 托管区块同步、`HOST_UID` 局部保留、`lint.py` 按插件隔离 `default_options`、`checks.on_demand`、`--resolve` 漂移消噪、`awkit doctor` 远程与镜像探测、容器内 `requirements.lock` 重定向、CI 轻量 Docker 冒烟及 `upgrade_support.py` 拆分。
 - **原因**：封堵运行时护栏自保与红线绕过盲区、消除跨版本插件安装与 Drop-in 同步缝隙、消除日常 `lint` 噪音与 PowerShell 锁文件编码坑，并提升远程运维闭环与大模块可维护性。
+
+## D024
+
+- **日期**：2026-12-12
+- **决策**：回归统一单容器 `box` 模型并彻底取消 `report` 侧车服务：`.docker/Dockerfile` 改为 `ARG BASE_IMAGE=common-ai-base:0.6` / `FROM ${BASE_IMAGE}`，`.docker/compose.yml` 新增 `# KIT:BOX-BASE-IMAGE` 与 `# KIT:BOX-VOLUMES` 受管区块（纳入 `normalize_compose_for_hash`）；插件契约新增 `contributions.docker.base_image` 与 `empty_fonts_dir`（含多插件 `base_image` 冲突检测）；`report-cn` 移除 `report` 侧车服务仅保留 `--profile base` 的 `report-base` 底座构建，安装后自动将 `box` 切至 `common-ai-report:0.6` 并挂载宿主机字体，卸载自动回退。
+- **原因**：消除双容器（`exec box` vs `--profile report run --rm report`）与“侧车”术语带来的认知负担，打通科研计算与报告排版在同一容器内的流水线协作，且依托 Docker 分层缓存保持日常增量构建零额外开销。

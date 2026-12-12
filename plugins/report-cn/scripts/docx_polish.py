@@ -36,11 +36,11 @@ if _SCRIPT_DIR not in sys.path:
 from docx_ooxml import (  # noqa: E402
     OOXML_ORDER,
     R_NS,
+    W_NS,
     WP_NS,
     audit_ooxml,
     insert_after,
     insert_before,
-    localname,
     normalize_children,
     ordered_insert,
     qm,
@@ -48,6 +48,38 @@ from docx_ooxml import (  # noqa: E402
     qw,
     strip_math_zwsp,
 )
+
+_XML_SPACE_ATTR = "{http://www.w3.org/XML/1998/namespace}space"
+
+
+def _iter_body_paragraphs(container: ET.Element):
+    """遍历正文级 <w:p>（跳过表格 <w:tbl>/<w:tc> 与绘图/文本框内段落）。"""
+    skip_tags = {qw("tbl"), qw("tc"), qw("drawing"), qw("txbxContent")}
+    for child in container:
+        if child.tag == qw("p"):
+            yield child
+        elif child.tag not in skip_tags:
+            yield from _iter_body_paragraphs(child)
+
+
+def _row_col_count(tr: ET.Element) -> int:
+    """按 <w:gridSpan> 累加计算表格行的有效列数。"""
+    total = 0
+    for tc in tr.findall(qw("tc")):
+        span = 1
+        tc_pr = tc.find(qw("tcPr"))
+        if tc_pr is not None:
+            gs = tc_pr.find(qw("gridSpan"))
+            if gs is not None:
+                val = gs.get(qw("val"), "")
+                try:
+                    parsed = int(val)
+                    if parsed > 0:
+                        span = parsed
+                except ValueError:
+                    pass
+        total += span
+    return total
 
 
 def _ptext(p: ET.Element) -> str:
@@ -105,7 +137,15 @@ def _add_footer(data: dict[str, bytes], partname: str, relid: str, page_field: b
         while nid in used:
             nid = "rId" + str(int(nid[3:]) + 1)
         new_rel = f'<Relationship Type="{R_NS}/footer" Id="{nid}" Target="{target_name}" />'
-        rels_raw = rels_raw.replace("</Relationships>", new_rel + "</Relationships>")
+        if "</Relationships>" in rels_raw:
+            rels_raw = rels_raw.replace("</Relationships>", new_rel + "</Relationships>", 1)
+        else:
+            rels_raw = re.sub(
+                r"(<Relationships\b[^>]*?)\s*/>",
+                lambda m: f"{m.group(1)}>{new_rel}</Relationships>",
+                rels_raw,
+                count=1,
+            )
         data["word/_rels/document.xml.rels"] = rels_raw.encode("utf-8")
 
     ct_raw = data["[Content_Types].xml"].decode("utf-8")
@@ -114,7 +154,15 @@ def _add_footer(data: dict[str, bytes], partname: str, relid: str, page_field: b
             f'<Override PartName="/{partname}" '
             'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml" />'
         )
-        ct_raw = ct_raw.replace("</Types>", new_ov + "</Types>")
+        if "</Types>" in ct_raw:
+            ct_raw = ct_raw.replace("</Types>", new_ov + "</Types>", 1)
+        else:
+            ct_raw = re.sub(
+                r"(<Types\b[^>]*?)\s*/>",
+                lambda m: f"{m.group(1)}>{new_ov}</Types>",
+                ct_raw,
+                count=1,
+            )
         data["[Content_Types].xml"] = ct_raw.encode("utf-8")
     return nid
 
@@ -270,22 +318,57 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
     eq_center_pos = str(content_tw // 2)
     eq_right_pos = str(content_tw)
 
-    unnumbered_h1 = {"参考文献", "references", "摘要", "abstract", "致谢", "acknowledgments", "acknowledgements", "目录"}
+    unnumbered_headings = {
+        "参考文献",
+        "references",
+        "摘要",
+        "abstract",
+        "致谢",
+        "acknowledgments",
+        "acknowledgements",
+        "目录",
+        "table of contents",
+        "contents",
+        "前言",
+        "序言",
+        "preface",
+        "foreword",
+    }
+    h1_num_re = re.compile(r"^(?:第[一二三四五六七八九十百零\d]+[章节]|[一二三四五六七八九十百]+、|\d+(?:\s+|、|\.(?!\d)\s*))")
+    cn_h1_num_re = re.compile(r"^[一二三四五六七八九十百]+、")
+    h2_num_re = re.compile(r"^(\d+)\.(\d+)(?:\s|$)")
+
+    def _is_h1(p_el: ET.Element) -> bool:
+        return "heading 1" in pnames(p_el) or _pstyle(p_el) in ("Heading1", "1")
+
+    def _is_h2(p_el: ET.Element) -> bool:
+        return "heading 2" in pnames(p_el) or _pstyle(p_el) in ("Heading2", "2")
+
+    body_paras = list(_iter_body_paragraphs(body))
+    doc_has_numbered_h1 = any(bool(h1_num_re.match(_ptext(p_el))) for p_el in body_paras if _is_h1(p_el))
+    doc_has_cn_h1 = any(bool(cn_h1_num_re.match(_ptext(p_el))) for p_el in body_paras if _is_h1(p_el))
+    doc_has_numbered_h2 = any(bool(h2_num_re.match(_ptext(p_el))) for p_el in body_paras if _is_h2(p_el))
+
     eq = 0
     chapter = section = 0
-    for p in root.findall(f".//{qw('p')}"):
-        names = pnames(p)
-        if "heading 1" in names or _pstyle(p) in ("Heading1", "1"):
+    for p in body_paras:
+        if _is_h1(p):
             h1_txt = _ptext(p).strip()
-            if h1_txt.lower() in unnumbered_h1:
+            if not h1_txt or h1_txt.lower() in unnumbered_headings:
+                continue
+            if doc_has_numbered_h1 and not h1_num_re.match(h1_txt):
                 continue
             chapter += 1
             section = eq = 0
-        elif "heading 2" in names or _pstyle(p) in ("Heading2", "2"):
-            heading_text = _ptext(p)
-            m = re.match(r"(\d+)\.(\d+)\s", heading_text)
+        elif _is_h2(p):
+            h2_txt = _ptext(p).strip()
+            if not h2_txt or h2_txt.lower() in unnumbered_headings:
+                continue
+            m = h2_num_re.match(h2_txt)
             if m:
                 chapter, section = map(int, m.groups())
+            elif doc_has_numbered_h2 or doc_has_cn_h1:
+                continue
             else:
                 section += 1
             eq = 0
@@ -428,13 +511,13 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
                 stats["tblw_fixed"] += 1
 
         grid = tbl.find(qw("tblGrid"))
-        first_row = tbl.find(qw("tr"))
-        ncol = len(first_row.findall(qw("tc"))) if first_row is not None else 0
+        rows = tbl.findall(qw("tr"))
+        ncol = max((_row_col_count(r) for r in rows), default=0)
         if grid is None and ncol:
             grid = ET.Element(qw("tblGrid"))
             for _ in range(ncol):
                 ET.SubElement(grid, qw("gridCol")).set(qw("w"), "1800")
-            tbl.insert(1, grid)
+            insert_after(tbl, tbl_pr, grid)
         elif grid is not None and len(grid.findall(qw("gridCol"))) == 0 and ncol:
             for _ in range(ncol):
                 ET.SubElement(grid, qw("gridCol")).set(qw("w"), "1800")
@@ -526,6 +609,14 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
             body.remove(sdt_toc)
             insert_before(body, first_head, sdt_toc)
 
+    def _is_toc_entry(el: ET.Element) -> bool:
+        if el.tag != qw("p"):
+            return False
+        ps = (_pstyle(el) or "").strip()
+        if re.fullmatch(r"TOC[1-9]?", ps, flags=re.IGNORECASE):
+            return True
+        return any(re.fullmatch(r"toc(?:\s*[1-9])?", nm) for nm in pnames(el))
+
     cover_last = toc_elem = body_elem = None
     for c in list(body):
         if c.tag == qw("p") and (pnames(c) & {"title", "subtitle", "author", "date"}):
@@ -534,7 +625,7 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
             toc_elem = c
         elif c.tag == qw("p") and ((pnames(c) & {"toc heading"}) or _pstyle(c) == "TOCHeading") and toc_elem is None:
             toc_elem = c
-        elif toc_elem is not None and c.tag == qw("p") and (pnames(c) & {"heading 1", "heading 2", "heading 3"} or _pstyle(c) in ("Heading1", "Heading2", "Heading3")) and body_elem is None:
+        elif toc_elem is not None and c.tag == qw("p") and (pnames(c) & {"heading 1", "heading 2", "heading 3"} or _pstyle(c) in ("Heading1", "Heading2", "Heading3", "1", "2", "3")) and body_elem is None:
             body_elem = c
 
     if base is not None and "word/_rels/document.xml.rels" in data and "[Content_Types].xml" in data:
@@ -552,7 +643,15 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
         if toc_elem is not None and body_elem is not None:
             body_kids = list(body)
             toc_idx = body_kids.index(toc_elem)
-            nxt_sib = body_kids[toc_idx + 1] if toc_idx + 1 < len(body_kids) else None
+            toc_last_idx = toc_idx
+            if toc_elem.tag == qw("p"):
+                body_elem_idx = body_kids.index(body_elem)
+                j = toc_idx + 1
+                while j < body_elem_idx and _is_toc_entry(body_kids[j]):
+                    toc_last_idx = j
+                    j += 1
+            toc_last = body_kids[toc_last_idx]
+            nxt_sib = body_kids[toc_last_idx + 1] if toc_last_idx + 1 < len(body_kids) else None
             nxt_ppr = nxt_sib.find(qw("pPr")) if (nxt_sib is not None and nxt_sib.tag == qw("p") and not _ptext(nxt_sib)) else None
             existing_toc_sect = nxt_ppr.find(qw("sectPr")) if nxt_ppr is not None else None
             if existing_toc_sect is not None and nxt_ppr is not None:
@@ -562,8 +661,8 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
                 toc_end = ET.Element(qw("p"))
                 ppr = ET.SubElement(toc_end, qw("pPr"))
                 ppr.append(_make_sect(base, num_fmt="lowerRoman", start=1, footer_rel=r_toc))
-                insert_after(body, toc_elem, toc_end)
-            toc_p = toc_elem.find(f".//{qw('p')}")
+                insert_after(body, toc_last, toc_end)
+            toc_p = toc_elem if toc_elem.tag == qw("p") else toc_elem.find(f".//{qw('p')}")
             if toc_p is not None:
                 _set_page_break_before(toc_p)
             _set_page_break_before(body_elem)
@@ -647,18 +746,37 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
             if el in list(p):
                 p.remove(el)
 
-    # 8) 英文参考文献 "等." -> "et al."
+    # 8) 英文参考文献 "等." -> "et al."（支持 "等" 与 "." 跨 <w:t> 拆分，避免生成 "et al.."）
     for p in root.findall(f".//{qw('p')}"):
         if "bibliography" not in pnames(p):
             continue
         ts = p.findall(f".//{qw('t')}")
+        if not ts:
+            continue
+        spans: list[tuple[int, int, ET.Element]] = []
+        pos = 0
+        for t in ts:
+            txt = t.text or ""
+            spans.append((pos, pos + len(txt), t))
+            pos += len(txt)
         full_t = "".join(t.text or "" for t in ts)
-        if re.search(r"[A-Z],\s*等\.\s+[A-Za-z]", full_t):
-            for t in ts:
-                if t.text and "等" in t.text:
-                    t.text = t.text.replace(", 等.", ", et al.").replace("等.", "et al.").replace("等", "et al.")
-                    stats["bib_etal_fixed"] += 1
-                    break
+        matches = list(re.finditer(r"[A-Z],\s*(等\.)\s+[A-Za-z]", full_t))
+        if not matches:
+            continue
+        for m in reversed(matches):
+            g_start, g_end = m.span(1)
+            for s_start, s_end, t in spans:
+                if s_start == s_end or s_end <= g_start or s_start >= g_end:
+                    continue
+                txt = t.text or ""
+                ov_start = max(g_start, s_start) - s_start
+                ov_end = min(g_end, s_end) - s_start
+                rep = "et al." if s_start <= g_start < s_end else ""
+                new_txt = txt[:ov_start] + rep + txt[ov_end:]
+                t.text = new_txt
+                if new_txt and (new_txt[0].isspace() or new_txt[-1].isspace()):
+                    t.set(_XML_SPACE_ATTR, "preserve")
+            stats["bib_etal_fixed"] += 1
 
     # 9) 清除零宽空格 U+200B
     for t in root.findall(f".//{qw('t')}"):
@@ -667,14 +785,17 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
             t.text = t.text.replace("\u200b", "")
     stats["zwsp_removed"] += strip_math_zwsp(root)
 
-    # 10) 规范化 OOXML 元素顺序
+    # 10) 规范化 OOXML 元素顺序（严格限定 WordprocessingML W_NS，避免破坏 DrawingML <a:rPr>）
+    w_prefix = f"{{{W_NS}}}"
     for xml_root in (root, styles_doc):
         for el in xml_root.iter():
-            tag = localname(el.tag)
+            if not el.tag.startswith(w_prefix):
+                continue
+            tag = el.tag[len(w_prefix):]
             if tag in OOXML_ORDER:
                 if normalize_children(el, OOXML_ORDER[tag]):
                     stats["order_fixed"] += 1
-            if el.tag == qw("r"):
+            if tag == "r":
                 rpr = el.find(qw("rPr"))
                 if rpr is not None and list(el).index(rpr) != 0:
                     el.remove(rpr)

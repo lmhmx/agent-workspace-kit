@@ -144,13 +144,16 @@ def child_rank(parent_tag: str, child_tag: str, order: list[str] | None = None) 
 
 
 def ordered_insert(parent: ET.Element, child: ET.Element, order: list[str]) -> None:
+    w_prefix = f"{{{W_NS}}}"
     ptag = localname(parent.tag)
     tag = localname(child.tag)
     pos = child_rank(ptag, tag, order)
     if pos is None:
         pos = len(order)
     for idx, existing in enumerate(list(parent)):
-        etag = localname(existing.tag)
+        if not existing.tag.startswith(w_prefix):
+            continue
+        etag = existing.tag[len(w_prefix):]
         erank = child_rank(ptag, etag, order)
         if erank is not None and erank > pos:
             parent.insert(idx, child)
@@ -159,10 +162,15 @@ def ordered_insert(parent: ET.Element, child: ET.Element, order: list[str]) -> N
 
 
 def normalize_children(parent: ET.Element, order: list[str]) -> bool:
-    ptag = localname(parent.tag)
+    w_prefix = f"{{{W_NS}}}"
+    if not parent.tag.startswith(w_prefix):
+        return False
+    ptag = parent.tag[len(w_prefix):]
     kids = list(parent)
     def _key(e: ET.Element) -> int:
-        r = child_rank(ptag, localname(e.tag), order)
+        if not e.tag.startswith(w_prefix):
+            return len(order)
+        r = child_rank(ptag, e.tag[len(w_prefix):], order)
         return r if r is not None else len(order)
     ordered = sorted(kids, key=_key)
     if kids == ordered:
@@ -249,18 +257,22 @@ def audit_ooxml(docx_path: Path) -> list[str]:
             except ET.ParseError as exc:
                 problems.append(f"{part}: XML 解析失败: {exc}")
                 continue
+            w_prefix = f"{{{W_NS}}}"
             for el in root.iter():
-                tag = localname(el.tag)
+                if not el.tag.startswith(w_prefix):
+                    continue
+                tag = el.tag[len(w_prefix):]
                 if tag in OOXML_ORDER:
                     order = OOXML_ORDER[tag]
                     idxs = [
                         r
                         for c in el
-                        if (r := child_rank(tag, localname(c.tag), order)) is not None
+                        if c.tag.startswith(w_prefix)
+                        and (r := child_rank(tag, c.tag[len(w_prefix):], order)) is not None
                     ]
                     if idxs != sorted(idxs):
                         problems.append(f"{part}: <{tag}> 子元素顺序违规")
-                if el.tag == qw("r"):
+                if tag == "r":
                     r_kids = list(el)
                     for idx_c, c in enumerate(r_kids):
                         if c.tag == qw("rPr") and idx_c != 0:

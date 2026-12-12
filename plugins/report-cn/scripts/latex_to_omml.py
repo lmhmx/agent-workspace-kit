@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """通用 LaTeX 公式 -> PowerPoint 原生 OMML (<a:p>...<m:oMathPara>) 转换器（零第三方依赖）。
 
-用法示例（建议在 report 侧车容器内执行）：
-    docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/latex_to_omml.py --latex "E = mc^2"
-    docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/latex_to_omml.py --input docs/equations.json --output .ai-tmp/omml_cache.json --sizes 11,12
+用法示例（在 box 容器内执行）：
+    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/latex_to_omml.py --latex "E = mc^2"
+    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/latex_to_omml.py --input docs/equations.json --output .ai-tmp/omml_cache.json --sizes 11,12
 """
 from __future__ import annotations
 
@@ -29,6 +29,28 @@ ET.register_namespace("a", A_NS)
 ET.register_namespace("w", W_NS)
 
 
+_UNESCAPED_PCT_RE = re.compile(r"(?<!\\)((?:\\\\)*)%.*$")
+_HEX_COLOR_RE = re.compile(r"^[0-9A-Fa-f]{6}$")
+
+
+def _sanitize_latex_math(tex: str) -> str:
+    """清理 LaTeX 公式中的行尾未转义 % 注释与空行，避免破坏 Pandoc $$ 块解析。"""
+    cleaned_lines: list[str] = []
+    for raw_line in tex.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        no_comment = _UNESCAPED_PCT_RE.sub(r"\1", raw_line).strip()
+        if no_comment:
+            cleaned_lines.append(no_comment)
+    return "\n".join(cleaned_lines)
+
+
+def _normalize_hex_color(color: str) -> str:
+    """规范化并校验 6 位 RGB Hex 颜色值（支持带前导 #）。"""
+    norm = color.strip().removeprefix("#").upper()
+    if not _HEX_COLOR_RE.match(norm):
+        raise ValueError(f"无效的 RGB Hex 颜色值（需要 6 位十六进制，如 1A1A1A 或 #1A1A1A）: {color!r}")
+    return norm
+
+
 def build_omml_via_pandoc(eq_dict: dict[str, str], pandoc_exe: str | None = None) -> dict[str, ET.Element]:
     pandoc = pandoc_exe or shutil.which("pandoc")
     if not pandoc:
@@ -41,9 +63,14 @@ def build_omml_via_pandoc(eq_dict: dict[str, str], pandoc_exe: str | None = None
         keys = list(eq_dict.keys())
         lines: list[str] = []
         for idx, k in enumerate(keys):
+            clean_tex = _sanitize_latex_math(eq_dict[k])
+            if not clean_tex:
+                raise ValueError(f"公式 {k!r} 清理注释与空行后为空")
             lines.append(f"KEYIDX:{idx}")
             lines.append("")
-            lines.append(f"$$ {eq_dict[k]} $$")
+            lines.append("$$")
+            lines.append(clean_tex)
+            lines.append("$$")
             lines.append("")
         md_path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -76,9 +103,26 @@ def build_omml_via_pandoc(eq_dict: dict[str, str], pandoc_exe: str | None = None
             if idx_str.isdigit() and 0 <= int(idx_str) < len(keys):
                 cur_key = keys[int(idx_str)]
             continue
-        om = child.find(f".//{{{M_NS}}}oMath")
-        if om is not None and cur_key is not None:
-            omaths_by_key[cur_key] = om
+        omp = child.find(f".//{{{M_NS}}}oMathPara")
+        oms = omp.findall(f"{{{M_NS}}}oMath") if omp is not None else child.findall(f".//{{{M_NS}}}oMath")
+        if oms and cur_key is not None:
+            if cur_key not in omaths_by_key:
+                if len(oms) == 1:
+                    omaths_by_key[cur_key] = oms[0]
+                else:
+                    wrapper = ET.Element(f"{{{M_NS}}}oMathPara")
+                    for om_el in oms:
+                        wrapper.append(om_el)
+                    omaths_by_key[cur_key] = wrapper
+            else:
+                prev = omaths_by_key[cur_key]
+                if prev.tag != f"{{{M_NS}}}oMathPara":
+                    wrapper = ET.Element(f"{{{M_NS}}}oMathPara")
+                    wrapper.append(prev)
+                    omaths_by_key[cur_key] = wrapper
+                    prev = wrapper
+                for om_el in oms:
+                    prev.append(om_el)
 
     if len(omaths_by_key) != len(keys):
         raise RuntimeError(f"公式解析数量不匹配: {len(omaths_by_key)}/{len(keys)}")
@@ -91,59 +135,70 @@ def strip_w_and_inject_arpr(
     color: str = "1A1A1A",
     cjk_font: str = "微软雅黑",
 ) -> str:
-    om = copy.deepcopy(omath_elem)
-
-    for parent in list(om.iter()):
-        for ch in list(parent):
-            if ch.tag.startswith(f"{{{W_NS}}}"):
-                parent.remove(ch)
-
-    parent_map = {c: p for p in om.iter() for c in p}
-    empty_runs: list[ET.Element] = []
-    for mt in om.iter(f"{{{M_NS}}}t"):
-        if mt.text and "\u200b" in mt.text:
-            mt.text = mt.text.replace("\u200b", "")
-            mr = parent_map.get(mt)
-            if mr is not None and mr.tag == f"{{{M_NS}}}r" and mr not in empty_runs:
-                if not any((t.text or "") for t in mr.iter(f"{{{M_NS}}}t")):
-                    empty_runs.append(mr)
-    for mr in empty_runs:
-        par = parent_map.get(mr)
-        if par is None:
-            continue
-        if par.tag == f"{{{M_NS}}}sup":
-            gpar = parent_map.get(par)
-            if gpar is not None and gpar.tag == f"{{{M_NS}}}nary":
-                par.remove(mr)
-                npr = gpar.find(f"{{{M_NS}}}naryPr")
-                if npr is not None and npr.find(f"{{{M_NS}}}supHide") is None:
-                    sh = ET.Element(f"{{{M_NS}}}supHide")
-                    sh.set(f"{{{M_NS}}}val", "1")
-                    ctrl = npr.find(f"{{{M_NS}}}ctrlPr")
-                    if ctrl is not None:
-                        npr.insert(list(npr).index(ctrl), sh)
-                    else:
-                        npr.append(sh)
-        elif par.tag in (f"{{{M_NS}}}oMath", f"{{{M_NS}}}e") and len(par) > 1:
-            par.remove(mr)
+    norm_color = _normalize_hex_color(color)
+    if omath_elem.tag == f"{{{M_NS}}}oMathPara":
+        om_list = [copy.deepcopy(ch) for ch in omath_elem.findall(f"{{{M_NS}}}oMath")]
+        if not om_list:
+            raise ValueError("oMathPara 中未包含任何 <m:oMath> 子节点")
+    else:
+        om_list = [copy.deepcopy(omath_elem)]
 
     sz_val = str(int(sz_pt) * 100)
-    for mr in om.iter(f"{{{M_NS}}}r"):
-        arpr = ET.Element(f"{{{A_NS}}}rPr", {"lang": "en-US", "sz": sz_val, "dirty": "0"})
-        sf = ET.SubElement(arpr, f"{{{A_NS}}}solidFill")
-        ET.SubElement(sf, f"{{{A_NS}}}srgbClr", {"val": color})
-        ET.SubElement(arpr, f"{{{A_NS}}}latin", {"typeface": "Cambria Math"})
-        ET.SubElement(arpr, f"{{{A_NS}}}ea", {"typeface": cjk_font})
-        ET.SubElement(arpr, f"{{{A_NS}}}cs", {"typeface": "Cambria Math"})
-        mrpr = mr.find(f"{{{M_NS}}}rPr")
-        if mrpr is not None:
-            idx = list(mr).index(mrpr) + 1
-            mr.insert(idx, arpr)
-        else:
-            mr.insert(0, arpr)
+    raw_parts: list[str] = []
+    for om in om_list:
+        for parent in list(om.iter()):
+            for ch in list(parent):
+                if ch.tag.startswith(f"{{{W_NS}}}"):
+                    parent.remove(ch)
 
-    raw_om = ET.tostring(om, encoding="unicode")
-    raw_om = re.sub(r'\s+xmlns:[a-z0-9]+="[^"]+"', "", raw_om)
+        parent_map = {c: p for p in om.iter() for c in p}
+        empty_runs: list[ET.Element] = []
+        for mt in om.iter(f"{{{M_NS}}}t"):
+            if mt.text and "\u200b" in mt.text:
+                mt.text = mt.text.replace("\u200b", "")
+                mr = parent_map.get(mt)
+                if mr is not None and mr.tag == f"{{{M_NS}}}r" and mr not in empty_runs:
+                    if not any((t.text or "") for t in mr.iter(f"{{{M_NS}}}t")):
+                        empty_runs.append(mr)
+        for mr in empty_runs:
+            par = parent_map.get(mr)
+            if par is None:
+                continue
+            if par.tag == f"{{{M_NS}}}sup":
+                gpar = parent_map.get(par)
+                if gpar is not None and gpar.tag == f"{{{M_NS}}}nary":
+                    par.remove(mr)
+                    npr = gpar.find(f"{{{M_NS}}}naryPr")
+                    if npr is not None and npr.find(f"{{{M_NS}}}supHide") is None:
+                        sh = ET.Element(f"{{{M_NS}}}supHide")
+                        sh.set(f"{{{M_NS}}}val", "1")
+                        ctrl = npr.find(f"{{{M_NS}}}ctrlPr")
+                        if ctrl is not None:
+                            npr.insert(list(npr).index(ctrl), sh)
+                        else:
+                            npr.append(sh)
+            elif par.tag in (f"{{{M_NS}}}oMath", f"{{{M_NS}}}e") and len(par) > 1:
+                par.remove(mr)
+
+        for mr in om.iter(f"{{{M_NS}}}r"):
+            arpr = ET.Element(f"{{{A_NS}}}rPr", {"lang": "en-US", "sz": sz_val, "dirty": "0"})
+            sf = ET.SubElement(arpr, f"{{{A_NS}}}solidFill")
+            ET.SubElement(sf, f"{{{A_NS}}}srgbClr", {"val": norm_color})
+            ET.SubElement(arpr, f"{{{A_NS}}}latin", {"typeface": "Cambria Math"})
+            ET.SubElement(arpr, f"{{{A_NS}}}ea", {"typeface": cjk_font})
+            ET.SubElement(arpr, f"{{{A_NS}}}cs", {"typeface": "Cambria Math"})
+            mrpr = mr.find(f"{{{M_NS}}}rPr")
+            if mrpr is not None:
+                idx = list(mr).index(mrpr) + 1
+                mr.insert(idx, arpr)
+            else:
+                mr.insert(0, arpr)
+
+        part = ET.tostring(om, encoding="unicode")
+        part = re.sub(r'\s+xmlns:[A-Za-z0-9_.-]+="[^"]+"', "", part)
+        raw_parts.append(part)
+
+    raw_om = "".join(raw_parts)
     if re.search(r"<w:|</w:|\sw:[A-Za-z0-9_.-]+=", raw_om):
         raise RuntimeError(f"OMML 中残留非法 w: 前缀: {raw_om[:200]}")
 
@@ -198,6 +253,12 @@ def main() -> int:
         print("[FAIL] --sizes 不能为空", file=sys.stderr)
         return 1
 
+    try:
+        color = _normalize_hex_color(args.color)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
     if args.input:
         if not args.output:
             print("[FAIL] 使用 --input 时必须指定 --output", file=sys.stderr)
@@ -205,7 +266,7 @@ def main() -> int:
         eq_dict = json.loads(args.input.read_text(encoding="utf-8-sig"))
         omaths = build_omml_via_pandoc(eq_dict, pandoc_exe=args.pandoc)
         cache = {
-            k: {str(sz): strip_w_and_inject_arpr(om, sz, color=args.color, cjk_font=args.cjk_font) for sz in sizes}
+            k: {str(sz): strip_w_and_inject_arpr(om, sz, color=color, cjk_font=args.cjk_font) for sz in sizes}
             for k, om in omaths.items()
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -214,7 +275,7 @@ def main() -> int:
         return 0
 
     omaths = build_omml_via_pandoc({"expr": args.latex}, pandoc_exe=args.pandoc)
-    result = {str(sz): strip_w_and_inject_arpr(omaths["expr"], sz, color=args.color, cjk_font=args.cjk_font) for sz in sizes}
+    result = {str(sz): strip_w_and_inject_arpr(omaths["expr"], sz, color=color, cjk_font=args.cjk_font) for sz in sizes}
     out_text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

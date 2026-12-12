@@ -11,7 +11,7 @@ description: "远程 Linux 服务器 Docker 原位协作工作流（首选直接
 
 - **远程单一真源与读写边界**：项目文件仅存于远程服务器，严禁整仓复制到本地维护双副本（杜绝版本漂移）。`remote-ssh` 模式下，本地目录仅作为轻薄控制桩（不存放业务双副本），查看与修改远程文件须经 SSH 原位操作，**仅允许使用 `fetch` 按需单向拉取单个预览图（如 PNG）或交付件至本地 `.ai-tmp/`** 供视觉核验。
 - **`.docker/.env` 权责与零敏感入库**：服务器 IP、密码与私钥严禁提交入库；连接别名放 `~/.ssh/config`，项目级变量存于已 `.gitignore` 的 `.docker/.env`（文件顶部自带完整变量与格式说明；全新 clone 后运行 `python ai_src/lint.py --sync-plugins` 或 `awkit plugin sync` 即可自动生成自文档模板）。**人类**维护模式与连接变量，脚本原位合并宿主机探测项，**AI 严禁直接读写 `.docker/.env`**（缺配置时直接告知人类需补全的变量名）。
-- **零全局 Docker 污染**：严禁执行 `docker context use` 切换本机全局上下文；`DOCKER_TARGET=remote-ssh` 下，`hook_remote_guard.py` 通过底座 `ai_src/hook_bus.py` 自动阻断 `docker context use` 与本地误跑 `docker compose up/down/exec/run/build`。
+- **零全局 Docker 污染**：严禁执行 `docker context use` 切换本机全局上下文；`DOCKER_TARGET=remote-ssh` 下，`hook_remote_guard.py` 通过底座 `ai_src/hook_bus.py` 自动阻断 `docker context use` 与本地误跑 `docker compose up/down/exec/run/build/start/stop/restart/rm/pull/create`。
 
 ## 2. 模式一（首选）：直接连接远程工作区同机工作（`DOCKER_TARGET=local`）
 

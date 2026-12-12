@@ -3,13 +3,18 @@
 """v0.6.0 VS Code 风格自包含插件契约、内置 4 插件、第三方 Drop-in 插件与钩子总线回归测试。"""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -22,7 +27,9 @@ from _helpers import (
     TEMPLATE_DIR,
     _awkit,
     _ensure_scripts_on_path,
+    _load_module,
     _run,
+    _snapshot_tree,
     _tpl_version_and_series,
 )
 
@@ -218,7 +225,36 @@ class PluginsTests(unittest.TestCase):
             self.assertIsNotNone(good_pdata)
             self.assertEqual(good_docker_errs, [])
 
-            # 4) 多插件冲突检测：重复 check 名、重复 workspace_seeds 目标、重复 compose 服务名、占用底座保留服务名
+            # 非法 contributions.docker.base_image 与不存在的 empty_fonts_dir 必须阻断
+            d_bad_base = tmp_dir / "bad-base-img"
+            d_bad_base.mkdir()
+            (d_bad_base / "SKILL.md").write_text("---\nname: bad-base-img\ndescription: x\n---\n", encoding="utf-8")
+            (d_bad_base / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "bad-base-img",
+                        "name": "Bad Base Image",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.6.0",
+                        "description": "invalid base_image and missing empty_fonts_dir",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {
+                            "docker": {
+                                "base_image": "bad image name; rm -rf /",
+                                "empty_fonts_dir": "docker/missing_fonts",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_b_pdata, bad_b_errs = kit_plugins.validate_plugin_dir(d_bad_base)
+            self.assertIsNone(bad_b_pdata)
+            self.assertTrue(any("base_image" in e for e in bad_b_errs), msg=bad_b_errs)
+            self.assertTrue(any("empty_fonts_dir" in e for e in bad_b_errs), msg=bad_b_errs)
+
+            # 4) 多插件冲突检测：重复 check 名、重复 workspace_seeds 目标、重复 compose 服务名、不同 base_image 冲突、占用底座保留服务名
             p1 = tmp_dir / "plug-one"
             p2 = tmp_dir / "plug-two"
             for pd in (p1, p2):
@@ -231,7 +267,7 @@ class PluginsTests(unittest.TestCase):
                 "contributions": {
                     "checks": {"dir": "checks", "enable": ["dup_chk"]},
                     "workspace_seeds": {"seed.txt": "ai_docs/shared.txt"},
-                    "docker": {"compose_file": "compose.plugin.yml"},
+                    "docker": {"compose_file": "compose.plugin.yml", "base_image": "common-ai-report:0.6"},
                 },
             }
             meta2 = {
@@ -239,11 +275,12 @@ class PluginsTests(unittest.TestCase):
                 "contributions": {
                     "checks": {"dir": "checks", "enable": ["dup_chk"]},
                     "workspace_seeds": {"seed.txt": "ai_docs/shared.txt"},
-                    "docker": {"compose_file": "compose.plugin.yml"},
+                    "docker": {"compose_file": "compose.plugin.yml", "base_image": "common-ai-cuda:0.6"},
                 },
             }
             conflicts = kit_plugins.check_plugin_conflicts([("plug-one", p1, meta1), ("plug-two", p2, meta2)])
-            self.assertGreaterEqual(len(conflicts), 3, msg=conflicts)
+            self.assertGreaterEqual(len(conflicts), 4, msg=conflicts)
+            self.assertTrue(any("base_image" in c for c in conflicts), msg=conflicts)
 
             p_resv = tmp_dir / "plug-resv"
             p_resv.mkdir()
@@ -325,6 +362,71 @@ class PluginsTests(unittest.TestCase):
             cl_txt = (dest / "ai_docs" / "changelog.md").read_text(encoding="utf-8")
             self.assertIn("ai_plugins/changelog/scripts/log_tool.py", cl_txt)
             self.assertLess(cl_txt.index("第二条同分钟事件"), cl_txt.index("第一条同分钟事件"))
+
+            # 3b) log_tool 边界回归：validate_event 拒换行、_cmd_list 容忍畸形记录且同分钟排序与 render 一致、过期锁 os.replace 失败按 timeout 退出不死循环
+            log_mod = _load_module("log_tool_reg_test", log_tool)
+            nl_errs = log_mod.validate_event(
+                {
+                    "ts": "2026-12-12 10:00",
+                    "level": "C",
+                    "action": "feat",
+                    "tags": ["calc"],
+                    "tool": "Codex",
+                    "summary": "第一行\n第二行",
+                },
+                schema,
+            )
+            self.assertTrue(any("换行" in e for e in nl_errs), msg=nl_errs)
+            nl_cli = _run(
+                [sys.executable, str(log_tool), "add", "--tool", "Codex", "-l", "C", "-a", "feat", "-t", "calc", "-m", "含换行\n摘要"],
+                cwd=dest,
+            )
+            self.assertEqual(nl_cli.returncode, 1)
+
+            list_ok = _run([sys.executable, str(log_tool), "list", "-l", "C"], cwd=dest)
+            self.assertEqual(list_ok.returncode, 0, msg=list_ok.stdout + list_ok.stderr)
+            self.assertLess(list_ok.stdout.index("第二条同分钟事件"), list_ok.stdout.index("第一条同分钟事件"))
+
+            orig_ev_bytes = ev_p.read_bytes()
+            try:
+                # 混入畸形形状 JSON 对象/数组：_cmd_list 输出 [WARN] 跳过且不崩溃，同时保持同分钟倒序
+                ev_p.write_text(
+                    orig_ev_bytes.decode("utf-8")
+                    + "[1, 2, 3]\n"
+                    + json.dumps({"ts": "2026-12-12 10:00", "level": "C"}) + "\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                list_shape = _run([sys.executable, str(log_tool), "list", "-l", "C"], cwd=dest)
+                self.assertEqual(list_shape.returncode, 0, msg=list_shape.stdout + list_shape.stderr)
+                self.assertIn("[WARN]", list_shape.stderr)
+                self.assertLess(list_shape.stdout.index("第二条同分钟事件"), list_shape.stdout.index("第一条同分钟事件"))
+
+                # 混入非法 JSON 语法行：优雅返回退出码 1 且无 Traceback
+                ev_p.write_text(orig_ev_bytes.decode("utf-8") + "{not-valid-json\n", encoding="utf-8", newline="\n")
+                list_bad_json = _run([sys.executable, str(log_tool), "list"], cwd=dest)
+                self.assertEqual(list_bad_json.returncode, 1)
+                self.assertNotIn("Traceback", list_bad_json.stderr)
+            finally:
+                ev_p.write_bytes(orig_ev_bytes)
+
+            lock_path = dest / ".ai-tmp" / ".log.lock"
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path.write_text("99999:0", encoding="utf-8")
+            stale_ts = time.time() - 120.0
+            os.utime(lock_path, (stale_ts, stale_ts))
+            try:
+                t0 = time.monotonic()
+                with (
+                    mock.patch.object(log_mod.os, "replace", side_effect=PermissionError("locked")),
+                    self.assertRaises(TimeoutError),
+                ):
+                    with log_mod._file_lock(dest, timeout=0.15):
+                        pass
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 3.0, f"过期锁 os.replace 失败后应按 timeout 快速超时，耗时 {elapsed:.2f}s")
+            finally:
+                lock_path.unlink(missing_ok=True)
 
             (dest / "ai_docs" / "changelog.md").write_text("# out of sync\n", encoding="utf-8")
             gov_warn = json.loads(_run([sys.executable, str(dest / "ai_src" / "lint.py"), "--only", "governance", "--json"]).stdout)
@@ -438,7 +540,7 @@ class PluginsTests(unittest.TestCase):
             # hook_guard.py 独立 CLI 自测仍保持兼容
             self.assertEqual(_run([sys.executable, str(guard_p), "pre-edit", "--path", "ai_docs/.kit-manifest.json"], cwd=proj).returncode, 2)
 
-            # 3) pre-bash 经由 hook_bus.py 阻断（A3 高危 Git/rm -rf、受保护写入重定向、ssh 透传高危命令、宿主机 python src/ 与 -c 导入 src）与放行
+            # 3) pre-bash 经由 hook_bus.py 阻断（A3 高危 Git/rm -rf、受保护写入重定向、ssh 透传高危命令、宿主机 python src/ 与 -c 导入 src、子 shell/命令替换/sed -i/mv/PowerShell）与放行
             for bad_cmd in (
                 "git push --force",
                 "git push -f origin main",
@@ -447,25 +549,58 @@ class PluginsTests(unittest.TestCase):
                 "rm -fr .",
                 "python src/run.py",
                 "python3 -m src.app",
+                "python -msrc.app",
+                "python -Bm src.app",
                 'python -c "import src.app"',
+                'python -c"import src.foo"',
+                'python -uc "import src.foo"',
                 'python -c "from src import util"',
                 "echo DOCKER_TARGET=local > .docker/.env",
+                "echo hi>AGENTS.md",
+                "echo hi>|AGENTS.md",
+                "echo hi >|& AGENTS.md",
+                "cat foo>.docker/.env",
+                r'echo "foo\\" > AGENTS.md',
                 "echo {} | tee ai_docs/.kit-manifest.json",
+                "echo x > AGENTS.md",
+                "echo x >> AGENTS.md",
+                "cat x | tee AGENTS.md",
+                "cat x | tee -a AGENTS.md",
+                "sed -i 's/a/b/' AGENTS.md",
+                "mv tmp.txt .docker/.env",
+                "Remove-Item -Recurse -Force src",
+                'docker compose exec box sh -c "echo x > /workspace/AGENTS.md"',
+                'docker compose -f .docker/compose.yml exec box sh -c "cat x | tee /workspace/AGENTS.md"',
+                "docker run --rm --network host img rm -rf /",
+                'bash -ec "rm -rf /"',
+                "(rm -rf /)",
+                "echo $(rm -rf /)",
                 'ssh gpu-server "cd /data/p && git reset --hard"',
                 'ssh gpu-server "rm -rf /data/p"',
+                'ssh host bash -c "rm -rf /"',
             ):
                 r = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", bad_cmd], cwd=proj)
                 self.assertEqual(r.returncode, 2, msg=f"应阻断 {bad_cmd!r}: {r.stdout}\n{r.stderr}")
+                if "AGENTS.md" in bad_cmd:
+                    self.assertIn("AGENTS.md", r.stderr)
             for ok_cmd in (
+                "cat AGENTS.md",
+                'grep -n "Part B" AGENTS.md',
+                'echo "> AGENTS.md"',
+                'grep ">" AGENTS.md',
+                'git commit -m "> AGENTS.md"',
+                "sed 's/a/b/' AGENTS.md",
+                "mv src/a.py src/b.py",
                 "python ai_src/lint.py --brief",
                 "python ai_src/hook_bus.py --help",
                 "python ai_plugins/agent-hooks/scripts/hook_guard.py --help",
                 "python tests/test_demo.py",
                 'python -c "import sys; print(sys.version)"',
+                'python -Wignore -Xutf8 ai_src/lint.py --brief',
                 'echo "rm -rf /"',
                 "docker compose -f .docker/compose.yml exec box python src/run.py",
                 'docker compose -f .docker/compose.yml exec -T box sh -c "pip freeze > /workspace/.docker/requirements.lock"',
-                "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/docx_template.py",
+                "docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/docx_template.py",
                 'ssh gpu-server "cd /data/p && docker compose -f .docker/compose.yml ps"',
             ):
                 r = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", ok_cmd], cwd=proj)
@@ -500,6 +635,9 @@ class PluginsTests(unittest.TestCase):
                 "path = aw.get('rel_path') or ''\n"
                 "if path.endswith('.secret'):\n"
                 "    print('custom-bus blocked .secret file', file=sys.stderr)\n"
+                "    raise SystemExit(2)\n"
+                "if path == 'docs/机密_设计.md':\n"
+                "    print(f'custom-bus blocked utf8: {path}', file=sys.stderr)\n"
                 "    raise SystemExit(2)\n",
                 encoding="utf-8",
             )
@@ -550,6 +688,18 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(bus_edit_blk.returncode, 2)
             self.assertIn("custom-bus blocked .secret file", bus_edit_blk.stderr)
             self.assertEqual(_run([sys.executable, str(bus_p), "pre-edit", "--path", "src/normal.py"], cwd=proj).returncode, 0)
+
+            # [H4] Windows 非 UTF-8 环境下经由 hook_bus.py 传递中文 UTF-8 负载至自定义插件钩子不乱码
+            non_utf8_env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+            non_utf8_env["PYTHONUTF8"] = "0"
+            bus_utf8_blk = _run(
+                [sys.executable, str(bus_p), "pre-edit"],
+                cwd=proj,
+                env=non_utf8_env,
+                input_text=json.dumps({"tool_input": {"file_path": "docs/机密_设计.md"}}, ensure_ascii=False),
+            )
+            self.assertEqual(bus_utf8_blk.returncode, 2, msg=bus_utf8_blk.stdout + bus_utf8_blk.stderr)
+            self.assertIn("custom-bus blocked utf8: docs/机密_设计.md", bus_utf8_blk.stderr)
 
             bus_bash_blk = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", "echo drop-table"], cwd=proj)
             self.assertEqual(bus_bash_blk.returncode, 2)
@@ -764,9 +914,46 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(val_res.returncode, 0, msg=val_res.stdout + val_res.stderr)
             self.assertTrue(json.loads(val_res.stdout)["ok"])
 
-            # 重复创建同名目录与非法 ID 均应阻断
+            # [M6] 脚手架生成的钩子脚本在打开且静默的 stdin=PIPE 下带 --path 执行不会阻塞卡死
+            standalone_hook = plug_dir / "scripts" / "hook_my_demo.py"
+            proc_idle = subprocess.Popen(
+                [sys.executable, str(standalone_hook), "pre-edit", "--path", "src/example.py"],
+                cwd=str(standalone_root),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                rc_idle = proc_idle.wait(timeout=5.0)
+                self.assertEqual(rc_idle, 0)
+            finally:
+                if proc_idle.poll() is None:
+                    proc_idle.kill()
+                    proc_idle.wait(timeout=3.0)
+                for s in (proc_idle.stdin, proc_idle.stdout, proc_idle.stderr):
+                    if s is not None:
+                        s.close()
+
+            # 重复创建同名目录、非法 ID 及非项目目录使用 --install 均应快速阻断且零污染
             self.assertNotEqual(_awkit(["plugin", "new", "my-demo", "--dest", str(standalone_root)]).returncode, 0)
             self.assertNotEqual(_awkit(["plugin", "new", "Bad_ID", "--dest", str(standalone_root)]).returncode, 0)
+
+            _ensure_scripts_on_path()
+            from scripts.kit import plugins as kit_plugins
+
+            non_proj_dir = tmp_dir / "not_a_project"
+            non_proj_dir.mkdir()
+            with self.assertRaises(ValueError) as non_proj_cm:
+                kit_plugins.scaffold_new_plugin("fail-fast-plug", non_proj_dir, with_check=True, install=True)
+            self.assertIn("--install", str(non_proj_cm.exception))
+            self.assertFalse((non_proj_dir / "ai_plugins").exists())
+            self.assertEqual(list(non_proj_dir.iterdir()), [])
+
+            cli_non_proj = _awkit(["plugin", "new", "fail-fast-plug", "--dest", str(non_proj_dir), "--install"])
+            self.assertEqual(cli_non_proj.returncode, 1)
+            self.assertIn("--install", cli_non_proj.stderr)
+            self.assertFalse((non_proj_dir / "ai_plugins").exists())
+            self.assertEqual(list(non_proj_dir.iterdir()), [])
 
             # 2) --install 直接脚手架并同步至派生项目：通过 validate / lint.py / hook_bus.py / awkit doctor
             proj = tmp_dir / "scaffold_proj"
@@ -799,6 +986,25 @@ class PluginsTests(unittest.TestCase):
             self.assertIn("my_demo", lint_all["executed"])
             self.assertEqual(_run([sys.executable, str(proj / "ai_src" / "lint.py"), "--only", "my_demo"], cwd=proj).returncode, 0)
             self.assertEqual(_run([sys.executable, str(proj / "ai_src" / "hook_bus.py"), "pre-edit", "--path", "src/demo.py"], cwd=proj).returncode, 0)
+            # 已安装形态下同样验证 open idle stdin=PIPE（含无 --path 分支）不挂起
+            inst_hook = proj / "ai_plugins" / "my-demo" / "scripts" / "hook_my_demo.py"
+            for extra_args in (["pre-edit", "--path", "src/example.py"], ["pre-edit"]):
+                proc_inst = subprocess.Popen(
+                    [sys.executable, str(inst_hook), *extra_args],
+                    cwd=str(proj),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                try:
+                    self.assertEqual(proc_inst.wait(timeout=5.0), 0)
+                finally:
+                    if proc_inst.poll() is None:
+                        proc_inst.kill()
+                        proc_inst.wait(timeout=3.0)
+                    for s in (proc_inst.stdin, proc_inst.stdout, proc_inst.stderr):
+                        if s is not None:
+                            s.close()
             doc_res = _awkit(["doctor", "--dest", str(proj), "--json"])
             self.assertEqual(doc_res.returncode, 0, msg=doc_res.stdout + doc_res.stderr)
             self.assertTrue(json.loads(doc_res.stdout)["ok"])
@@ -904,6 +1110,7 @@ class PluginsTests(unittest.TestCase):
                 cwd=proj,
             )
             self.assertEqual(bg_dry.returncode, 0, msg=bg_dry.stdout + bg_dry.stderr)
+            self.assertIn("setsid", bg_dry.stdout)
             self.assertIn("train_01.log", bg_dry.stdout)
             self.assertIn("train_01.pid", bg_dry.stdout)
             self.assertIn("train_01.exit", bg_dry.stdout)
@@ -918,6 +1125,7 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(kill_dry.returncode, 0, msg=kill_dry.stdout + kill_dry.stderr)
             self.assertIn("train_01.pid", kill_dry.stdout)
             self.assertIn("kill -s TERM", kill_dry.stdout)
+            self.assertIn('-"$pid"', kill_dry.stdout)
 
             fetch_dry = _run([sys.executable, str(rtool), "fetch", "deliverables/fig1.png", "--dry-run"], cwd=proj)
             self.assertEqual(fetch_dry.returncode, 0, msg=fetch_dry.stdout + fetch_dry.stderr)
@@ -968,7 +1176,16 @@ class PluginsTests(unittest.TestCase):
                 "docker compose -f .docker/compose.yml up -d",
                 "docker compose -f .docker/compose.yml build",
                 "docker compose -f .docker/compose.yml run --rm box echo hi",
+                "docker compose -f .docker/compose.yml stop",
+                "docker compose -f .docker/compose.yml start",
+                "docker compose -f .docker/compose.yml restart box",
+                "docker compose -f .docker/compose.yml rm -f box",
+                "docker compose -f .docker/compose.yml pull",
+                "docker compose -f .docker/compose.yml create",
                 "docker-compose down",
+                "docker-compose stop",
+                'bash -ec "docker compose up"',
+                "(docker compose up)",
             ):
                 res_blk = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", blocked_cmd], cwd=proj)
                 self.assertEqual(res_blk.returncode, 2, msg=f"remote-ssh 下应阻断 {blocked_cmd!r}: {res_blk.stdout}\n{res_blk.stderr}")
@@ -978,7 +1195,9 @@ class PluginsTests(unittest.TestCase):
                 "python ai_plugins/remote-docker/scripts/remote_docker.py exec -- python src/run.py",
                 "ssh gpu-server \"cd /data/p && docker compose -f .docker/compose.yml ps\"",
                 "docker context ls",
+                "docker compose -f .docker/compose.yml ps",
                 "docker compose -f .docker/compose.yml config",
+                "docker compose -f .docker/compose.yml logs --tail 20 box",
                 "python ai_src/lint.py --brief",
             ):
                 res_ok = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", allowed_cmd], cwd=proj)
@@ -998,6 +1217,91 @@ class PluginsTests(unittest.TestCase):
                     _run([sys.executable, str(bus_p), "pre-bash", "--cmd", "docker context use my-remote"], cwd=proj).returncode,
                     0,
                 )
+
+    def test_plugin_tx_rollback_and_cli_docker_guidance(self) -> None:
+        _ensure_scripts_on_path()
+        from scripts.kit import cli as kit_cli
+        from scripts.kit import plugins as kit_plugins
+
+        _, series = _tpl_version_and_series()
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "tx_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "tx_proj", "--plugins", "none"]).returncode,
+                0,
+            )
+
+            # 1) install_plugin 在 sync 失败（缺失 # KIT:BOX-BASE-IMAGE 标记）时完整回滚全部宿主机状态
+            compose_p = proj / ".docker" / "compose.yml"
+            orig_compose = compose_p.read_text(encoding="utf-8")
+            compose_p.write_text(
+                orig_compose.replace("# KIT:BOX-BASE-IMAGE BEGIN\n", "").replace("# KIT:BOX-BASE-IMAGE END\n", ""),
+                encoding="utf-8",
+                newline="\n",
+            )
+            snap_broken_compose = _snapshot_tree(proj)
+            with self.assertRaises(ValueError) as sync_fail_cm:
+                kit_plugins.install_plugin(proj, "report-cn")
+            self.assertIn("KIT:BOX-BASE-IMAGE", str(sync_fail_cm.exception))
+            self.assertEqual(_snapshot_tree(proj), snap_broken_compose)
+            self.assertFalse((proj / "ai_plugins" / "report-cn").exists())
+            self.assertFalse((proj / ".agents" / "skills" / "report-cn").exists())
+            self.assertFalse((proj / "ai_docs" / "topics" / "specification-技术报告写作与自检规范.md").exists())
+            compose_p.write_text(orig_compose, encoding="utf-8", newline="\n")
+
+            # 2) install_plugin 在清单落盘阶段异常时同样完整回滚
+            snap_before_inst = _snapshot_tree(proj)
+            with (
+                mock.patch.object(kit_plugins, "write_manifest", side_effect=RuntimeError("injected-install-err")),
+                self.assertRaises(RuntimeError),
+            ):
+                kit_plugins.install_plugin(proj, "report-cn")
+            self.assertEqual(_snapshot_tree(proj), snap_before_inst)
+            self.assertFalse((proj / "ai_plugins" / "report-cn").exists())
+
+            # 3) awkit plugin add 输出 box_base_image 与按序 Docker 构建/重建指引
+            add_out = io.StringIO()
+            add_err = io.StringIO()
+            with (
+                mock.patch.object(kit_cli.shutil, "which", return_value="/usr/bin/docker"),
+                mock.patch.object(kit_cli, "_docker_image_present", return_value=False),
+                contextlib.redirect_stdout(add_out),
+                contextlib.redirect_stderr(add_err),
+            ):
+                add_rc = kit_cli.main(["plugin", "add", "report-cn", "--dest", str(proj)])
+            self.assertEqual(add_rc, 0, msg=add_out.getvalue() + add_err.getvalue())
+            add_txt = add_out.getvalue()
+            self.assertIn(f"box_base_image=common-ai-report:{series}", add_txt)
+            self.assertIn("[INFO] 容器生效下一步:", add_txt)
+            self.assertIn(
+                "docker compose -f .docker/compose.yml --profile base build base-image && "
+                "docker compose -f .docker/compose.yml --profile base build report-base",
+                add_txt,
+            )
+            self.assertIn("docker compose -f .docker/compose.yml up -d --build", add_txt)
+
+            # 4) remove_plugin 在同步后写清单异常时完整回滚（含 ai_plugins/<id> 与 <id>.new）
+            pending_new = proj / "ai_plugins" / "report-cn.new"
+            pending_new.mkdir(parents=True)
+            (pending_new / "pending.txt").write_text("keep-on-rollback\n", encoding="utf-8")
+            snap_before_rm = _snapshot_tree(proj)
+            with (
+                mock.patch.object(kit_plugins, "write_manifest", side_effect=RuntimeError("injected-remove-err")),
+                self.assertRaises(RuntimeError),
+            ):
+                kit_plugins.remove_plugin(proj, "report-cn")
+            self.assertEqual(_snapshot_tree(proj), snap_before_rm)
+            self.assertTrue((proj / "ai_plugins" / "report-cn" / "plugin.json").is_file())
+            self.assertTrue((pending_new / "pending.txt").is_file())
+
+            # 5) awkit plugin remove 输出回退后的 box_base_image 与重建容器/锁文件提示
+            rm_res = _awkit(["plugin", "remove", "report-cn", "--dest", str(proj)])
+            self.assertEqual(rm_res.returncode, 0, msg=rm_res.stdout + rm_res.stderr)
+            self.assertIn(f"box_base_image=common-ai-base:{series}", rm_res.stdout)
+            self.assertIn("docker compose -f .docker/compose.yml up -d --build", rm_res.stdout)
+            self.assertIn("requirements.lock", rm_res.stdout)
+            self.assertFalse((proj / "ai_plugins" / "report-cn").exists())
+            self.assertFalse(pending_new.exists())
 
 
 if __name__ == "__main__":

@@ -78,15 +78,21 @@ def _file_lock(root: Path, timeout: float = 5.0):
                 os.close(fd)
             break
         except FileExistsError:
+            recovered = False
             try:
                 if time.time() - lock_path.stat().st_mtime > 60.0:
                     stale_path = lock_dir / f".log.lock.stale.{os.getpid()}.{time.time_ns()}"
                     try:
                         os.replace(str(lock_path), str(stale_path))
-                        stale_path.unlink(missing_ok=True)
+                        recovered = True
                     except OSError:
                         pass
-                    continue
+                    if recovered:
+                        try:
+                            stale_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        continue
             except OSError:
                 pass
             if time.monotonic() >= deadline:
@@ -161,8 +167,11 @@ def validate_event(ev: dict, schema: dict, line_no: int | None = None) -> list[s
     summary = ev.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         errs.append(f"{prefix}summary 必须为非空字符串")
-    elif len(summary) > max_len:
-        errs.append(f"{prefix}summary 超长 ({len(summary)} > {max_len})")
+    else:
+        if "\n" in summary or "\r" in summary:
+            errs.append(f"{prefix}summary 不得包含换行符（\\r / \\n）")
+        if len(summary) > max_len:
+            errs.append(f"{prefix}summary 超长 ({len(summary)} > {max_len})")
 
     if "refs" in ev:
         refs = ev["refs"]
@@ -416,32 +425,54 @@ def _cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_list_event_shape(ev: object) -> str | None:
+    if not isinstance(ev, dict):
+        return "事件必须为 JSON 对象"
+    for key in ("ts", "level", "action", "tool", "summary"):
+        if key not in ev or not isinstance(ev[key], str):
+            return f"缺少必需字符串字段 {key}"
+    tags = ev.get("tags")
+    if not isinstance(tags, list) or any(not isinstance(t, str) for t in tags):
+        return "tags 必须为字符串列表"
+    if "track" in ev and ev["track"] is not None and not isinstance(ev["track"], str):
+        return "track 必须为字符串"
+    if "refs" in ev and ev["refs"] is not None:
+        refs = ev["refs"]
+        if not isinstance(refs, list) or any(not isinstance(r, str) for r in refs):
+            return "refs 必须为字符串列表"
+    return None
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
     root = _resolve_root(args)
-    events, parse_errs = load_events(root)
+    indexed_events, parse_errs = load_events_with_lines(root)
     if parse_errs:
         for e in parse_errs:
             print(f"[FAIL] {e}", file=sys.stderr)
         return 1
-    filtered = []
-    for ev in events:
-        if args.level and ev.get("level") != args.level:
+    filtered: list[tuple[int, dict]] = []
+    for idx, (line_no, ev) in enumerate(indexed_events):
+        bad_reason = _check_list_event_shape(ev)
+        if bad_reason is not None:
+            print(f"[WARN] L{line_no}: 跳过格式异常的事件（{bad_reason}）", file=sys.stderr)
             continue
-        if args.tag and args.tag not in ev.get("tags", []):
+        if args.level and ev["level"] != args.level:
             continue
-        if args.action and ev.get("action") != args.action:
+        if args.tag and args.tag not in ev["tags"]:
+            continue
+        if args.action and ev["action"] != args.action:
             continue
         if args.track and ev.get("track") != args.track:
             continue
-        if args.tool and args.tool.lower() not in ev.get("tool", "").lower():
+        if args.tool and args.tool.lower() not in ev["tool"].lower():
             continue
-        if args.grep and args.grep.lower() not in ev.get("summary", "").lower():
+        if args.grep and args.grep.lower() not in ev["summary"].lower():
             continue
-        filtered.append(ev)
+        filtered.append((idx, ev))
 
-    filtered.sort(key=lambda e: e.get("ts", ""), reverse=True)
+    filtered.sort(key=lambda item: (item[1]["ts"], item[0]), reverse=True)
     shown = filtered[: args.limit]
-    for ev in shown:
+    for _, ev in shown:
         print(_format_event_line(ev))
     print(f"（共匹配 {len(filtered)} 条，显示 {len(shown)} 条）")
     return 0

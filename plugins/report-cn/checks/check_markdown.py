@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from lint_checks import LintContext, resolve_path
+from lint_checks import LintContext
 
 
 def _load_doc_common():
@@ -34,6 +34,12 @@ SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
 register_shared_args = _doc_common.register_shared_args
+resolve_cli_path = _doc_common.resolve_cli_path
+
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_MD_NON_PROSE_RE = re.compile(
+    r"^(?:[#>|]|[-*+]\s+|\d+\.\s+|(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$)"
+)
 
 NAME = "markdown"
 DESCRIPTION = "检查 Markdown 正文禁用词、科学计数法、零宽空格与段落节奏"
@@ -48,7 +54,7 @@ def register_args(parser: argparse.ArgumentParser) -> None:
 def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
-    md_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "md", [])]
+    md_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "md", [])]
     if not md_files:
         md_files = ctx.targets(NAME)
     if not md_files:
@@ -71,14 +77,16 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
             m_fence = re.match(r"^(`{3,}|~{3,})", stripped)
             if m_fence:
                 tok = m_fence.group(1)
+                info = stripped[len(tok):]
                 if not fence_char:
-                    fence_char, fence_len = tok[0], len(tok)
-                    continue
-                if tok[0] == fence_char and len(tok) >= fence_len and stripped[len(tok):].strip() == "":
+                    if not (tok[0] == "`" and "`" in info):
+                        fence_char, fence_len = tok[0], len(tok)
+                        continue
+                elif tok[0] == fence_char and len(tok) >= fence_len and info.strip() == "":
                     fence_char, fence_len = "", 0
                     continue
             if not fence_char:
-                active_lines.append((idx, re.sub(r"`[^`\n]+`", "", line)))
+                active_lines.append((idx, _INLINE_CODE_RE.sub("", line)))
 
         units = [(f"L{i}", l) for i, l in active_lines]
         t_iss, t_warn = check_terms_in_units(f"[MD:{md_path.name}]", units, ctx, check_name=NAME)
@@ -99,7 +107,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         prev_ln = 0
         for ln, l in active_lines:
             s = l.strip()
-            is_non_prose = not s or s.startswith(("#", "|", "-", "*", ">")) or bool(re.match(r"^\d+\.\s", s))
+            is_non_prose = not s or bool(_MD_NON_PROSE_RE.match(s))
             if is_non_prose or (cur_start is not None and ln != prev_ln + 1):
                 if cur_start is not None:
                     prose_blocks.append((cur_start, "".join(cur_parts)))

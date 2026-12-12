@@ -72,12 +72,12 @@
 
 ## B2. 项目约定（按主题分组）
 <!-- 人类定制规则请直接在此追加，示例：- [U] 所有对外图表优先采用色盲友好配色 -->
-- 所有业务脚本、测试与质检默认在 `box` 容器内执行（重型插件声明独立 sidecar 服务时按其 `SKILL.md` 执行），路径以 `/workspace` 为根（{{INIT_DATE}}）。
+- 所有业务脚本、测试与质检默认在 `box` 容器内执行，路径以 `/workspace` 为根（{{INIT_DATE}}）。
 - 中间复算与临时产物统一输出至 `.ai-tmp/`，核验无误后再落入 `deliverables/`（{{INIT_DATE}}）。
 - 内部迭代放 `deliverables/`；`handover/` 仅在对外正式交付时按需创建并校验 SHA256，禁自动覆写（{{INIT_DATE}}）。
 
 ## B3. 容器环境与常用命令
-- **容器环境**：编排文件 `.docker/compose.yml`，服务名 `box`（基础镜像见文首基线与 `.docker/Dockerfile`，按 `COMPOSE_PROJECT_NAME` / 项目名隔离命名；重型插件按需走独立 sidecar 服务，目录归属见 A2 表）。
+- **容器环境**：编排文件 `.docker/compose.yml`，统一单容器服务 `box`（按 `COMPOSE_PROJECT_NAME` / 项目名隔离命名；安装需专用底座或字体的插件时自动切换 `box` 基础镜像并挂载只读卷，目录归属见 A2 表）。
 - **执行模式与已确认环境基线**：运行时以 `python ai_src/lint.py --brief` 判别本机 `.docker/.env` 的 `DOCKER_TARGET`（`local` 默认；`remote-ssh` 在远程项目目录原位执行同类命令）；项目级稳定环境特性待按需记录（禁记 IP、凭据或瞬时单机状态）。
 - **常用命令**：
   - 开工快照、工具清单与治理门禁（宿主机）：`python ai_src/lint.py --brief` | `python ai_src/lint.py --tools` | `python ai_src/lint.py --only governance`

@@ -1,4 +1,5 @@
-FROM common-ai-base:0.6
+ARG BASE_IMAGE=common-ai-base:0.6
+FROM ${BASE_IMAGE}
 
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
@@ -14,7 +15,7 @@ RUN --mount=type=bind,target=/tmp/kit-ctx \
         printf '\n' >> /tmp/all-apt.txt; \
       fi; \
     done; \
-    pkgs=$(grep -vE '^\s*(#|$)' /tmp/all-apt.txt || true); \
+    pkgs=$(sed 's/#.*//' /tmp/all-apt.txt | grep -vE '^\s*$' || true); \
     if [ -n "$pkgs" ]; then \
       apt-get update && apt-get install -y --no-install-recommends $pkgs; \
     fi; \

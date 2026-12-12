@@ -4,7 +4,7 @@
 
 仅当项目 `.docker/.env` 显式配置 `DOCKER_TARGET=remote-ssh` 时激活：
 - 阻断全局 `docker context use`（防止污染本机其他项目的 Docker 上下文）；
-- 阻断本地直接执行 `docker compose ... (up|down|exec|run|build)`（要求经 SSH 或 `remote_docker.py` 原位执行）。
+- 阻断本地直接执行 `docker compose ... (up|down|exec|run|build|start|stop|restart|rm|pull|create)`（要求经 SSH 或 `remote_docker.py` 原位执行）。
 当 `DOCKER_TARGET=local` 或未配置时直接退出 0 放行。
 """
 from __future__ import annotations
@@ -74,8 +74,9 @@ COMPOSE_OPTS_WITH_ARG = frozenset({
     "--profile",
     "--ansi",
     "--progress",
+    "--parallel",
 })
-BLOCKED_COMPOSE_SUBCMDS = frozenset({"up", "down", "exec", "run", "build"})
+BLOCKED_COMPOSE_SUBCMDS = frozenset({"up", "down", "exec", "run", "build", "start", "stop", "restart", "rm", "pull", "create"})
 
 
 def _read_docker_target(root: Path) -> str:
@@ -160,7 +161,7 @@ def _check_docker_segment(tokens: list[str]) -> str | None:
 
 
 def _check_command(cmd: str, depth: int = 0) -> str | None:
-    if depth > 3 or not cmd.strip():
+    if depth > 5 or not cmd.strip():
         return None
     for seg in split_shell_segments(cmd):
         tokens = strip_leading_wrappers(tokenize_segment(seg))

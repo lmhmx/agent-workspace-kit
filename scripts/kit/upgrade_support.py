@@ -120,7 +120,7 @@ def _infer_legacy_project(dest: Path, builtin_plugins: dict[str, tuple[Path, dic
     agents_path = dest / "AGENTS.md"
     if not agents_path.is_file():
         raise FileNotFoundError(f"无法在目标目录找到 AGENTS.md: {dest}")
-    agents_txt = agents_path.read_text(encoding="utf-8")
+    agents_txt = agents_path.read_text(encoding="utf-8-sig")
 
     m_name = re.search(r"\*\*项目名称\*\*：`([^`]+)`（([^）]+)）", agents_txt)
     raw_name = m_name.group(1) if m_name else dest.name
@@ -283,8 +283,8 @@ def format_upgrade_diffs(plan: UpgradePlan) -> list[str]:
         dst_fp = plan.dest / rel
         to_note = f"[conflict -> {rel}.new]" if mode == "conflict" else ""
         try:
-            new_txt = plan.staged_managed_bytes[rel].decode("utf-8")
-            old_txt = "" if mode == "copy" else dst_fp.read_text(encoding="utf-8")
+            new_txt = plan.staged_managed_bytes[rel].decode("utf-8-sig")
+            old_txt = "" if mode == "copy" else dst_fp.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:
             chunks.append(f"Binary files a/{rel} and b/{rel} differ ({mode})\n")
             continue

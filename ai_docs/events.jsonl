@@ -45,3 +45,6 @@
 {"ts": "2026-12-12 18:08", "level": "C", "action": "feat", "tags": ["docker", "tools"], "tool": "Antigravity", "summary": "新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker", "refs": ["D021"]}
 {"ts": "2026-12-12 19:14", "level": "C", "action": "refine", "tags": ["rules", "docker"], "tool": "Antigravity", "summary": "解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example", "refs": ["D022"]}
 {"ts": "2026-12-12 19:54", "level": "C", "action": "refine", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配", "refs": ["D023"]}
+{"ts": "2026-12-12 20:38", "level": "C", "action": "refine", "tags": ["arch", "docker"], "tool": "Antigravity", "summary": "取消 report 侧车服务，收敛为统一单容器 box（按插件自动切换 BASE_IMAGE 与字体挂载）", "refs": ["D024"]}
+{"ts": "2026-12-12 21:08", "level": "C", "action": "fix", "tags": ["tools", "docker"], "tool": "Antigravity", "summary": "修复旧版 Dockerfile 迁移、单容器标记校验、同步冲突拦截、插件回滚与护栏绕过", "refs": ["D024"]}
+{"ts": "2026-12-12 21:55", "level": "C", "action": "fix", "tags": ["tools", "tests"], "tool": "Antigravity", "summary": "加固护栏词法解析、插件容错回滚、OOXML/OMML 命名空间、文档质检与日志锁边界", "refs": ["D024"]}

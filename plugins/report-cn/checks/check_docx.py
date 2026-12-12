@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from lint_checks import LintContext, resolve_path
+from lint_checks import LintContext
 
 
 def _load_doc_common():
@@ -36,6 +36,7 @@ SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
 register_shared_args = _doc_common.register_shared_args
+resolve_cli_path = _doc_common.resolve_cli_path
 
 NAME = "docx"
 DESCRIPTION = "检查 Word (.docx) OOXML 结构顺序、公式 U+200B、超宽图、断链与禁词"
@@ -282,13 +283,35 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
                         over_imgs.append(round(cx / 360000.0, 2))
     if over_imgs:
         issues.append(f"[DOCX:{docx_path.name}] 有 {len(over_imgs)} 张图片宽度超出所在节正文版心(cm): {over_imgs[:5]}")
+    def _has_rich_content(el: ET.Element) -> bool:
+        return (
+            el.find(".//w:drawing", ns) is not None
+            or el.find(".//w:pict", ns) is not None
+            or el.find(".//m:oMath", ns) is not None
+        )
+
+    def _is_vmerge_continuation(tc: ET.Element) -> bool:
+        tc_pr = tc.find("w:tcPr", ns)
+        if tc_pr is None:
+            return False
+        vm = tc_pr.find("w:vMerge", ns)
+        if vm is None:
+            return False
+        return vm.attrib.get(W + "val", "").lower() != "restart"
+
     empty_tbls: list[int] = []
     empty_cell_tbls: list[tuple[int, int]] = []
     for ti, tbl in enumerate(body_tbls):
-        if not all_text(tbl).strip():
+        if not all_text(tbl).strip() and not _has_rich_content(tbl):
             empty_tbls.append(ti)
             continue
-        empty_cells = sum(1 for tc in tbl.findall(".//w:tc", ns) if not all_text(tc).strip())
+        empty_cells = sum(
+            1
+            for tc in tbl.findall(".//w:tc", ns)
+            if not _is_vmerge_continuation(tc)
+            and not all_text(tc).strip()
+            and not _has_rich_content(tc)
+        )
         if empty_cells:
             empty_cell_tbls.append((ti, empty_cells))
     if empty_tbls:
@@ -313,19 +336,23 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
     tblw_bad: list[str] = []
     for part_name, xml_root in (("word/document.xml", doc), ("word/styles.xml", styles)):
         for el in xml_root.iter():
-            tag = el.tag.split("}")[-1]
+            if not isinstance(el.tag, str) or not el.tag.startswith(W):
+                continue
+            tag = el.tag[len(W):]
             if tag in OOXML_ORDER:
                 order = OOXML_ORDER[tag]
                 idxs = [
                     r
                     for c in el
-                    if (r := child_rank(tag, c.tag.split("}")[-1], order)) is not None
+                    if isinstance(c.tag, str)
+                    and c.tag.startswith(W)
+                    and (r := child_rank(tag, c.tag[len(W):], order)) is not None
                 ]
                 if idxs != sorted(idxs):
                     order_bad.append(f"{part_name}:<{tag}>")
             if tag == "r":
                 for idx_c, c in enumerate(list(el)):
-                    if c.tag.split("}")[-1] == "rPr" and idx_c != 0:
+                    if c.tag == W + "rPr" and idx_c != 0:
                         order_bad.append(f"{part_name}:<r>")
                         break
             if tag == "tblW":
@@ -354,7 +381,7 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
 def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
-    docx_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "docx", [])]
+    docx_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "docx", [])]
     if not docx_files:
         docx_files = ctx.targets(NAME)
     if not docx_files:

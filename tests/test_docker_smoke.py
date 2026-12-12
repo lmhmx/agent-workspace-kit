@@ -213,7 +213,7 @@ class DockerSmokeTests(unittest.TestCase):
                 _compose_down(dir_a)
 
     def test_report_cn_compose_include_config(self) -> None:
-        """快速验证 report-cn 通过 .docker/compose.yml 原生 include (../ai_plugins/...) 与 .docker/.env 正确解析 sidecar。"""
+        """快速验证 report-cn 通过 .docker/compose.yml 原生 include 与统一单容器 box（BASE_IMAGE + HOST_FONTS_DIR）正确解析。"""
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             dest = tmp_dir / "smoke_rc_cfg"
@@ -228,30 +228,32 @@ class DockerSmokeTests(unittest.TestCase):
             (dest / ".docker" / ".env").write_text(f"HOST_FONTS_DIR={custom_fonts.as_posix()}\n", encoding="utf-8")
 
             cfg_res = _run_cmd(
-                [*COMPOSE_CMD, "--profile", "base", "--profile", "report", "config", "--format", "json"],
+                [*COMPOSE_CMD, "--profile", "base", "config", "--format", "json"],
                 cwd=dest,
             )
             self.assertEqual(cfg_res.returncode, 0, msg=cfg_res.stdout + cfg_res.stderr)
             cfg = json.loads(cfg_res.stdout)
             self.assertEqual(cfg.get("name"), "smoke_rc_cfg")
             services = cfg.get("services", {})
-            for svc in ("base-image", "box", "report-base", "report"):
+            for svc in ("base-image", "box", "report-base"):
                 self.assertIn(svc, services, msg=f"compose config 缺少服务: {svc}")
+            self.assertNotIn("report", services, msg="已收敛为统一单容器 box，不应存在独立 report 服务")
             self.assertEqual(services["base-image"].get("image"), "common-ai-base:0.6")
             self.assertEqual(services["report-base"].get("image"), "common-ai-report:0.6")
-            self.assertEqual(services["report"].get("image"), "common-ai-report:0.6")
-            # 确认 .docker/.env 中的 HOST_FONTS_DIR 透传至 included report 服务挂载
-            report_vols = services["report"].get("volumes") or []
+            box_args = (services["box"].get("build") or {}).get("args") or {}
+            self.assertEqual(box_args.get("BASE_IMAGE"), "common-ai-report:0.6")
+            # 确认 .docker/.env 中的 HOST_FONTS_DIR 透传至统一 box 服务只读字体挂载
+            box_vols = services["box"].get("volumes") or []
             self.assertTrue(
-                any("mock_host_fonts" in str(v.get("source", "") if isinstance(v, dict) else v) for v in report_vols),
-                msg=f".docker/.env HOST_FONTS_DIR 未透传至 report 服务挂载: {report_vols}",
+                any("mock_host_fonts" in str(v.get("source", "") if isinstance(v, dict) else v) for v in box_vols),
+                msg=f".docker/.env HOST_FONTS_DIR 未透传至 box 服务挂载: {box_vols}",
             )
 
     @unittest.skipUnless(
         os.environ.get("AWKIT_DOCKER_REPORT_SMOKE") == "1",
-        "设置 AWKIT_DOCKER_REPORT_SMOKE=1 以启用 report-cn 重型 sidecar 镜像与排版工具链冒烟测试",
+        "设置 AWKIT_DOCKER_REPORT_SMOKE=1 以启用 report-cn 统一单容器 box 排版镜像与工具链冒烟测试",
     )
-    def test_report_cn_sidecar_layered_build_and_fonts_hook(self) -> None:
+    def test_report_cn_unified_box_layered_build_and_fonts_hook(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "smoke_report_cn"
             res = _run_cmd(
@@ -266,8 +268,11 @@ class DockerSmokeTests(unittest.TestCase):
                 rep_res = _run_cmd([*COMPOSE_CMD, "--profile", "base", "build", "report-base"], cwd=dest)
                 self.assertEqual(rep_res.returncode, 0, msg=rep_res.stdout + rep_res.stderr)
 
+                up_res = _run_cmd([*COMPOSE_CMD, "up", "-d", "--build"], cwd=dest)
+                self.assertEqual(up_res.returncode, 0, msg=up_res.stdout + up_res.stderr)
+
                 hook_res = _run_cmd(
-                    [*COMPOSE_CMD, "--profile", "report", "run", "--rm", "report", "test", "-r", "/etc/kit-entrypoint.d/10-fonts.sh"],
+                    [*COMPOSE_CMD, "exec", "-T", "box", "test", "-r", "/etc/kit-entrypoint.d/10-fonts.sh"],
                     cwd=dest,
                 )
                 self.assertEqual(hook_res.returncode, 0, msg="缺少 10-fonts.sh 启动钩子")
@@ -278,13 +283,13 @@ class DockerSmokeTests(unittest.TestCase):
                     ["python", "-c", "import pymupdf; print(pymupdf.version)"],
                 ):
                     chk = _run_cmd(
-                        [*COMPOSE_CMD, "--profile", "report", "run", "--rm", "report", *tool_cmd],
+                        [*COMPOSE_CMD, "exec", "-T", "box", *tool_cmd],
                         cwd=dest,
                     )
                     self.assertEqual(chk.returncode, 0, msg=f"{tool_cmd} 失败: {chk.stdout}\n{chk.stderr}")
 
                 lint_res = _run_cmd(
-                    [*COMPOSE_CMD, "--profile", "report", "run", "--rm", "report", "python", "/workspace/ai_src/lint.py", "--json"],
+                    [*COMPOSE_CMD, "exec", "-T", "box", "python", "/workspace/ai_src/lint.py", "--json"],
                     cwd=dest,
                 )
                 self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)

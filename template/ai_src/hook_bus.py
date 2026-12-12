@@ -166,6 +166,8 @@ def _run_hook_script(
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env[HOOK_BUS_ENV] = "1"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     # 注入 ai_src 到 PYTHONPATH，便于插件钩子按需复用底座 hook_utils
     ai_src_str = str(AI_SRC_DIR)
     old_pp = env.get("PYTHONPATH", "")

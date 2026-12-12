@@ -38,6 +38,7 @@ from scripts.kit.plugins import (
     PROJECT_PLUGINS_REL,
     discover_builtin_plugins,
     discover_project_plugins,
+    extract_plugin_docker_info,
     format_plugins_list,
     inspect_plugins_health,
     install_plugin,
@@ -425,28 +426,26 @@ def _docker_image_present(docker_bin: str, image: str) -> bool:
         return False
 
 
-def _extract_plugin_sidecar_images(dest: Path) -> list[tuple[str, str]]:
-    """提取已安装插件 compose_file 中声明的共用侧车镜像名，返回 [(plugin_id, image)]。"""
-    out: list[tuple[str, str]] = []
+def _extract_plugin_base_images(dest: Path) -> list[tuple[str, str, str]]:
+    """提取已安装插件声明的基础镜像及构建服务名，返回 [(plugin_id, image, service_name)]。"""
+    out: list[tuple[str, str, str]] = []
     for pid, (pdir, pdata) in sorted(discover_project_plugins(dest).items()):
-        cfile = ((pdata.get("contributions") or {}).get("docker") or {}).get("compose_file")
-        if not isinstance(cfile, str) or not cfile.strip():
-            continue
-        cfp = pdir / cfile.strip().replace("\\", "/")
-        if not cfp.is_file():
-            continue
-        try:
-            txt = cfp.read_text(encoding="utf-8-sig")
-        except OSError:
-            continue
+        dinfo = extract_plugin_docker_info(pdir, pdata)
+        svc_by_img: dict[str, str] = {}
+        for item in dinfo["base_services"]:
+            img = item["image"]
+            if img and img not in svc_by_img:
+                svc_by_img[img] = item["service"]
         seen: set[str] = set()
-        for line in txt.splitlines():
-            s = line.strip()
-            if s.startswith("image:"):
-                img = s.split(":", 1)[1].strip().strip("'\"")
-                if img and img not in seen:
-                    seen.add(img)
-                    out.append((pid, img))
+        bimg = dinfo["base_image"]
+        if bimg:
+            seen.add(bimg)
+            out.append((pid, bimg, svc_by_img.get(bimg, "")))
+        for item in dinfo["base_services"]:
+            img = item["image"]
+            if img and img not in seen:
+                seen.add(img)
+                out.append((pid, img, item["service"]))
     return out
 
 
@@ -553,17 +552,32 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
     missing_images: list[str] = []
     if _docker_daemon_ready(docker_bin):
         base_img = common.parse_base_image(dest / COMPOSE_REL)
-        if not _docker_image_present(docker_bin, base_img):
+        base_missing = not _docker_image_present(docker_bin, base_img)
+        if base_missing:
             missing_images.append(base_img)
             warnings.append(
                 f"本机尚未构建共用基础镜像 `{base_img}`（请先执行 `docker compose -f {COMPOSE_REL} --profile base build base-image`）"
             )
-        for pid, sidecar_img in _extract_plugin_sidecar_images(dest):
-            if not _docker_image_present(docker_bin, sidecar_img):
-                missing_images.append(sidecar_img)
-                warnings.append(
-                    f"插件 `{pid}` 侧车镜像 `{sidecar_img}` 尚未在本机构建（请按需执行 `docker compose -f {COMPOSE_REL} --profile base build` 构建侧车底座）"
-                )
+        for pid, plug_img, svc in _extract_plugin_base_images(dest):
+            if plug_img == base_img:
+                continue
+            if not _docker_image_present(docker_bin, plug_img):
+                missing_images.append(plug_img)
+                if svc:
+                    if base_missing:
+                        build_hint = (
+                            f"docker compose -f {COMPOSE_REL} --profile base build base-image"
+                            f" && docker compose -f {COMPOSE_REL} --profile base build {svc}"
+                        )
+                    else:
+                        build_hint = f"docker compose -f {COMPOSE_REL} --profile base build {svc}"
+                    warnings.append(
+                        f"插件 `{pid}` 所需基础镜像 `{plug_img}` 尚未在本机构建（请先按顺序执行 `{build_hint}`）"
+                    )
+                else:
+                    warnings.append(
+                        f"插件 `{pid}` 所需基础镜像 `{plug_img}` 尚未在本机构建（请先构建或拉取 `{plug_img}` 后再启动 box）"
+                    )
 
     status = "warn" if warnings else "ok"
     msg = (
@@ -610,10 +624,13 @@ def _doctor_check_env(dest: Path) -> dict[str, Any]:
             warnings.append(f"{DOCKER_ENV_REL} 启用了 DOCKER_TARGET=remote-ssh，但缺少 REMOTE_PROJECT_DIR")
 
     proj_plugins = discover_project_plugins(dest)
-    needs_fonts = any(
-        bool((pdata.get("contributions") or {}).get("docker", {}).get("needs_host_fonts"))
-        for _, pdata in proj_plugins.values()
-    )
+    needs_fonts = False
+    for _, pdata in proj_plugins.values():
+        contrib = pdata.get("contributions")
+        docker_cfg = contrib.get("docker") if isinstance(contrib, dict) else None
+        if isinstance(docker_cfg, dict) and bool(docker_cfg.get("needs_host_fonts")):
+            needs_fonts = True
+            break
     if needs_fonts and has_env and env_data.get("HOST_FONTS_DIR"):
         fonts_dir = env_data["HOST_FONTS_DIR"]
         fp = Path(fonts_dir)
@@ -782,7 +799,9 @@ def _cmd_plugin_list(argv: list[str]) -> int:
                     "version": pdata.get("version", "1.0.0"),
                     "requires_kit": pdata.get("requires_kit", ""),
                     "description": pdata.get("description", ""),
-                    "when": (pdata.get("activation") or {}).get("when", ""),
+                    "when": (pdata.get("activation") or {}).get("when", "")
+                    if isinstance(pdata.get("activation"), dict)
+                    else "",
                     "installed": bool(installed is not None and pid in installed),
                 }
                 for pid, (_, pdata) in builtin.items()
@@ -794,7 +813,9 @@ def _cmd_plugin_list(argv: list[str]) -> int:
                     "version": pdata.get("version", "1.0.0"),
                     "source": installed_meta.get(pid, {}).get("source", "builtin" if pid in builtin else "local"),
                     "description": pdata.get("description", ""),
-                    "when": (pdata.get("activation") or {}).get("when", ""),
+                    "when": (pdata.get("activation") or {}).get("when", "")
+                    if isinstance(pdata.get("activation"), dict)
+                    else "",
                 }
                 for pid, (_, pdata) in (installed or {}).items()
             ],
@@ -815,16 +836,20 @@ def _cmd_plugin_add(argv: list[str]) -> int:
 
     try:
         pid, info = install_plugin(args.dest, args.spec, force=args.force)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
     sync = info["sync"]
-    print(f"[OK] 已安装插件 `{pid}` (v{info['version']}, source={info['source']}) -> {args.dest.resolve() / PROJECT_PLUGINS_REL / pid}")
+    dest_res = args.dest.resolve()
+    print(f"[OK] 已安装插件 `{pid}` (v{info['version']}, source={info['source']}) -> {dest_res / PROJECT_PLUGINS_REL / pid}")
     if sync["written_skills"]:
         print(f"  - 已同步技能存根: {', '.join(sync['written_skills'])}")
     if sync["compose_updated"]:
-        print(f"  - 已更新 {COMPOSE_REL} include: {sync['compose_includes']}")
+        print(
+            f"  - 已更新 {COMPOSE_REL} 插件编排区块"
+            f" (box_base_image={sync.get('box_base_image') or '-'}, include={sync['compose_includes']})"
+        )
     if sync.get("gitignore_updated"):
         print("  - 已更新 .gitignore 插件忽略规则区块")
     if sync["copied_seeds"]:
@@ -833,6 +858,58 @@ def _cmd_plugin_add(argv: list[str]) -> int:
         print(f"  - 已合并日志标签: {', '.join(sync['log_tags_added'])}")
     if sync.get("env_updated"):
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
+
+    dinfo = info.get("docker_info") or {}
+    if dinfo.get("affects_docker"):
+        compose_cmd = f"docker compose -f {COMPOSE_REL}"
+        base_img = common.parse_base_image(dest_res / COMPOSE_REL)
+        docker_bin = shutil.which("docker")
+        svc_by_img: dict[str, str] = {}
+        for item in dinfo.get("base_services") or []:
+            img = item.get("image", "")
+            if img and img not in svc_by_img:
+                svc_by_img[img] = item.get("service", "")
+
+        next_steps: list[str] = []
+        base_present: bool | None = None
+
+        def _is_base_present() -> bool:
+            nonlocal base_present
+            if base_present is None:
+                base_present = bool(docker_bin and _docker_image_present(docker_bin, base_img))
+            return base_present
+
+        plug_bimg = str(dinfo.get("base_image") or "").strip()
+        checked_imgs: set[str] = set()
+        if plug_bimg and plug_bimg != base_img:
+            checked_imgs.add(plug_bimg)
+            plug_present = bool(docker_bin and _docker_image_present(docker_bin, plug_bimg))
+            if not plug_present:
+                plug_svc = svc_by_img.get(plug_bimg, "")
+                if plug_svc:
+                    build_cmds: list[str] = []
+                    if not _is_base_present():
+                        build_cmds.append(f"{compose_cmd} --profile base build base-image")
+                    build_cmds.append(f"{compose_cmd} --profile base build {plug_svc}")
+                    next_steps.append(f"构建基础镜像（仅本机首次需要）: {' && '.join(build_cmds)}")
+                else:
+                    next_steps.append(f"先构建或拉取插件所需基础镜像 `{plug_bimg}`")
+        for item in dinfo.get("base_services") or []:
+            img = str(item.get("image") or "").strip()
+            svc = str(item.get("service") or "").strip()
+            if not img or not svc or img == base_img or img in checked_imgs:
+                continue
+            checked_imgs.add(img)
+            if not (docker_bin and _docker_image_present(docker_bin, img)):
+                build_cmds = []
+                if not _is_base_present():
+                    build_cmds.append(f"{compose_cmd} --profile base build base-image")
+                build_cmds.append(f"{compose_cmd} --profile base build {svc}")
+                next_steps.append(f"构建基础镜像（仅本机首次需要）: {' && '.join(build_cmds)}")
+        next_steps.append(f"重建并启动容器: {compose_cmd} up -d --build")
+        print("[INFO] 容器生效下一步:")
+        for idx, step in enumerate(next_steps, 1):
+            print(f"  {idx}) {step}")
     return 0
 
 
@@ -845,7 +922,7 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
 
     try:
         res = remove_plugin(args.dest, args.plugin_id, force=args.force)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
@@ -854,13 +931,22 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
     if sync["removed_skills"]:
         print(f"  - 已清理技能存根: {', '.join(sync['removed_skills'])}")
     if sync["compose_updated"]:
-        print(f"  - 已更新 {COMPOSE_REL} include: {sync['compose_includes']}")
+        print(
+            f"  - 已更新 {COMPOSE_REL} 插件编排区块"
+            f" (box_base_image={sync.get('box_base_image') or '-'}, include={sync['compose_includes']})"
+        )
     if sync.get("gitignore_updated"):
         print("  - 已更新 .gitignore 插件忽略规则区块")
     if res["preserved_seeds"]:
         print(f"  - [INFO] 已保留项目种子文件（如需清理请手动移除）: {', '.join(res['preserved_seeds'])}")
     if sync.get("env_updated"):
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
+    dinfo = res.get("docker_info") or {}
+    if sync["compose_updated"] or dinfo.get("has_pkg_deps") or dinfo.get("affects_docker"):
+        print(
+            f"[INFO] 提示: 请运行 docker compose -f {COMPOSE_REL} up -d --build 重建 box 容器"
+            "（若存在 .docker/requirements.lock 请先刷新或移除旧锁）。"
+        )
     return 0
 
 
@@ -888,7 +974,7 @@ def _cmd_plugin_new(argv: list[str]) -> int:
             with_docker=args.with_docker,
             install=args.install,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
@@ -938,7 +1024,7 @@ def _cmd_plugin_validate(argv: list[str]) -> int:
 def _cmd_plugin_sync(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit plugin sync",
-        description=f"扫描 ai_plugins/* 并同步技能存根、{COMPOSE_REL} include 与缺失种子",
+        description=f"扫描 ai_plugins/* 并同步技能存根、{COMPOSE_REL} 插件编排区块与缺失种子",
     )
     ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出同步结果")
@@ -967,7 +1053,10 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
     if res["removed_skills"]:
         print(f"  - 清理过期技能存根: {', '.join(res['removed_skills'])}")
     if res["compose_updated"]:
-        print(f"  - 更新 {COMPOSE_REL} include: {res['compose_includes']}")
+        print(
+            f"  - 更新 {COMPOSE_REL} 插件编排区块"
+            f" (box_base_image={res.get('box_base_image') or '-'}, include={res['compose_includes']})"
+        )
     if res.get("gitignore_updated"):
         print("  - 更新 .gitignore 插件忽略规则区块")
     if res["copied_seeds"]:
@@ -990,7 +1079,7 @@ def _cmd_plugin(argv: list[str]) -> int:
     sub.add_parser("remove", add_help=False, help="卸载 ai_plugins/<id>/ 并清理宿主存根")
     sub.add_parser("new", add_help=False, help="按 Plugin Contract v1 生成自定义插件脚手架")
     sub.add_parser("validate", add_help=False, help="按 Plugin Contract v1 校验插件目录")
-    sub.add_parser("sync", add_help=False, help=f"同步 ai_plugins/* 到技能存根与 {COMPOSE_REL} include")
+    sub.add_parser("sync", add_help=False, help=f"同步 ai_plugins/* 到技能存根与 {COMPOSE_REL} 插件编排区块")
 
     if not argv:
         ap.print_help()

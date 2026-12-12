@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import posixpath
 import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from lint_checks import LintContext, resolve_path
+from lint_checks import LintContext
 
 
 def _load_doc_common():
@@ -33,6 +34,7 @@ _doc_common = _load_doc_common()
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_terms_in_units = _doc_common.check_terms_in_units
 register_shared_args = _doc_common.register_shared_args
+resolve_cli_path = _doc_common.resolve_cli_path
 
 NAME = "pptx"
 DESCRIPTION = "检查 PowerPoint (.pptx) OOXML、缺失媒体、字号与禁词"
@@ -60,6 +62,7 @@ def _lint_single_pptx(
     P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
     R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
     CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
     BARE_US_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+(?![A-Za-z0-9_])")
     FILE_NAME_RE = re.compile(r"[A-Za-z0-9_./\\-]+\.(?:png|jpg|jpeg|pdf|svg|eps|tex|json|csv|py|docx|pptx|xlsx)\b", re.IGNORECASE)
@@ -111,7 +114,9 @@ def _lint_single_pptx(
         missing_slides: list[str] = []
         for rid in pres_rids:
             tgt = rmap.get(rid, "")
-            norm = tgt.lstrip("/") if tgt.startswith("/ppt/") else f"ppt/{tgt.lstrip('/')}"
+            clean_tgt = tgt.replace("\\", "/")
+            raw_norm = clean_tgt.lstrip("/") if clean_tgt.startswith("/") else f"ppt/{clean_tgt}"
+            norm = posixpath.normpath(raw_norm) if clean_tgt else ""
             if not tgt or norm not in names:
                 missing_slides.append(f"{rid}->{tgt}")
             else:
@@ -120,9 +125,11 @@ def _lint_single_pptx(
             issues.append(f"[PPTX:{pptx_path.name}] 缺失幻灯片文件: {missing_slides[:5]}")
 
         min_sz = int(round(min_font_pt * 100))
+        a_t_tag = f"{{{A_NS}}}t"
+        m_t_tag = f"{{{M_NS}}}t"
         for s_idx, s_path in enumerate(slide_targets, 1):
-            s_name = s_path.split("/")[-1]
-            s_rels_path = f"ppt/slides/_rels/{s_name}.rels"
+            s_dir, s_name = posixpath.split(s_path)
+            s_rels_path = f"{s_dir}/_rels/{s_name}.rels" if s_dir else f"_rels/{s_name}.rels"
             if s_rels_path in names:
                 try:
                     s_rels = ET.fromstring(z.read(s_rels_path))
@@ -132,12 +139,10 @@ def _lint_single_pptx(
                         tgt = rel.attrib.get("Target", "")
                         if "media/" in tgt:
                             clean = tgt.replace("\\", "/")
-                            if clean.startswith("../"):
-                                arch_path = f"ppt/{clean[3:]}"
-                            elif clean.startswith("/"):
-                                arch_path = clean.lstrip("/")
+                            if clean.startswith("/"):
+                                arch_path = posixpath.normpath(clean.lstrip("/"))
                             else:
-                                arch_path = f"ppt/slides/{clean}"
+                                arch_path = posixpath.normpath(posixpath.join(s_dir, clean))
                             if arch_path not in names:
                                 missing_media.append(f"S{s_idx}:{tgt}")
                 except ET.ParseError as exc:
@@ -150,10 +155,25 @@ def _lint_single_pptx(
                 continue
 
             para_texts: list[str] = []
+            seen_mt: set[int] = set()
             for p_el in s_root.findall(f".//{{{A_NS}}}p"):
-                pt = "".join(t.text or "" for t in p_el.findall(f".//{{{A_NS}}}t"))
+                parts: list[str] = []
+                for node in p_el.iter():
+                    if node.tag == a_t_tag:
+                        parts.append(node.text or "")
+                    elif node.tag == m_t_tag:
+                        seen_mt.add(id(node))
+                        parts.append(node.text or "")
+                pt = "".join(parts)
                 if pt.strip():
                     para_texts.append(pt)
+            extra_mt = "".join(
+                (mt.text or "")
+                for mt in s_root.iter(m_t_tag)
+                if id(mt) not in seen_mt
+            )
+            if extra_mt.strip():
+                para_texts.append(extra_mt)
             slide_txt = "\n".join(para_texts)
             if slide_txt.strip():
                 units.append((f"S{s_idx}", slide_txt))
@@ -207,7 +227,7 @@ def _lint_single_pptx(
 def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
-    pptx_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "pptx", [])]
+    pptx_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "pptx", [])]
     if not pptx_files:
         pptx_files = ctx.targets(NAME)
     if not pptx_files:

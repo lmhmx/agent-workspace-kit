@@ -172,10 +172,13 @@ class ProjectLifecycleTests(unittest.TestCase):
 
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn(f"`v{tpl_ver}`｜基础镜像：`common-ai-base:{series}`", dest_agents)
-            self.assertIn(f"FROM common-ai-base:{series}", (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8"))
+            dest_df = (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8")
+            self.assertIn(f"ARG BASE_IMAGE=common-ai-base:{series}", dest_df)
+            self.assertIn("FROM ${BASE_IMAGE}", dest_df)
 
             compose_txt = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
             self.assertIn("name: ${COMPOSE_PROJECT_NAME:-base_proj}", compose_txt)
+            self.assertIn(f"BASE_IMAGE: common-ai-base:{series}", compose_txt)
             self.assertNotIn("HOST_FONTS_DIR", compose_txt)
             box_sec = compose_txt.split("\n  box:\n", 1)[1]
             self.assertIsNone(re.search(r"^\s*image\s*:", box_sec, re.MULTILINE))
@@ -366,7 +369,10 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual((dest / "ai_src" / "lint.py").read_text(encoding="utf-8"), orig_local_lint)
             self.assertEqual((dest / "ai_src" / "lint.py.new").read_bytes(), plan.staged_managed_bytes["ai_src/lint.py"])
             self.assertIn("my_helper.py", tools_p.read_text(encoding="utf-8"))
-            self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", (dest / ".docker" / "compose.yml").read_text(encoding="utf-8"))
+            upgraded_compose = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
+            self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", upgraded_compose)
+            self.assertIn("BASE_IMAGE: common-ai-report:", upgraded_compose)
+            self.assertIn("HOST_FONTS_DIR", upgraded_compose)
 
             # 3) --resolve 保留本地改动收口；governance 识别 resolved_conflicts 不再反复报漂移告警；随后二次制造冲突自愈
             self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--resolve"]).returncode, 0)
@@ -738,9 +744,13 @@ class ProjectLifecycleTests(unittest.TestCase):
             doc_rem_inc = json.loads(_awkit(["doctor", "--dest", str(p_ok), "--json"]).stdout)
             self.assertTrue(any("REMOTE_PROJECT_DIR" in w for w in doc_rem_inc["warnings"]), msg=doc_rem_inc["warnings"])
 
-            # 验证 local 模式本地基础镜像未构建提醒
+            # 验证 local 模式本地基础镜像与插件基础镜像未构建时的按序构建提醒（无并发 --profile base build 竞态）
             _ensure_scripts_on_path()
             from scripts.kit import cli as kit_cli
+
+            _, series = _tpl_version_and_series()
+            base_img = f"common-ai-base:{series}"
+            report_img = f"common-ai-report:{series}"
 
             (p_ok / ".docker" / ".env").write_text("DOCKER_TARGET=local\n", encoding="utf-8")
             fake_compose_ver = mock.Mock(returncode=0, stdout="2.29.0\n")
@@ -753,6 +763,349 @@ class ProjectLifecycleTests(unittest.TestCase):
                 dk = kit_cli._doctor_check_docker(p_ok)
                 self.assertEqual(dk["status"], "warn")
                 self.assertTrue(any("build base-image" in w for w in dk["warnings"]), msg=dk["warnings"])
+
+            # 安装 report-cn 后：缺失双镜像时必须输出顺序 build base-image && build report-base；仅缺插件镜像时仅提示 build report-base
+            self.assertEqual(_awkit(["plugin", "add", "report-cn", "--dest", str(p_ok)]).returncode, 0)
+            with (
+                mock.patch.object(kit_cli.shutil, "which", return_value="/usr/bin/docker"),
+                mock.patch.object(kit_cli.subprocess, "run", return_value=fake_compose_ver),
+                mock.patch.object(kit_cli, "_docker_daemon_ready", return_value=True),
+                mock.patch.object(kit_cli, "_docker_image_present", return_value=False),
+            ):
+                dk_both = kit_cli._doctor_check_docker(p_ok)
+                self.assertEqual(dk_both["status"], "warn")
+                self.assertIn(base_img, dk_both["missing_images"])
+                self.assertIn(report_img, dk_both["missing_images"])
+                self.assertTrue(
+                    any(
+                        "docker compose -f .docker/compose.yml --profile base build base-image && "
+                        "docker compose -f .docker/compose.yml --profile base build report-base" in w
+                        for w in dk_both["warnings"]
+                    ),
+                    msg=dk_both["warnings"],
+                )
+                self.assertTrue(
+                    all(not re.search(r"--profile\s+base\s+build(?:\s*`|\s*$)", w) for w in dk_both["warnings"]),
+                    msg=dk_both["warnings"],
+                )
+
+            with (
+                mock.patch.object(kit_cli.shutil, "which", return_value="/usr/bin/docker"),
+                mock.patch.object(kit_cli.subprocess, "run", return_value=fake_compose_ver),
+                mock.patch.object(kit_cli, "_docker_daemon_ready", return_value=True),
+                mock.patch.object(kit_cli, "_docker_image_present", side_effect=lambda _bin, img: img == base_img),
+            ):
+                dk_plug_only = kit_cli._doctor_check_docker(p_ok)
+                self.assertEqual(dk_plug_only["status"], "warn")
+                self.assertEqual(dk_plug_only["missing_images"], [report_img])
+                self.assertTrue(
+                    any("docker compose -f .docker/compose.yml --profile base build report-base" in w for w in dk_plug_only["warnings"]),
+                    msg=dk_plug_only["warnings"],
+                )
+                self.assertFalse(
+                    any("build base-image" in w for w in dk_plug_only["warnings"]),
+                    msg=dk_plug_only["warnings"],
+                )
+
+            with (
+                mock.patch.object(kit_cli.shutil, "which", return_value="/usr/bin/docker"),
+                mock.patch.object(kit_cli.subprocess, "run", return_value=fake_compose_ver),
+                mock.patch.object(kit_cli, "_docker_daemon_ready", return_value=True),
+                mock.patch.object(kit_cli, "_docker_image_present", return_value=True),
+            ):
+                dk_all_ok = kit_cli._doctor_check_docker(p_ok)
+                self.assertEqual(dk_all_ok["status"], "ok")
+                self.assertEqual(dk_all_ok["warnings"], [])
+
+            # 7) [M1] awkit plugin add ./ai_plugins/<id> --dest . --force 原地自覆盖须清晰拒绝且不删除插件目录
+            from scripts.kit import plugins as kit_plugins
+
+            cl_dir = p_ok / "ai_plugins" / "changelog"
+            cl_sentinel = cl_dir / "keep_sentinel.txt"
+            cl_sentinel.write_text("must-survive\n", encoding="utf-8")
+            try:
+                with self.assertRaises(ValueError) as same_dir_cm:
+                    kit_plugins.install_plugin(p_ok, str(cl_dir), force=True)
+                self.assertIn("awkit plugin sync", str(same_dir_cm.exception))
+                self.assertTrue(cl_sentinel.is_file())
+
+                self_add = _awkit(["plugin", "add", "./ai_plugins/changelog", "--dest", ".", "--force"], cwd=p_ok)
+                self.assertEqual(self_add.returncode, 1, msg=self_add.stdout + self_add.stderr)
+                self.assertIn("awkit plugin sync", self_add.stderr)
+                self.assertNotIn("Traceback", self_add.stderr)
+                self.assertTrue((cl_dir / "plugin.json").is_file())
+                self.assertEqual(cl_sentinel.read_text(encoding="utf-8"), "must-survive\n")
+            finally:
+                cl_sentinel.unlink(missing_ok=True)
+
+            # 8) [H3] 损坏的 ai_plugins/broken/plugin.json 不得导致 doctor / plugin list / discover_project_plugins 崩溃
+            broken_dir = p_ok / "ai_plugins" / "broken"
+            broken_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                for bad_json in ("{malformed json", "[1, 2, 3]\n"):
+                    (broken_dir / "plugin.json").write_text(bad_json, encoding="utf-8")
+                    discovered = kit_plugins.discover_project_plugins(p_ok)
+                    self.assertIsInstance(discovered, dict)
+                    self.assertNotIn("broken", discovered)
+
+                    plist_bad = _awkit(["plugin", "list", "--dest", str(p_ok), "--json"])
+                    self.assertEqual(plist_bad.returncode, 0, msg=plist_bad.stdout + plist_bad.stderr)
+                    self.assertNotIn("Traceback", plist_bad.stderr)
+                    self.assertIsInstance(json.loads(plist_bad.stdout)["installed"], list)
+
+                    plist_txt = _awkit(["plugin", "list", "--dest", str(p_ok)])
+                    self.assertEqual(plist_txt.returncode, 0, msg=plist_txt.stdout + plist_txt.stderr)
+                    self.assertNotIn("Traceback", plist_txt.stderr)
+
+                    doc_bad = _awkit(["doctor", "--dest", str(p_ok), "--json"])
+                    self.assertEqual(doc_bad.returncode, 1, msg=doc_bad.stdout + doc_bad.stderr)
+                    self.assertNotIn("Traceback", doc_bad.stderr)
+                    doc_bad_obj = json.loads(doc_bad.stdout)
+                    self.assertFalse(doc_bad_obj["ok"])
+                    self.assertEqual(doc_bad_obj["checks"]["plugins"]["status"], "fail")
+                    self.assertTrue(
+                        any("broken" in e for e in doc_bad_obj["checks"]["plugins"]["issues"]),
+                        msg=doc_bad_obj["checks"]["plugins"],
+                    )
+            finally:
+                shutil.rmtree(broken_dir, ignore_errors=True)
+
+    def test_upgrade_legacy_dockerfile_and_generic_plugin_creator(self) -> None:
+        _ensure_scripts_on_path()
+        from scripts.kit import creator as kit_creator
+
+        tpl_ver, series = _tpl_version_and_series()
+        base_img = f"common-ai-base:{series}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) 旧版硬编码 FROM common-ai-base:<series>（即使同 tag）及旧 tag 在 awkit upgrade 时必须迁移为 ARG BASE_IMAGE + FROM ${BASE_IMAGE}
+            leg_proj = tmp_dir / "leg_df_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(leg_proj), "--name", "leg_df_proj", "--plugins", "none"]).returncode,
+                0,
+            )
+            df_p = leg_proj / ".docker" / "Dockerfile"
+            orig_df = df_p.read_text(encoding="utf-8")
+            legacy_same_tag = orig_df.replace(f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}", f"FROM {base_img}", 1)
+            self.assertNotIn("ARG BASE_IMAGE=", legacy_same_tag)
+            df_p.write_text(legacy_same_tag, encoding="utf-8", newline="\n")
+            snap_leg = _snapshot_tree(leg_proj)
+
+            chk_leg = _awkit(["upgrade", "--dest", str(leg_proj), "--check"])
+            self.assertEqual(chk_leg.returncode, 1, msg=chk_leg.stdout + chk_leg.stderr)
+            self.assertEqual(_snapshot_tree(leg_proj), snap_leg)
+
+            diff_leg = _awkit(["upgrade", "--dest", str(leg_proj), "--diff"])
+            self.assertEqual(diff_leg.returncode, 0, msg=diff_leg.stdout + diff_leg.stderr)
+            self.assertIn(f"-FROM {base_img}", diff_leg.stdout)
+            self.assertIn(f"+ARG BASE_IMAGE={base_img}", diff_leg.stdout)
+            self.assertIn("+FROM ${BASE_IMAGE}", diff_leg.stdout)
+            self.assertEqual(_snapshot_tree(leg_proj), snap_leg)
+
+            up_leg = _awkit(["upgrade", "--dest", str(leg_proj)])
+            self.assertEqual(up_leg.returncode, 0, msg=up_leg.stdout + up_leg.stderr)
+            migrated_df = df_p.read_text(encoding="utf-8")
+            self.assertIn(f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}", migrated_df)
+            self.assertNotIn(f"FROM {base_img}", migrated_df)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(leg_proj), "--check"]).returncode, 0)
+
+            # 旧版本号硬编码 FROM common-ai-base:0.5 同样迁移
+            df_p.write_text(orig_df.replace(f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}", "FROM common-ai-base:0.5", 1), encoding="utf-8", newline="\n")
+            self.assertEqual(_awkit(["upgrade", "--dest", str(leg_proj)]).returncode, 0)
+            self.assertIn(f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}", df_p.read_text(encoding="utf-8"))
+
+            # 2) creator.py 通用支持第三方插件 base_image + compose_file（不硬编码 report-cn / report-base）
+            creator_src = (REPO_ROOT / "scripts" / "kit" / "creator.py").read_text(encoding="utf-8")
+            self.assertNotIn("report-base", creator_src)
+            self.assertNotIn("common-ai-report", creator_src)
+
+            cuda_plug = tmp_dir / "cuda-ml"
+            cuda_plug.mkdir()
+            (cuda_plug / "SKILL.md").write_text("---\nname: cuda-ml\ndescription: cuda stack\n---\n# cuda-ml\n", encoding="utf-8")
+            (cuda_plug / "compose.plugin.yml").write_text(
+                "services:\n"
+                "  cuda-base:\n"
+                "    image: common-ai-cuda:0.6\n"
+                '    profiles: ["base"]\n'
+                "    build:\n"
+                "      context: ./docker\n"
+                "      dockerfile: Dockerfile.cuda\n",
+                encoding="utf-8",
+            )
+            (cuda_plug / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "cuda-ml",
+                        "name": "CUDA ML",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.6.0",
+                        "description": "generic third-party base_image plugin",
+                        "activation": {"when": "运行 CUDA 算子时激活。", "skill": "SKILL.md"},
+                        "contributions": {
+                            "docker": {
+                                "base_image": "common-ai-cuda:0.6",
+                                "compose_file": "compose.plugin.yml",
+                                "needs_host_fonts": False,
+                            }
+                        },
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            dry_cuda = tmp_dir / "cuda_dry"
+            dry_buf = io.StringIO()
+            with contextlib.redirect_stdout(dry_buf):
+                dry_rc = kit_creator.main(
+                    ["--dest", str(dry_cuda), "--name", "cuda_dry", "--plugins", str(cuda_plug), "--dry-run"],
+                    configure_io=False,
+                )
+            self.assertEqual(dry_rc, 0)
+            self.assertFalse(dry_cuda.exists())
+            self.assertIn("box 镜像 common-ai-cuda:0.6", dry_buf.getvalue())
+
+            cuda_proj = tmp_dir / "cuda_proj"
+            out_both_miss = io.StringIO()
+            with (
+                mock.patch.object(kit_creator, "_docker_image_exists", return_value=False),
+                contextlib.redirect_stdout(out_both_miss),
+            ):
+                rc_cuda = kit_creator.main(
+                    ["--dest", str(cuda_proj), "--name", "cuda_proj", "--plugins", str(cuda_plug)],
+                    configure_io=False,
+                )
+            self.assertEqual(rc_cuda, 0, msg=out_both_miss.getvalue())
+            self.assertIn(
+                "docker compose -f .docker/compose.yml --profile base build base-image && "
+                "docker compose -f .docker/compose.yml --profile base build cuda-base",
+                out_both_miss.getvalue(),
+            )
+            cuda_compose = (cuda_proj / ".docker" / "compose.yml").read_text(encoding="utf-8")
+            self.assertIn("../ai_plugins/cuda-ml/compose.plugin.yml", cuda_compose)
+            self.assertIn("BASE_IMAGE: common-ai-cuda:0.6", cuda_compose)
+            self.assertIn("common-ai-cuda:0.6", (cuda_proj / "ai_docs" / "decisions.md").read_text(encoding="utf-8"))
+            self.assertIn(f"`v{tpl_ver}`｜基础镜像：`{base_img}`", (cuda_proj / "AGENTS.md").read_text(encoding="utf-8"))
+            gov_cuda = json.loads(_run([sys.executable, str(cuda_proj / "ai_src" / "lint.py"), "--only", "governance", "--json"], cwd=cuda_proj).stdout)
+            self.assertTrue(gov_cuda["ok"], msg=gov_cuda)
+            self.assertEqual(gov_cuda["warnings"], [], msg=gov_cuda)
+
+            # 本机已有底座基础镜像但缺第三方插件镜像时，仅提示 build cuda-base
+            cuda_proj2 = tmp_dir / "cuda_proj2"
+            out_plug_miss = io.StringIO()
+            with (
+                mock.patch.object(kit_creator, "_docker_image_exists", side_effect=lambda img: img == base_img),
+                contextlib.redirect_stdout(out_plug_miss),
+            ):
+                rc_cuda2 = kit_creator.main(
+                    ["--dest", str(cuda_proj2), "--name", "cuda_proj2", "--plugins", str(cuda_plug)],
+                    configure_io=False,
+                )
+            self.assertEqual(rc_cuda2, 0, msg=out_plug_miss.getvalue())
+            self.assertIn("docker compose -f .docker/compose.yml --profile base build cuda-base", out_plug_miss.getvalue())
+            self.assertNotIn("build base-image", out_plug_miss.getvalue())
+
+            # 仅声明外部预构建 base_image（无 compose_file）时提示构建或拉取该镜像
+            ext_img_plug = tmp_dir / "ext-img"
+            ext_img_plug.mkdir()
+            (ext_img_plug / "SKILL.md").write_text("---\nname: ext-img\ndescription: external image\n---\n# ext-img\n", encoding="utf-8")
+            (ext_img_plug / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "ext-img",
+                        "name": "External Base",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.6.0",
+                        "description": "external base_image without compose_file",
+                        "activation": {"when": "测试外部镜像时激活。", "skill": "SKILL.md"},
+                        "contributions": {"docker": {"base_image": "ghcr.io/demo/custom-base:1.0"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ext_proj = tmp_dir / "ext_proj"
+            out_ext = io.StringIO()
+            with (
+                mock.patch.object(kit_creator, "_docker_image_exists", return_value=False),
+                contextlib.redirect_stdout(out_ext),
+            ):
+                rc_ext = kit_creator.main(
+                    ["--dest", str(ext_proj), "--name", "ext_proj", "--plugins", str(ext_img_plug)],
+                    configure_io=False,
+                )
+            self.assertEqual(rc_ext, 0, msg=out_ext.getvalue())
+            self.assertIn("先构建或拉取插件所需基础镜像 `ghcr.io/demo/custom-base:1.0`", out_ext.getvalue())
+
+    def test_upgrade_bom_step10_rollback_and_compose_conflict_from(self) -> None:
+        _, series = _tpl_version_and_series()
+        base_img = f"common-ai-base:{series}"
+        report_img = f"common-ai-report:{series}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "edge_up_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "edge_up_proj", "--plugins", "report-cn"]).returncode,
+                0,
+            )
+
+            # 1) [M4] AGENTS.md 带 UTF-8 BOM 不得在 upgrader.py 中误报 Part A 冲突，也不得在 check_governance.py 中误报 0. 阅读须知 失败
+            agents_p = proj / "AGENTS.md"
+            agents_p.write_bytes(b"\xef\xbb\xbf" + agents_p.read_bytes().lstrip(b"\xef\xbb\xbf"))
+            gov_bom = _run([sys.executable, str(proj / "ai_src" / "lint.py"), "--only", "governance", "--json"], cwd=proj)
+            self.assertEqual(gov_bom.returncode, 0, msg=gov_bom.stdout + gov_bom.stderr)
+            self.assertTrue(json.loads(gov_bom.stdout)["ok"])
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj), "--check"]).returncode, 0)
+            up_bom = _awkit(["upgrade", "--dest", str(proj)])
+            self.assertEqual(up_bom.returncode, 0, msg=up_bom.stdout + up_bom.stderr)
+            self.assertFalse((proj / "AGENTS.md.part-a.new").exists())
+
+            # 2) [L2] .docker/compose.yml 存在本地冲突时，旧版 FROM common-ai-report:<series> 须在升级中保留（不得降级回 common-ai-base:<series>）
+            df_p = proj / ".docker" / "Dockerfile"
+            orig_df = df_p.read_text(encoding="utf-8")
+            df_p.write_text(
+                orig_df.replace(f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}", f"FROM {report_img}", 1),
+                encoding="utf-8",
+                newline="\n",
+            )
+            compose_p = proj / ".docker" / "compose.yml"
+            orig_compose = compose_p.read_text(encoding="utf-8")
+            compose_p.write_text(orig_compose + "\n# local-compose-customization\n", encoding="utf-8", newline="\n")
+
+            up_l2 = _awkit(["upgrade", "--dest", str(proj)])
+            self.assertEqual(up_l2.returncode, 2, msg=up_l2.stdout + up_l2.stderr)
+            self.assertTrue((proj / ".docker" / "compose.yml.new").is_file())
+            df_after_l2 = df_p.read_text(encoding="utf-8")
+            self.assertIn(f"ARG BASE_IMAGE={report_img}\nFROM ${{BASE_IMAGE}}", df_after_l2)
+            self.assertNotIn(f"ARG BASE_IMAGE={base_img}", df_after_l2)
+
+            # 再次运行 upgrade（compose 仍冲突）：已迁移的 ARG BASE_IMAGE=common-ai-report:<series> 仍不得被降级
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj)]).returncode, 2)
+            self.assertIn(f"ARG BASE_IMAGE={report_img}\nFROM ${{BASE_IMAGE}}", df_p.read_text(encoding="utf-8"))
+
+            # 3) [M2] --resolve 导致 Step 10 sync_project_plugins() 仍有错误（如缺失 # KIT:BOX-BASE-IMAGE 标记）时，须失败并完整回滚（退出码 1，不得假成功返回 0）
+            broken_compose = re.sub(
+                r"^[ \t]*# KIT:BOX-BASE-IMAGE (?:BEGIN|END)\r?\n?",
+                "",
+                orig_compose,
+                flags=re.MULTILINE,
+            )
+            compose_p.write_text(broken_compose, encoding="utf-8", newline="\n")
+            up_pend = _awkit(["upgrade", "--dest", str(proj)])
+            self.assertEqual(up_pend.returncode, 2, msg=up_pend.stdout + up_pend.stderr)
+            snap_before_resolve = _snapshot_tree(proj)
+
+            res_fail = _awkit(["upgrade", "--dest", str(proj), "--resolve"])
+            self.assertEqual(res_fail.returncode, 1, msg=res_fail.stdout + res_fail.stderr)
+            self.assertIn("已自动回滚变更", res_fail.stderr)
+            self.assertIn("KIT:BOX-BASE-IMAGE", res_fail.stderr)
+            self.assertEqual(_snapshot_tree(proj), snap_before_resolve)
+            manifest_after = json.loads((proj / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest_after["upgrade_status"], "pending_merge")
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ BASE_TOOLS: tuple[dict[str, Any], ...] = (
         "plugin": None,
         "scenario": "宿主机插件同步",
         "script": "ai_src/lint.py",
-        "summary": "刷新 .agents/skills/ 薄存根、.docker/compose.yml include、工作区种子与日志标签",
+        "summary": "刷新 .agents/skills/ 薄存根、.docker/compose.yml 插件编排区块、工作区种子与日志标签",
         "usage": "python ai_src/lint.py --sync-plugins",
     },
     {
@@ -250,6 +250,35 @@ def _resolve_hooks_dir(root: Path) -> Path | None:
     return p if p.is_absolute() else (root / p).resolve()
 
 
+def _is_posix_shell_shebang(first_line: str) -> bool:
+    """判断 shebang 行是否指向 POSIX 兼容 shell（sh/bash/dash/zsh/ash/ksh 或 env <shell>）。"""
+    posix_shells = {"sh", "bash", "dash", "zsh", "ash", "ksh"}
+    body = first_line[2:].strip()
+    if not body:
+        return False
+    parts = body.split()
+    interp = Path(parts[0]).name.lower()
+    if interp in posix_shells:
+        return True
+    if interp == "env":
+        idx = 1
+        while idx < len(parts):
+            tok = parts[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            if "=" in tok and not tok.startswith("="):
+                idx += 1
+                continue
+            break
+        if idx < len(parts):
+            return Path(parts[idx]).name.lower() in posix_shells
+    return False
+
+
 def _install_pre_commit_hook(root: Path) -> int:
     hooks_dir = _resolve_hooks_dir(root)
     if hooks_dir is None:
@@ -270,6 +299,13 @@ def _install_pre_commit_hook(root: Path) -> int:
             lines = old.splitlines(keepends=True)
             insert_idx = 0
             if lines and lines[0].startswith("#!"):
+                if not _is_posix_shell_shebang(lines[0]):
+                    print(
+                        f"[FAIL] 既有 pre-commit 钩子不是 POSIX Shell 脚本（shebang={lines[0].strip()!r}），"
+                        "已拒绝注入以免破坏原钩子；请手动在其内调用 `python ai_src/lint.py --only governance`。",
+                        file=sys.stderr,
+                    )
+                    return 1
                 insert_idx = 1
                 if len(lines) > 1 and re.match(r"^\s*set\s+-[A-Za-z]+", lines[1]):
                     insert_idx = 2
@@ -507,16 +543,20 @@ def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
 def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     kit_ver = _read_local_kit_version(root, agents_path)
     valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_ver)
-    plugins_summary = [
-        {
-            "id": pid,
-            "name": str(pdata.get("name", pid)),
-            "version": str(pdata.get("version", "")),
-            "when": str((pdata.get("activation") or {}).get("when", "")),
-            "skill": f"ai_plugins/{pid}/{str((pdata.get('activation') or {}).get('skill', 'SKILL.md')).strip().lstrip('./')}",
-        }
-        for pid, (_, pdata) in sorted(valid_plugins.items())
-    ]
+    plugins_summary: list[dict[str, str]] = []
+    for pid, (_, pdata) in sorted(valid_plugins.items()):
+        rel_skill = str((pdata.get("activation") or {}).get("skill", "SKILL.md")).strip().replace("\\", "/")
+        while rel_skill.startswith("./"):
+            rel_skill = rel_skill[2:]
+        plugins_summary.append(
+            {
+                "id": pid,
+                "name": str(pdata.get("name", pid)),
+                "version": str(pdata.get("version", "")),
+                "when": str((pdata.get("activation") or {}).get("when", "")),
+                "skill": f"ai_plugins/{pid}/{rel_skill}",
+            }
+        )
 
     git_info = _collect_brief_git(root)
     topic_tasks = _collect_brief_topic_tasks(root)
@@ -671,7 +711,10 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
     if result["skills_removed"]:
         print(f"[SYNC] 已清理失效技能存根: {result['skills_removed']}")
     if result["compose_updated"]:
-        print(f"[SYNC] 已更新 {COMPOSE_REL} 插件 include: {result['compose_includes']}")
+        print(
+            f"[SYNC] 已更新 {COMPOSE_REL} 插件编排区块 "
+            f"(box_base_image={result.get('box_base_image', '')}, include={result['compose_includes']})"
+        )
     if result.get("gitignore_updated"):
         print("[SYNC] 已更新 .gitignore 插件忽略规则区块")
     if result["seeds_copied"]:
@@ -720,7 +763,7 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="列出已安装的检查模块及启用状态")
     ap.add_argument("--brief", action="store_true", help="输出开工状态快照（B1/已安装插件/专题计划/Git/容器/最近日志）")
     ap.add_argument("--tools", action="store_true", help="汇总输出底座与已安装插件声明的工具清单")
-    ap.add_argument("--sync-plugins", action="store_true", help="宿主机同步插件技能存根、.docker/compose.yml include、工作区种子与日志标签")
+    ap.add_argument("--sync-plugins", action="store_true", help="宿主机同步插件技能存根、.docker/compose.yml 插件编排区块、工作区种子与日志标签")
     ap.add_argument("--only", action="append", default=[], help="仅运行指定模块（可重复或逗号分隔）")
     ap.add_argument("--skip", action="append", default=[], help="跳过指定模块（可重复或逗号分隔）")
     ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md", help="AGENTS.md 路径")
@@ -896,7 +939,7 @@ def main() -> int:
     skipped_names = {item["check"] for item in ctx.skipped}
     executed = [name for name in to_run if name not in skipped_names]
     if not to_run or not executed:
-        all_issues.append("未实际执行任何质检模块（请检查 enabled 配置或传入目标参数，如 --tex/--md/--docx/--pptx）")
+        all_issues.append("未实际执行任何质检模块（请检查 enabled 配置、targets 或传入按需检查参数）")
 
     if args.json:
         payload = {

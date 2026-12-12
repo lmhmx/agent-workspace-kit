@@ -3,6 +3,8 @@
 !.docker/
 !.docker/**
 .docker/.env
+.docker/compose*.yml
+.docker/base/
 !ai_plugins/
 !ai_plugins/*/
 ai_plugins/*/*

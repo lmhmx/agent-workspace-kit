@@ -9,7 +9,11 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from lint_checks import resolve_path
+try:
+    from lint_checks import resolve_path
+except ImportError:
+    def resolve_path(root: Path, path: Path) -> Path:
+        return path if path.is_absolute() else (root / path)
 
 if TYPE_CHECKING:
     from lint_checks import LintContext
@@ -48,6 +52,20 @@ def register_shared_args(parser: argparse.ArgumentParser) -> None:
     """为文档类质检插件安全注册共享的 --extra-banned 参数（避免多模块重复注册冲突）。"""
     if not any("--extra-banned" in act.option_strings for act in parser._actions):
         parser.add_argument("--extra-banned", type=Path, help="可选：额外禁用词文件（.txt 或 .json）")
+
+
+def resolve_cli_path(root: Path, raw: Path | str) -> Path:
+    """解析 CLI 传入的路径：优先相对 root，若不存在且相对 CWD 存在则回退至 CWD。"""
+    p = raw if isinstance(raw, Path) else Path(raw)
+    if p.is_absolute():
+        return p
+    cand = resolve_path(root, p)
+    if cand.exists():
+        return cand
+    cwd_cand = (Path.cwd() / p).resolve()
+    if cwd_cand.exists():
+        return cwd_cand
+    return cand
 
 
 def cjk_char_len(text: str) -> int:
@@ -115,7 +133,7 @@ def check_terms_in_units(
     allowed = {str(x).strip() for x in opts.get("allowed_terms", []) if str(x).strip()}
     cfg_banned = [str(x).strip() for x in opts.get("banned_terms", []) if str(x).strip()]
     raw_extra = getattr(ctx.args, "extra_banned", None)
-    extra_path = resolve_path(ctx.root, raw_extra) if raw_extra else None
+    extra_path = resolve_cli_path(ctx.root, raw_extra) if raw_extra else None
     cli_banned = load_extra_banned(extra_path) if extra_path else []
 
     hard_banned = [t for t in dict.fromkeys(PROJECT_BANNED_TERMS + cfg_banned + cli_banned) if t not in allowed]

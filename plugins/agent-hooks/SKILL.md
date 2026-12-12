@@ -19,7 +19,7 @@ description: "AI 运行时护栏规则配置与调试指南（由底座 ai_src/h
 |---|---|---|
 | `session-start` | 会话启动 / 恢复 | 调用 `ai_src/lint.py --brief` 注入开工快照（含插件触发索引）；始终退出 `0` |
 | `pre-edit` | `Edit`/`Write` 写入前 | 阻断改写 `ai_docs/.kit-manifest.json`、`.docker/.env`/`.env*`、模板受管 🔒 核心文件（含 `hook_bus.py`/`hook_utils.py`/`lint.py` 及内置受保护插件）、`AGENTS.md` Part A / `0. 阅读须知` 只读区以及现有 `- [U]` 人类定制条目；非空非法 `stdin` JSON 按 fail-closed 阻断（退出 `2` 并向 `stderr` 输出原因） |
-| `pre-bash` | `Bash`/`Shell` 执行前 | 阻断 A3 高危命令（`git push --force`/`-f`、`git reset --hard`、`rm -rf`，含经由 `docker exec` 与 `ssh` 透传的片段）、Shell 重定向/`tee` 改写受保护文件，以及宿主机直跑 `python src/...` / `python -m src...` / `python -c` 导入 `src`；放行 `docker compose -f .docker/compose.yml exec/run`、`ai_src/`、`ai_plugins/`、`tests/`；命中退出 `2` |
+| `pre-bash` | `Bash`/`Shell` 执行前 | 阻断 A3 高危命令（`git push --force`/`-f`、`git reset --hard`、`rm -rf`，含经由 `docker exec` 与 `ssh` 透传的片段）、Shell 重定向/`tee` 改写受保护文件（含 `AGENTS.md`），以及宿主机直跑 `python src/...` / `python -m src...` / `python -c` 导入 `src`；放行 `docker compose -f .docker/compose.yml exec/run`、`ai_src/`、`ai_plugins/`、`tests/`；命中退出 `2` |
 | `stop` | 回合收工前 | 检测 `git status --porcelain`：`src/` 或 `docs/` 有未提交改动且 `AGENTS.md` 未更新时输出非阻断交接提醒；始终退出 `0` |
 
 ## 3. 本地自检与人工定制

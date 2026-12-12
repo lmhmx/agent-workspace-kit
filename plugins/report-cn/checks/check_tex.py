@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from lint_checks import LintContext, resolve_path
+from lint_checks import LintContext
 
 
 def _load_doc_common():
@@ -33,6 +33,7 @@ LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
 register_shared_args = _doc_common.register_shared_args
+resolve_cli_path = _doc_common.resolve_cli_path
 
 NAME = "tex"
 DESCRIPTION = "检查 LaTeX 多文件树（\\input/\\include）引用、缺图、禁词与格式红线"
@@ -49,22 +50,244 @@ TEX_FORMAT_REDLINES: list[tuple[str, str]] = [
     (r"\\begin\{verbatim\}", "残留 verbatim 代码块"),
     (r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])", "代码式科学计数法"),
     (r"×", "Unicode 乘号 ×（请用 \\times）"),
-    (r"^\s*\\(?:section|subsection|subsubsection)\*?\{[^}]*[（(][^}]*\}", "小节标题含括号"),
-    (r"\\caption(?:\[[^\]]*\])?\{[^}]*（[^}]*\}", "图表题注含中文括号"),
+    (r"^\s*\\(?:section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{[^}]*[（(][^}]*\}", "小节标题含括号"),
+    (r"\\caption\*?(?:\[[^\]]*\])?\{[^}]*（[^}]*\}", "图表题注含中文括号"),
     (r"[\u4e00-\u9fff]\s*---\s*[\u4e00-\u9fff]", "中文正文破折号 ---"),
     (r"\\!", "LaTeX 负空格 \\!（转 Word OMML 可能产生 U+200B 乱码框）"),
 ]
 
+_HEADING_CMD_RE = re.compile(r"^\s*\\(chapter|section|subsection|subsubsection|paragraph)(\*)?")
+_CAPTION_CMD_RE = re.compile(r"\\caption(\*)?(?![A-Za-z])")
+_SIUNITX_ARITIES: dict[str, int] = {
+    "num": 1,
+    "SI": 2,
+    "qty": 2,
+    "ang": 1,
+    "numrange": 2,
+    "qtyrange": 3,
+    "SIrange": 3,
+}
+_PAREN_STRIP_ARITIES: dict[str, int] = {
+    "ref": 1,
+    "eqref": 1,
+    "text": 1,
+    "mathrm": 1,
+    "textbf": 1,
+    "emph": 1,
+}
+
+
+def _preceding_backslashes(text: str, index: int) -> int:
+    cnt = 0
+    k = index - 1
+    while k >= 0 and text[k] == "\\":
+        cnt += 1
+        k -= 1
+    return cnt
+
+
+def _read_balanced_group(
+    text: str, start: int, open_ch: str = "{", close_ch: str = "}"
+) -> tuple[str, int] | None:
+    """从 text[start] == open_ch 起读取配对分组（支持嵌套与转义），返回 (内容, 闭括号后索引)。"""
+    if start >= len(text) or text[start] != open_ch:
+        return None
+    depth = 0
+    brace_depth = 0
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if open_ch != "{" and ch == "{":
+            brace_depth += 1
+        elif open_ch != "{" and ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+        elif brace_depth == 0:
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    return text[start + 1 : i], i + 1
+        i += 1
+    return None
+
+
+def _strip_tex_commands(text: str, cmd_arities: dict[str, int]) -> str:
+    """移除指定 LaTeX 命令及其可选 [...] 与 N 个嵌套花括号 {...} 参数。"""
+    if not text or "\\" not in text:
+        return text
+    cmd_re = re.compile(
+        r"\\(" + "|".join(re.escape(k) for k in sorted(cmd_arities, key=len, reverse=True)) + r")(?![A-Za-z])"
+    )
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = cmd_re.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            break
+        if _preceding_backslashes(text, m.start()) % 2 == 1:
+            out.append(text[pos : m.end()])
+            pos = m.end()
+            continue
+        out.append(text[pos : m.start()])
+        cur = m.end()
+        arity = cmd_arities[m.group(1)]
+        while cur < n and text[cur].isspace():
+            cur += 1
+        if cur < n and text[cur] == "[":
+            opt = _read_balanced_group(text, cur, "[", "]")
+            if opt is None:
+                out.append(text[m.start() : m.end()])
+                pos = m.end()
+                continue
+            cur = opt[1]
+        ok = True
+        for _ in range(arity):
+            while cur < n and text[cur].isspace():
+                cur += 1
+            grp = _read_balanced_group(text, cur, "{", "}")
+            if grp is None:
+                ok = False
+                break
+            cur = grp[1]
+        if ok:
+            pos = cur
+        else:
+            out.append(text[m.start() : m.end()])
+            pos = m.end()
+    return "".join(out)
+
+
+def _strip_inline_dollar(text: str) -> str:
+    """移除未被反斜杠转义的 $...$ 与 $$...$$ 单行数学片段。"""
+    if "$" not in text:
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\\":
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if text[i] == "$":
+            delim_len = 2 if i + 1 < n and text[i + 1] == "$" else 1
+            j = i + delim_len
+            found_end = -1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if delim_len == 2:
+                    if text[j : j + 2] == "$$":
+                        found_end = j + 2
+                        break
+                elif text[j] == "$":
+                    found_end = j + 1
+                    break
+                j += 1
+            if found_end != -1:
+                i = found_end
+                continue
+            out.append(text[i : i + delim_len])
+            i += delim_len
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _parse_heading_line(line: str) -> tuple[str, str] | None:
+    """解析行首章节命令，支持可选 *、[...] 短标题及嵌套花括号，返回 (层级名, 标题正文)。"""
+    m = _HEADING_CMD_RE.match(line)
+    if not m:
+        return None
+    cur = m.end()
+    n = len(line)
+    if not m.group(2) and cur < n and line[cur].isalpha():
+        return None
+    while cur < n and line[cur].isspace():
+        cur += 1
+    if cur < n and line[cur] == "[":
+        opt = _read_balanced_group(line, cur, "[", "]")
+        if opt is None:
+            return None
+        cur = opt[1]
+        while cur < n and line[cur].isspace():
+            cur += 1
+    if cur >= n or line[cur] != "{":
+        return None
+    grp = _read_balanced_group(line, cur, "{", "}")
+    if grp is None:
+        return m.group(1), line[cur + 1 :]
+    return m.group(1), grp[0]
+
+
+def _extract_caption_texts(line: str) -> list[str]:
+    """提取行内所有 \\caption[*][...]{...} 的主标题内容（支持嵌套花括号与可选短标题）。"""
+    if r"\caption" not in line:
+        return []
+    results: list[str] = []
+    pos = 0
+    n = len(line)
+    while pos < n:
+        m = _CAPTION_CMD_RE.search(line, pos)
+        if not m:
+            break
+        if _preceding_backslashes(line, m.start()) % 2 == 1:
+            pos = m.end()
+            continue
+        cur = m.end()
+        while cur < n and line[cur].isspace():
+            cur += 1
+        if cur < n and line[cur] == "[":
+            opt = _read_balanced_group(line, cur, "[", "]")
+            if opt is None:
+                pos = m.end()
+                continue
+            cur = opt[1]
+            while cur < n and line[cur].isspace():
+                cur += 1
+        if cur < n and line[cur] == "{":
+            grp = _read_balanced_group(line, cur, "{", "}")
+            if grp is not None:
+                results.append(grp[0])
+                pos = grp[1]
+            else:
+                results.append(line[cur + 1 :])
+                break
+        else:
+            pos = m.end()
+    return results
+
+
+def _has_heading_paren(line: str) -> bool:
+    parsed = _parse_heading_line(line)
+    if parsed is None:
+        return False
+    lvl, title = parsed
+    if lvl not in ("section", "subsection", "subsubsection"):
+        return False
+    clean_title = _strip_tex_for_paren_check(title)
+    return "（" in clean_title or "(" in clean_title
+
+
+def _has_caption_cn_paren(line: str) -> bool:
+    return any("（" in cap for cap in _extract_caption_texts(line))
+
 
 def _strip_siunitx(line: str) -> str:
-    s = re.sub(r"\\num(?:\[[^\]]*\])?\{[^{}]*\}", "", line)
-    s = re.sub(r"\\(?:SI|qty)(?:\[[^\]]*\])?\{[^{}]*\}\{[^{}]*\}", "", s)
-    s = re.sub(r"\\ang(?:\[[^\]]*\])?\{[^{}]*\}", "", s)
-    return s
+    return _strip_tex_commands(line, _SIUNITX_ARITIES)
 
 
 def _strip_tex_comment(line: str) -> str:
-    return re.sub(r"(?<!\\)%.*$", "", line)
+    return re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", line)
 
 
 def _collect_graphics_paths(tex_files: list[Path], entry_parent: Path, root: Path) -> list[Path]:
@@ -73,27 +296,31 @@ def _collect_graphics_paths(tex_files: list[Path], entry_parent: Path, root: Pat
     for fp in tex_files:
         if not fp.is_file():
             continue
-        for raw_line in fp.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-            line = _strip_tex_comment(raw_line)
-            if not line.strip():
-                continue
-            for block in re.findall(r"\\graphicspath\{((?:\{[^{}]*\}\s*)+)\}", line):
-                for sub in re.findall(r"\{([^{}]+)\}", block):
-                    sub = sub.strip()
-                    if not sub:
-                        continue
-                    for base in (fp.parent, entry_parent, root):
-                        cand = (base / sub).resolve()
-                        if cand.is_dir() and cand not in seen:
-                            seen.add(cand)
-                            dirs.append(cand)
+        clean_text = "\n".join(
+            _strip_tex_comment(raw_line)
+            for raw_line in fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        )
+        for block in re.findall(
+            r"\\graphicspath\s*\{\s*((?:\{[^{}]*\}\s*)+)\}",
+            clean_text,
+            flags=re.DOTALL,
+        ):
+            for sub in re.findall(r"\{([^{}]+)\}", block):
+                sub = sub.strip()
+                if not sub:
+                    continue
+                for base in (fp.parent, entry_parent, root):
+                    cand = (base / sub).resolve()
+                    if cand.is_dir() and cand not in seen:
+                        seen.add(cand)
+                        dirs.append(cand)
     return dirs
 
 
 def _strip_tex_for_paren_check(line: str) -> str:
-    s = re.sub(r"\\\(.*?\\\)", "", line)
-    s = re.sub(r"\\(?:eq)?ref\{[^{}]*\}", "", s)
-    s = re.sub(r"\\(?:text|mathrm|textbf|emph)\{[^{}]*\}", "", s)
+    s = re.sub(r"(?<!\\)((?:\\\\)*)\\\(.*?\\\)", r"\1", line)
+    s = _strip_inline_dollar(s)
+    s = _strip_tex_commands(s, _PAREN_STRIP_ARITIES)
     return s
 
 
@@ -129,7 +356,7 @@ def _collect_tex_tree(
                 if cand.is_file():
                     found = cand
                     break
-                if not cand.suffix:
+                if cand.suffix.lower() != ".tex":
                     cand_tex = base_dir / f"{inc_ref}.tex"
                     if cand_tex.is_file():
                         found = cand_tex
@@ -170,7 +397,6 @@ def _scan_single_tex(
     raw_lines = txt.splitlines()
     lines = [_strip_tex_comment(l) for l in raw_lines]
 
-    pat = re.compile(r"^\s*\\(chapter|section|subsection|subsubsection|paragraph)\*?\{(.*)\}")
     parent_lvl = "subsection" if has_chapter else "subsubsection"
     child_lvl = "subsubsection" if has_chapter else "paragraph"
     reset_lvls = ("chapter", "section", "subsection") if has_chapter else ("section", "subsection", "subsubsection")
@@ -178,10 +404,10 @@ def _scan_single_tex(
     cur_sub: str | None = None
     cnt = 0
     for ln, line in enumerate(lines, 1):
-        m = pat.match(line)
-        if not m:
+        parsed = _parse_heading_line(line)
+        if parsed is None:
             continue
-        lvl, title = m.group(1), m.group(2)
+        lvl, title = parsed
         if lvl in reset_lvls:
             if cur_sub is not None and cnt == 1:
                 singletons.append(cur_sub)
@@ -213,7 +439,9 @@ def _scan_single_tex(
 
     for pat_str, name in TEX_FORMAT_REDLINES:
         if name == "小节标题含括号":
-            hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, _strip_tex_for_paren_check(l))]
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and _has_heading_paren(l)]
+        elif name == "图表题注含中文括号":
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and _has_caption_cn_paren(l)]
         elif name == "代码式科学计数法":
             hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, _strip_siunitx(l))]
         else:
@@ -221,7 +449,7 @@ def _scan_single_tex(
         if hits:
             issues.append(f"[TEX:{fp.name}] 格式红线 [{name}] 出现于 L{hits[:5]}")
 
-    dollar_hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(r"(?<!\\)\$", l)]
+    dollar_hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(r"(?<!\\)(?:\\\\)*\$", l)]
     if dollar_hits:
         msg = f"[TEX:{fp.name}] 存在裸美元符 $（建议统一用 \\(...\\)）出现于 L{dollar_hits[:5]}"
         if forbid_dollar:
@@ -275,7 +503,7 @@ def _scan_single_tex(
 
     missing_imgs: list[str] = []
     seen_imgs: set[str] = set()
-    img_exts = (".png", ".pdf", ".jpg", ".jpeg", ".eps")
+    img_exts = (".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg")
     for line in lines:
         if not line.strip():
             continue
@@ -290,7 +518,9 @@ def _scan_single_tex(
                 if cand.is_file():
                     found = True
                     break
-                if not cand.suffix and any((base_dir / f"{img_ref}{ext}").is_file() for ext in img_exts):
+                if cand.suffix.lower() not in img_exts and any(
+                    (base_dir / f"{img_ref}{ext}").is_file() for ext in img_exts
+                ):
                     found = True
                     break
             if not found:
@@ -307,7 +537,7 @@ def _scan_single_tex(
 def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
-    tex_files = [resolve_path(ctx.root, p) for p in getattr(ctx.args, "tex", [])]
+    tex_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "tex", [])]
     if not tex_files:
         tex_files = ctx.targets(NAME)
     if not tex_files:
@@ -337,11 +567,18 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         total_figs = 0
         total_tables = 0
         graphics_paths = _collect_graphics_paths(tree_files, tp.parent, ctx.root)
-        has_chapter = any(
-            re.search(r"^\s*\\chapter\*?\{|\\documentclass(?:\[[^\]]*\])?\{[^}]*(?:rep|book)\}", _strip_tex_comment(raw_l))
-            for fp in tree_files
-            for raw_l in fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-        )
+        has_chapter = False
+        for fp in tree_files:
+            for raw_l in fp.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+                clean_l = _strip_tex_comment(raw_l)
+                parsed_h = _parse_heading_line(clean_l)
+                if (parsed_h is not None and parsed_h[0] == "chapter") or re.search(
+                    r"\\documentclass(?:\[[^\]]*\])?\{[^}]*(?:rep|book)\}", clean_l
+                ):
+                    has_chapter = True
+                    break
+            if has_chapter:
+                break
         for fp in tree_files:
             for ln, raw_line in enumerate(fp.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
                 line = _strip_tex_comment(raw_line)

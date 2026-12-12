@@ -117,10 +117,10 @@
   - [ ] [L1/L2] 图表有解读不抄表、无纯打卡列；插图无重复总标题、无压字、无错色图例且图内简称已同步清理。
 
 ### 6.2 自动化质量门禁（按项目配置启用）
-若项目配备文档体检脚本（如 `ai_src/lint.py`），在 `report` 侧车容器内执行自动化门禁（通用去 AI 词表由 `ai_plugins/report-cn/checks/terms/general.json` 加载，并结合 `ai_docs/lint_config.json` 中的 `options.banned_terms`、`options.allowed_terms`、`options.ai_terms_max_count` 与 `options.ai_terms_level`）：
+若项目配备文档体检脚本（如 `ai_src/lint.py`），在 `box` 容器（或宿主机）内执行自动化门禁（通用去 AI 词表由 `ai_plugins/report-cn/checks/terms/general.json` 加载，并结合 `ai_docs/lint_config.json` 中的 `options.banned_terms`、`options.allowed_terms`、`options.ai_terms_max_count` 与 `options.ai_terms_level`）：
 ```powershell
-# 在 report 侧车容器内执行：
-docker compose -f .docker/compose.yml --profile report run --rm report python ai_src/lint.py --docx deliverables/<最新交付件>.docx
+# 在 box 容器内执行：
+docker compose -f .docker/compose.yml exec box python ai_src/lint.py --docx deliverables/<最新交付件>.docx
 ```
 
 ---

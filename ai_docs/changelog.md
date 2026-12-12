@@ -28,6 +28,9 @@
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#tools][#tests][fix] 2026-12-12 21:55 · Antigravity · 加固护栏词法解析、插件容错回滚、OOXML/OMML 命名空间、文档质检与日志锁边界（refs: D024）
+- [C][#tools][#docker][fix] 2026-12-12 21:08 · Antigravity · 修复旧版 Dockerfile 迁移、单容器标记校验、同步冲突拦截、插件回滚与护栏绕过（refs: D024）
+- [C][#arch][#docker][refine] 2026-12-12 20:38 · Antigravity · 取消 report 侧车服务，收敛为统一单容器 box（按插件自动切换 BASE_IMAGE 与字体挂载）（refs: D024）
 - [C][#arch][#tools][refine] 2026-12-12 19:54 · Antigravity · 架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配（refs: D023）
 - [C][#rules][#docker][refine] 2026-12-12 19:14 · Antigravity · 解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example（refs: D022）
 - [C][#docker][#tools][feat] 2026-12-12 18:08 · Antigravity · 新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker（refs: D021）
@@ -40,8 +43,5 @@
 - [C][#tools][#docs][feat] 2026-12-11 17:44 · Antigravity · report-cn 新增 docx_template.py，一键生成可视化 Word 样式模板供 Pandoc 复用
 - [C][#tools][#docs][refine] 2026-12-11 17:33 · Antigravity · create_project 默认装配全部默认能力包，支持 none、自由多选与 -pack 排除语法
 - [C][#rules][#docs][refine] 2026-12-11 17:17 · Antigravity · 优化人类协作体验：Part B文首增[U]规则入口、[U]条目免格式告警、README补维护分工表
-- [C][#arch][#rules][refine] 2026-12-11 17:06 · Antigravity · 移除 template/.gitattributes 精简派生项目根目录，CRLF 由 Dockerfile 兜底
-- [C][#tools][#tests][fix] 2026-12-11 16:59 · Antigravity · 发布v0.4.1：修复upgrade_project偏移量/FROM/占位符、governance行级校验与task_ctl glob匹配
-- [C][#arch][#docs][refine] 2026-12-11 16:17 · Antigravity · 将模板仓库更名为 agent-workspace-kit
 
-> 统计：总计 47 条（M=19, C=28）。
+> 统计：总计 50 条（M=19, C=31）。

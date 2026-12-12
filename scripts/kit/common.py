@@ -142,31 +142,11 @@ def parse_base_image(compose_path: Path | None = None) -> str:
     target = compose_path or (TEMPLATE_DIR / COMPOSE_REL)
     if not target.is_file():
         return "common-ai-base:0.6"
-    lines = target.read_text(encoding="utf-8").splitlines()
-    in_base = False
-    base_indent = 0
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if not in_base:
-            if re.match(r"^\s*base-image:\s*(?:#.*)?$", line):
-                in_base = True
-                base_indent = indent
-            continue
-        if indent <= base_indent:
-            break
-        m_img = re.match(r"^\s*image:\s*(\S+)", line)
-        if m_img:
-            img = m_img.group(1).strip().strip("'\"")
-            if img:
-                return img
-    return "common-ai-base:0.6"
+    return str(get_plugin_runtime().parse_default_base_image_from_compose(target.read_text(encoding="utf-8-sig")))
 
 
 def parse_kit_version() -> str:
-    txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
+    txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8-sig")
     m = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", txt)
     if not m:
         raise RuntimeError("无法从 template/AGENTS.md 文首解析模板基线版本号")
@@ -250,7 +230,7 @@ def get_kit_source(repo_root: Path | None = None) -> str:
 
 
 def normalize_compose_for_hash(text: str) -> str:
-    """将 .docker/compose.yml 中的 # KIT:PLUGINS-INCLUDE 区块归一为空标记（委托单源 _plugin_runtime）。"""
+    """将 .docker/compose.yml 中的插件受管区块（# KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES）归一为空标记（委托单源 _plugin_runtime）。"""
     return str(get_plugin_runtime().normalize_compose_for_hash(text))
 
 
@@ -266,9 +246,9 @@ def sha256_file(path: Path) -> str:
 
 
 def sha256_managed_file(path: Path, rel: str) -> str:
-    """计算受管文件哈希（对 .docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE 区块）。"""
+    """计算受管文件哈希（对 .docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块）。"""
     if rel == COMPOSE_REL:
-        return sha256_text(normalize_compose_for_hash(path.read_text(encoding="utf-8")))
+        return sha256_text(normalize_compose_for_hash(path.read_text(encoding="utf-8-sig")))
     return sha256_file(path)
 
 
@@ -357,7 +337,7 @@ def write_devcontainer_file(dest: Path, project_title: str) -> Path:
 def append_lines(path: Path, lines: list[str]) -> list[str]:
     if not lines:
         return []
-    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    old = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
     existing_set = {l.strip() for l in old.splitlines() if l.strip()}
     to_add = [l for l in lines if not l.strip() or l.strip() not in existing_set]
     if not any(l.strip() for l in to_add):
@@ -385,7 +365,7 @@ def build_manifest(
     applied_migrations: list[str] | None = None,
     kit_source: str | None = None,
 ) -> dict:
-    agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8")
+    agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8-sig")
     pa = extract_part_a(agents_txt)
     part_a_hash = sha256_text(pa[0]) if pa else ""
     sec0_hash = sha256_text(extract_sec0_normalized(agents_txt))

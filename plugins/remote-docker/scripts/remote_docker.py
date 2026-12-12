@@ -355,10 +355,17 @@ def _cmd_run_bg(args: argparse.Namespace) -> int:
     exit_path = f"{job_dir}/{job}.exit"
     inner_exec = " ".join(shlex.quote(a) for a in cmd_args)
     runner_sh = f"{inner_exec}; printf '%s\\n' \"$?\" > {shlex.quote(exit_path)}"
+    q_runner = shlex.quote(runner_sh)
+    q_log = shlex.quote(log_path)
+    q_pid = shlex.quote(pid_path)
+    q_exit = shlex.quote(exit_path)
     inner_sh = (
-        f"mkdir -p {job_dir} && rm -f {shlex.quote(exit_path)} && "
-        f"nohup sh -c {shlex.quote(runner_sh)} > {shlex.quote(log_path)} 2>&1 < /dev/null & "
-        f"pid=$!; printf '%s\\n' \"$pid\" > {shlex.quote(pid_path)}; echo \"$pid\""
+        f"mkdir -p {job_dir} && rm -f {q_exit} && "
+        f"{{ if command -v setsid >/dev/null 2>&1; then "
+        f"nohup setsid sh -c {q_runner} > {q_log} 2>&1 < /dev/null & "
+        f"else "
+        f"nohup sh -c {q_runner} > {q_log} 2>&1 < /dev/null & "
+        f"fi; pid=$!; printf '%s\\n' \"$pid\" > {q_pid}; echo \"$pid\"; }}"
     )
     q_dir = shlex.quote(cfg.project_dir)
     q_compose = shlex.quote(cfg.compose_file)
@@ -429,10 +436,11 @@ def _cmd_kill(args: argparse.Namespace) -> int:
         f'if [ ! -f "$pf" ]; then echo "[FAIL] 未找到后台任务 PID 文件: {job}" >&2; exit 1; fi; '
         'pid=$(cat "$pf" 2>/dev/null | tr -d "[:space:]"); '
         'if [ -z "$pid" ]; then echo "[FAIL] PID 文件为空" >&2; exit 1; fi; '
-        'if ! kill -0 "$pid" 2>/dev/null; then '
+        'if ! kill -0 -- -"$pid" 2>/dev/null && ! kill -0 -"$pid" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null; then '
         f'  echo "[INFO] 后台任务 {job} (pid=$pid) 已结束"; exit 0; '
         'fi; '
-        f'kill -s {sig} "$pid" && echo "[OK] 已向后台任务 {job} (pid=$pid) 发送 SIG{sig}"'
+        f'{{ kill -s {sig} -- -"$pid" 2>/dev/null || kill -s {sig} -"$pid" 2>/dev/null || kill -s {sig} "$pid"; }} '
+        f'&& echo "[OK] 已向后台任务 {job} (pid=$pid) 发送 SIG{sig}"'
     )
     q_dir = shlex.quote(cfg.project_dir)
     q_compose = shlex.quote(cfg.compose_file)

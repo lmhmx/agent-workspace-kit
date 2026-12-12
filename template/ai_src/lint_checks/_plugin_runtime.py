@@ -15,6 +15,7 @@ from typing import Any, Callable, Mapping
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 LOG_TAG_RE = re.compile(r"^[a-z0-9_-]+$")
+DOCKER_IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{0,127}$")
 HOOK_EVENTS: tuple[str, ...] = ("session-start", "pre-edit", "pre-bash", "stop")
 
 COMPOSE_REL = ".docker/compose.yml"
@@ -50,6 +51,18 @@ PLUGINS_INCLUDE_BEGIN = "# KIT:PLUGINS-INCLUDE BEGIN"
 PLUGINS_INCLUDE_END = "# KIT:PLUGINS-INCLUDE END"
 PLUGINS_INCLUDE_RE = re.compile(
     r"# KIT:PLUGINS-INCLUDE BEGIN\r?\n.*?# KIT:PLUGINS-INCLUDE END",
+    re.DOTALL,
+)
+BOX_BASE_IMAGE_BEGIN = "# KIT:BOX-BASE-IMAGE BEGIN"
+BOX_BASE_IMAGE_END = "# KIT:BOX-BASE-IMAGE END"
+BOX_BASE_IMAGE_RE = re.compile(
+    r"([ \t]*)# KIT:BOX-BASE-IMAGE BEGIN\r?\n.*?# KIT:BOX-BASE-IMAGE END",
+    re.DOTALL,
+)
+BOX_VOLUMES_BEGIN = "# KIT:BOX-VOLUMES BEGIN"
+BOX_VOLUMES_END = "# KIT:BOX-VOLUMES END"
+BOX_VOLUMES_RE = re.compile(
+    r"([ \t]*)# KIT:BOX-VOLUMES BEGIN\r?\n.*?# KIT:BOX-VOLUMES END",
     re.DOTALL,
 )
 GITIGNORE_PLUGINS_BEGIN = "# KIT:PLUGINS-GITIGNORE BEGIN"
@@ -101,12 +114,21 @@ def sha256_dir(plugin_dir: Path) -> str:
 
 
 def normalize_compose_for_hash(text: str) -> str:
-    """将 .docker/compose.yml 的 # KIT:PLUGINS-INCLUDE 区块归一为空标记对，避免 sync_plugins 触发误报漂移。"""
-    norm = text.replace("\r\n", "\n")
-    return PLUGINS_INCLUDE_RE.sub(
+    """将 .docker/compose.yml 中的插件受管区块归一为空标记对，避免 sync_plugins 触发误报漂移。"""
+    norm = text.lstrip("\ufeff").replace("\r\n", "\n")
+    norm = PLUGINS_INCLUDE_RE.sub(
         f"{PLUGINS_INCLUDE_BEGIN}\n{PLUGINS_INCLUDE_END}",
         norm,
     )
+    norm = BOX_BASE_IMAGE_RE.sub(
+        lambda m: f"{m.group(1)}{BOX_BASE_IMAGE_BEGIN}\n{m.group(1)}{BOX_BASE_IMAGE_END}",
+        norm,
+    )
+    norm = BOX_VOLUMES_RE.sub(
+        lambda m: f"{m.group(1)}{BOX_VOLUMES_BEGIN}\n{m.group(1)}{BOX_VOLUMES_END}",
+        norm,
+    )
+    return norm
 
 
 def parse_kit_version_from_agents(agents_text: str) -> str | None:
@@ -543,6 +565,11 @@ def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], err
                         elif ftarget is None or not ftarget.is_file():
                             errs.append(f"contributions.docker.{fkey} 文件不存在: {docker_cfg[fkey]!r}")
 
+            if "base_image" in docker_cfg and docker_cfg["base_image"] is not None:
+                bimg = docker_cfg["base_image"]
+                if not isinstance(bimg, str) or not DOCKER_IMAGE_RE.match(bimg.strip()):
+                    errs.append(f"contributions.docker.base_image 必须为合法镜像标签名: {bimg!r}")
+
             if "compose_file" in docker_cfg and docker_cfg["compose_file"] is not None:
                 ftarget, ferr = resolve_within_dir(
                     plugin_dir, docker_cfg["compose_file"], "contributions.docker.compose_file"
@@ -552,8 +579,27 @@ def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], err
                 elif ftarget is None or not ftarget.is_file():
                     errs.append(f"contributions.docker.compose_file 文件不存在: {docker_cfg['compose_file']!r}")
 
+            empty_fonts_ok = False
+            has_empty_fonts_cfg = "empty_fonts_dir" in docker_cfg and docker_cfg["empty_fonts_dir"] is not None
+            if has_empty_fonts_cfg:
+                efdir, eferr = resolve_within_dir(
+                    plugin_dir, docker_cfg["empty_fonts_dir"], "contributions.docker.empty_fonts_dir"
+                )
+                if eferr:
+                    errs.append(eferr)
+                elif efdir is None or not efdir.is_dir():
+                    errs.append(f"contributions.docker.empty_fonts_dir 目录不存在: {docker_cfg['empty_fonts_dir']!r}")
+                else:
+                    empty_fonts_ok = True
+
             if "needs_host_fonts" in docker_cfg and not isinstance(docker_cfg["needs_host_fonts"], bool):
                 errs.append("contributions.docker.needs_host_fonts 必须为布尔值")
+            elif docker_cfg.get("needs_host_fonts") is True:
+                if not empty_fonts_ok and not has_empty_fonts_cfg and not (plugin_dir / "docker" / "empty_fonts").is_dir():
+                    errs.append(
+                        "contributions.docker.needs_host_fonts 为 true 时必须声明有效的 empty_fonts_dir"
+                        "（或提供 docker/empty_fonts 目录）作为无宿主机字体时的只读挂载回退目录"
+                    )
 
     seeds = contributions.get("workspace_seeds")
     if seeds is not None:
@@ -623,6 +669,7 @@ def check_plugin_conflicts(plugins: list[tuple[str, Path, dict[str, Any]]]) -> l
     seen_checks: dict[str, str] = {}
     seen_seeds: dict[str, str] = {}
     seen_services: dict[str, str] = {}
+    seen_base_image: tuple[str, str] | None = None
 
     for pid, pdir, pdata in plugins:
         if pid in seen_ids:
@@ -664,7 +711,18 @@ def check_plugin_conflicts(plugins: list[tuple[str, Path, dict[str, Any]]]) -> l
                     else:
                         seen_seeds[norm_dst] = pid
 
-        cfile_rel = (contrib.get("docker") or {}).get("compose_file")
+        docker_cfg = contrib.get("docker") or {}
+        bimg = docker_cfg.get("base_image")
+        if isinstance(bimg, str) and bimg.strip():
+            bimg_s = bimg.strip()
+            if seen_base_image is None:
+                seen_base_image = (pid, bimg_s)
+            elif seen_base_image[1] != bimg_s:
+                errs.append(
+                    f"插件基础镜像 base_image 冲突: {seen_base_image[0]} ({seen_base_image[1]}) vs {pid} ({bimg_s})"
+                )
+
+        cfile_rel = docker_cfg.get("compose_file")
         if isinstance(cfile_rel, str) and cfile_rel.strip():
             cpath, cferr = resolve_within_dir(pdir, cfile_rel, "contributions.docker.compose_file")
             if not cferr and cpath is not None:
@@ -739,6 +797,97 @@ def render_compose_plugins_include(
     return f"{PLUGINS_INCLUDE_BEGIN}\n{PLUGINS_INCLUDE_END}"
 
 
+def parse_default_base_image_from_compose(compose_text: str) -> str:
+    """从 .docker/compose.yml 的 base-image 服务读取默认基础镜像名（找不到时回退 common-ai-base:0.6）。"""
+    in_base = False
+    base_indent = 0
+    for line in compose_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if not in_base:
+            if re.match(r"^\s*base-image:\s*(?:#.*)?$", line):
+                in_base = True
+                base_indent = indent
+            continue
+        if indent <= base_indent:
+            break
+        m_img = re.match(r"^\s*image:\s*(\S+)", line)
+        if m_img:
+            img = m_img.group(1).strip().strip("'\"")
+            if img:
+                return img
+    return "common-ai-base:0.6"
+
+
+def expected_box_base_image(
+    valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
+    default_base_image: str,
+) -> str:
+    """返回单容器 box 应使用的基础镜像（若插件声明 contributions.docker.base_image 则自动切换，否则用默认底座镜像）。"""
+    for _, (_, pdata) in sorted(valid_plugins.items()):
+        bimg = ((pdata.get("contributions") or {}).get("docker") or {}).get("base_image")
+        if isinstance(bimg, str) and bimg.strip():
+            return bimg.strip()
+    return default_base_image
+
+
+def expected_box_volumes(
+    valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
+) -> list[str]:
+    """返回单容器 box 需追加的只读卷挂载（如已安装插件声明 needs_host_fonts 时的宿主机字体挂载）。"""
+    for pid, (pdir, pdata) in sorted(valid_plugins.items()):
+        docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
+        if not isinstance(docker_cfg, dict) or not docker_cfg.get("needs_host_fonts"):
+            continue
+        fallback = ""
+        raw_ef = docker_cfg.get("empty_fonts_dir")
+        if isinstance(raw_ef, str) and raw_ef.strip():
+            ef_path, ef_err = resolve_within_dir(pdir, raw_ef, "contributions.docker.empty_fonts_dir")
+            if not ef_err and ef_path is not None and ef_path.is_dir():
+                norm_ef, _ = safe_rel_posix(raw_ef, "contributions.docker.empty_fonts_dir")
+                if norm_ef:
+                    fallback = f"../ai_plugins/{pid}/{norm_ef}"
+        if not fallback and (pdir / "docker" / "empty_fonts").is_dir():
+            fallback = f"../ai_plugins/{pid}/docker/empty_fonts"
+        if fallback:
+            return [f"${{HOST_FONTS_DIR:-{fallback}}}:/usr/local/share/fonts/hostfonts:ro"]
+    return []
+
+
+def check_compose_plugin_markers(
+    compose_text: str,
+    valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
+) -> list[str]:
+    """检查 .docker/compose.yml 是否缺失已安装插件所需的托管区块标记。"""
+    norm = compose_text.replace("\r\n", "\n")
+    missing: list[str] = []
+    base_image_plugins: list[str] = []
+    host_fonts_plugins: list[str] = []
+    for pid, (_, pdata) in sorted(valid_plugins.items()):
+        docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
+        if not isinstance(docker_cfg, dict):
+            continue
+        bimg = docker_cfg.get("base_image")
+        if isinstance(bimg, str) and bimg.strip():
+            base_image_plugins.append(pid)
+        if docker_cfg.get("needs_host_fonts") is True:
+            host_fonts_plugins.append(pid)
+
+    if base_image_plugins and BOX_BASE_IMAGE_RE.search(norm) is None:
+        missing.append(
+            f"{COMPOSE_REL} 缺少 # KIT:BOX-BASE-IMAGE BEGIN/END 标记区块，"
+            f"无法为插件 {base_image_plugins} 切换 box 基础镜像（请运行 awkit upgrade 或手动恢复标记）"
+        )
+    if host_fonts_plugins and BOX_VOLUMES_RE.search(norm) is None:
+        missing.append(
+            f"{COMPOSE_REL} 缺少 # KIT:BOX-VOLUMES BEGIN/END 标记区块，"
+            f"无法为插件 {host_fonts_plugins} 挂载宿主机字体卷（请运行 awkit upgrade 或手动恢复标记）"
+        )
+    return missing
+
+
 def apply_compose_plugins_include(
     compose_text: str,
     plugins_map: dict[str, tuple[Path, dict[str, Any]]] | list[str],
@@ -749,6 +898,47 @@ def apply_compose_plugins_include(
         return PLUGINS_INCLUDE_RE.sub(lambda _m: block, norm, count=1)
     if "include:" in block:
         return block + "\n\n" + norm
+    return norm
+
+
+def apply_compose_plugin_blocks(
+    compose_text: str,
+    valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
+    *,
+    default_base_image: str | None = None,
+) -> str:
+    """统一同步 .docker/compose.yml 中的 # KIT:PLUGINS-INCLUDE、# KIT:BOX-BASE-IMAGE 与 # KIT:BOX-VOLUMES 区块。"""
+    norm = apply_compose_plugins_include(compose_text, expected_plugin_compose_includes(valid_plugins))
+    def_img = default_base_image or parse_default_base_image_from_compose(norm)
+    box_img = expected_box_base_image(valid_plugins, def_img)
+    if BOX_BASE_IMAGE_RE.search(norm):
+        norm = BOX_BASE_IMAGE_RE.sub(
+            lambda m: (
+                f"{m.group(1)}{BOX_BASE_IMAGE_BEGIN}\n"
+                f"{m.group(1)}BASE_IMAGE: {box_img}\n"
+                f"{m.group(1)}{BOX_BASE_IMAGE_END}"
+            ),
+            norm,
+            count=1,
+        )
+    vols = expected_box_volumes(valid_plugins)
+    if BOX_VOLUMES_RE.search(norm):
+        if vols:
+            norm = BOX_VOLUMES_RE.sub(
+                lambda m: (
+                    f"{m.group(1)}{BOX_VOLUMES_BEGIN}\n"
+                    + "\n".join(f"{m.group(1)}- {v}" for v in vols)
+                    + f"\n{m.group(1)}{BOX_VOLUMES_END}"
+                ),
+                norm,
+                count=1,
+            )
+        else:
+            norm = BOX_VOLUMES_RE.sub(
+                lambda m: f"{m.group(1)}{BOX_VOLUMES_BEGIN}\n{m.group(1)}{BOX_VOLUMES_END}",
+                norm,
+                count=1,
+            )
     return norm
 
 
@@ -813,8 +1003,30 @@ def _is_raw_template_root(root: Path) -> bool:
 
 
 def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any]:
-    """宿主机插件同步：技能薄存根、.docker/compose.yml include 区块、缺失工作区种子、日志标签合并与 .docker/.env 同步。"""
+    """宿主机插件同步：技能薄存根、.docker/compose.yml 插件编排区块、缺失工作区种子、日志标签合并与 .docker/.env 同步。"""
     valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_version)
+    conflict_errs = check_plugin_conflicts(
+        [(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_plugins.items())]
+    )
+    if plugin_errors or conflict_errs:
+        early_errors: dict[str, list[str]] = dict(plugin_errors)
+        if conflict_errs:
+            early_errors["_conflicts"] = conflict_errs
+        return {
+            "ok": False,
+            "plugins": sorted(valid_plugins.keys()),
+            "errors": early_errors,
+            "skills_written": [],
+            "skills_removed": [],
+            "compose_updated": False,
+            "compose_includes": [],
+            "box_base_image": "",
+            "gitignore_updated": False,
+            "seeds_copied": [],
+            "log_tags_added": [],
+            "docker_env_updated": False,
+        }
+
     skills_written: list[str] = []
     skills_removed: list[str] = []
     seeds_copied: list[str] = []
@@ -851,12 +1063,15 @@ def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any
         _rmdir_if_empty(skills_root)
         _rmdir_if_empty(root / ".agents")
 
-    # 2. Sync .docker/compose.yml # KIT:PLUGINS-INCLUDE block
+    # 2. Sync .docker/compose.yml plugin blocks (# KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES)
     include_paths = expected_plugin_compose_includes(valid_plugins)
     compose_path = root / COMPOSE_REL
+    box_base_image = ""
     if compose_path.is_file():
-        old_compose = compose_path.read_text(encoding="utf-8")
-        new_compose = apply_compose_plugins_include(old_compose, include_paths)
+        old_compose = compose_path.read_text(encoding="utf-8-sig")
+        extra_errors.extend(check_compose_plugin_markers(old_compose, valid_plugins))
+        box_base_image = expected_box_base_image(valid_plugins, parse_default_base_image_from_compose(old_compose))
+        new_compose = apply_compose_plugin_blocks(old_compose, valid_plugins)
         if old_compose.replace("\r\n", "\n") != new_compose:
             compose_path.write_text(new_compose, encoding="utf-8", newline="\n")
             compose_updated = True
@@ -961,6 +1176,7 @@ def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any
         "skills_removed": skills_removed,
         "compose_updated": compose_updated,
         "compose_includes": include_paths,
+        "box_base_image": box_base_image,
         "gitignore_updated": gitignore_updated,
         "seeds_copied": seeds_copied,
         "log_tags_added": log_tags_added,
@@ -969,7 +1185,7 @@ def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any
 
 
 def check_plugins_sync_status(root: Path, *, kit_version: str | None = None) -> list[str]:
-    """检查插件技能薄存根与 .docker/compose.yml include 区块是否与 ai_plugins/ 同步，返回漂移告警列表。"""
+    """检查插件技能薄存根与 .docker/compose.yml 插件编排区块是否与 ai_plugins/ 同步，返回漂移告警列表。"""
     valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_version)
     warnings: list[str] = []
 
@@ -1010,12 +1226,12 @@ def check_plugins_sync_status(root: Path, *, kit_version: str | None = None) -> 
 
     compose_path = root / COMPOSE_REL
     if compose_path.is_file():
-        include_paths = expected_plugin_compose_includes(valid_plugins)
-        actual_compose = compose_path.read_text(encoding="utf-8").replace("\r\n", "\n")
-        expected_compose = apply_compose_plugins_include(actual_compose, include_paths)
+        actual_compose = compose_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        warnings.extend(check_compose_plugin_markers(actual_compose, valid_plugins))
+        expected_compose = apply_compose_plugin_blocks(actual_compose, valid_plugins)
         if actual_compose != expected_compose:
             warnings.append(
-                f"{COMPOSE_REL} 插件 include 区块未同步（请运行 python ai_src/lint.py --sync-plugins）"
+                f"{COMPOSE_REL} 插件编排区块未同步（请运行 python ai_src/lint.py --sync-plugins）"
             )
 
     gi_path = root / ".gitignore"

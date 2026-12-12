@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """将 .docx / .pptx / .pdf 渲染为逐页 PNG 预览图，便于视觉核查排版。
 
-用法（在 report 侧车容器内执行）：
-    docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/render_preview.py deliverables/report.docx
-    docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/render_preview.py deliverables/slides.pptx --dpi 150
+用法（在 box 容器内执行）：
+    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/render_preview.py deliverables/report.docx
+    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/render_preview.py deliverables/slides.pptx --dpi 150
 """
 from __future__ import annotations
 
@@ -15,12 +15,23 @@ import tempfile
 from pathlib import Path
 
 
+_ROOT_MARKERS = ("ai_src", "ai_docs", ".docker", "ai_plugins")
+
+
+def _is_project_root(cand: Path) -> bool:
+    return (cand / "AGENTS.md").is_file() and any((cand / m).is_dir() for m in _ROOT_MARKERS)
+
+
 def _resolve_project_root(hint_path: Path | None = None) -> Path:
+    fallback_agents: Path | None = None
     if hint_path is not None:
-        cur = hint_path.resolve().parent
+        resolved_hint = hint_path.resolve()
+        cur = resolved_hint if resolved_hint.is_dir() else resolved_hint.parent
         for cand in (cur, *cur.parents):
-            if (cand / "AGENTS.md").is_file():
+            if _is_project_root(cand):
                 return cand
+            if (cand / "AGENTS.md").is_file() and fallback_agents is None:
+                fallback_agents = cand
     resolved = Path(__file__).resolve()
     if len(resolved.parents) >= 4 and resolved.parents[2].name == "ai_plugins":
         cand = resolved.parents[3]
@@ -28,8 +39,12 @@ def _resolve_project_root(hint_path: Path | None = None) -> Path:
             return cand
     cwd = Path.cwd().resolve()
     for cand in (cwd, *cwd.parents):
-        if (cand / "AGENTS.md").is_file():
+        if _is_project_root(cand):
             return cand
+        if (cand / "AGENTS.md").is_file() and fallback_agents is None:
+            fallback_agents = cand
+    if fallback_agents is not None:
+        return fallback_agents
     return cwd
 
 

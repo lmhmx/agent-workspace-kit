@@ -31,42 +31,44 @@
         "scenario": "生成可视化 Word 样式模板",
         "script": "scripts/docx_template.py",
         "summary": "一键生成含全部 Pandoc 样式示范的 `样式模板.docx`，供在 Word 中直观调样式（纯标准库）",
-        "usage": "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/docx_template.py"
+        "usage": "docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/docx_template.py"
       },
       {
         "scenario": "LaTeX 编译为 Word（含可选 PDF）",
         "script": "scripts/tex_to_docx.py",
         "summary": "Pandoc + 中文编号 Lua filter 转换，并串接 OOXML 精修与审计（容器内 pandoc）",
-        "usage": "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex"
+        "usage": "docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex"
       },
       {
         "scenario": "对已有 Word 执行 OOXML 精修",
         "script": "scripts/docx_polish.py",
         "summary": "公式居中右编号、表头加粗、补框线、分节页码、清理 U+200B 与子元素排序（纯标准库）",
-        "usage": "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/docx_polish.py deliverables/raw.docx -o deliverables/out.docx"
+        "usage": "docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/docx_polish.py deliverables/raw.docx -o deliverables/out.docx"
       },
       {
         "scenario": "校验 Word 模板与 OOXML 合规",
         "script": "scripts/docx_ooxml.py",
         "summary": "检查样式模板缺失项，或审计 `.docx` 子元素顺序与 `tblW` 属性（纯标准库）",
-        "usage": "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/docx_ooxml.py audit deliverables/out.docx"
+        "usage": "docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/docx_ooxml.py audit deliverables/out.docx"
       },
       {
         "scenario": "生成 PPT 原生可编辑公式",
         "script": "scripts/latex_to_omml.py",
         "summary": "将 LaTeX 数学式转为 PowerPoint 原生 OMML 节点（基于容器内 pandoc）",
-        "usage": "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/latex_to_omml.py --latex \"E = mc^2\""
+        "usage": "docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/latex_to_omml.py --latex \"E = mc^2\""
       },
       {
         "scenario": "导出文档逐页 PNG 抽检",
         "script": "scripts/render_preview.py",
         "summary": "将 `.docx`/`.pptx`/`.pdf` 转为逐页 PNG 供视觉核验（LibreOffice + pdftoppm）",
-        "usage": "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/render_preview.py deliverables/out.docx"
+        "usage": "docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/render_preview.py deliverables/out.docx"
       }
     ],
     "docker": {
+      "base_image": "common-ai-report:0.6",
       "compose_file": "compose.plugin.yml",
-      "needs_host_fonts": true
+      "needs_host_fonts": true,
+      "empty_fonts_dir": "docker/empty_fonts"
     },
     "workspace_seeds": {
       "specs/specification-技术报告写作与自检规范.md": "ai_docs/topics/specification-技术报告写作与自检规范.md"
