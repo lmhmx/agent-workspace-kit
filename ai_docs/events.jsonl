@@ -43,3 +43,5 @@
 {"ts": "2026-12-12 17:07", "level": "M", "action": "breaking", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "发布 v0.6.0：VS Code 风格自包含插件体系、零侵入核心与移除 parallel、Docker 分层与 sidecar、插件钩子总线及 awkit plugin CLI", "refs": ["D019"]}
 {"ts": "2026-12-12 17:44", "level": "C", "action": "refine", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "v0.6.0 精修：3文件干净根目录(.docker/)、底座 hook_bus、单源 _plugin_runtime 与 plugin new 脚手架", "refs": ["D020"]}
 {"ts": "2026-12-12 18:08", "level": "C", "action": "feat", "tags": ["docker", "tools"], "tool": "Antigravity", "summary": "新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker", "refs": ["D021"]}
+{"ts": "2026-12-12 19:14", "level": "C", "action": "refine", "tags": ["rules", "docker"], "tool": "Antigravity", "summary": "解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example", "refs": ["D022"]}
+{"ts": "2026-12-12 19:54", "level": "C", "action": "refine", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配", "refs": ["D023"]}

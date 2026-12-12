@@ -7,7 +7,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import platform
 import re
 import subprocess
 import sys
@@ -15,7 +14,6 @@ import urllib.parse
 from datetime import timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Callable, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 TEMPLATE_DIR = REPO_ROOT / "template"
@@ -34,12 +32,11 @@ GITKEEP_DIRS = tuple(d for d in STANDARD_DIRS if d != ".ai-tmp")
 
 MANIFEST_REL = "ai_docs/.kit-manifest.json"
 DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
-COMPOSE_REL = ".docker/compose.yml"
-DOCKER_ENV_REL = ".docker/.env"
 
 BASE_MANAGED_FILES: tuple[str, ...] = (
     "ai_src/lint.py",
     "ai_src/hook_bus.py",
+    "ai_src/hook_utils.py",
     "ai_src/lint_checks/__init__.py",
     "ai_src/lint_checks/_plugin_runtime.py",
     "ai_src/lint_checks/check_governance.py",
@@ -74,8 +71,6 @@ TOOLS_MANAGED_RE = re.compile(
     r"(<!--\s*KIT:TOOLS-MANAGED BEGIN\s*-->.*?<!--\s*KIT:TOOLS-MANAGED END\s*-->)",
     re.DOTALL,
 )
-PLUGINS_INCLUDE_BEGIN = "# KIT:PLUGINS-INCLUDE BEGIN"
-PLUGINS_INCLUDE_END = "# KIT:PLUGINS-INCLUDE END"
 _SCP_REMOTE_RE = re.compile(
     r"^(?P<user>[^/@:\s]+)(?::(?P<password>[^/@\s]*))?@(?P<host>[A-Za-z0-9._-]+):(?P<path>[^\s]+)$"
 )
@@ -100,6 +95,31 @@ def get_plugin_runtime() -> ModuleType:
     spec.loader.exec_module(mod)
     _PLUGIN_RUNTIME_CACHE = (runtime_path, mod)
     return mod
+
+
+# 直接委托单源 _plugin_runtime.py 的路径常量与 .docker/.env 就地读写工具（零重复实现）
+_plugin_runtime: ModuleType = get_plugin_runtime()
+
+COMPOSE_REL: str = _plugin_runtime.COMPOSE_REL
+DOCKER_ENV_REL: str = _plugin_runtime.DOCKER_ENV_REL
+DOCKER_ENV_AUTO_MARKER: str = _plugin_runtime.DOCKER_ENV_AUTO_MARKER
+DOCKER_ENV_TEMPLATE: str = _plugin_runtime.DOCKER_ENV_TEMPLATE
+PLUGINS_INCLUDE_BEGIN: str = _plugin_runtime.PLUGINS_INCLUDE_BEGIN
+PLUGINS_INCLUDE_END: str = _plugin_runtime.PLUGINS_INCLUDE_END
+GITIGNORE_PLUGINS_BEGIN: str = _plugin_runtime.GITIGNORE_PLUGINS_BEGIN
+GITIGNORE_PLUGINS_END: str = _plugin_runtime.GITIGNORE_PLUGINS_END
+
+detect_host_fonts_dir = _plugin_runtime.detect_host_fonts_dir
+detect_host_uid_gid = _plugin_runtime.detect_host_uid_gid
+parse_env_text = _plugin_runtime.parse_env_text
+read_docker_env = _plugin_runtime.read_docker_env
+render_docker_env_text = _plugin_runtime.render_docker_env_text
+write_docker_env = _plugin_runtime.write_docker_env
+render_gitignore_plugins_block = _plugin_runtime.render_gitignore_plugins_block
+apply_gitignore_plugins_block = _plugin_runtime.apply_gitignore_plugins_block
+
+read_root_env = read_docker_env
+write_root_env = write_docker_env
 
 
 def configure_stdio() -> None:
@@ -143,94 +163,6 @@ def parse_base_image(compose_path: Path | None = None) -> str:
             if img:
                 return img
     return "common-ai-base:0.6"
-
-
-def detect_host_fonts_dir(
-    system: str | None = None,
-    env: Mapping[str, str] | None = None,
-    exists_fn: Callable[[str], bool] | None = None,
-) -> str:
-    """自动探测宿主机字体目录；未命中时返回空串（由 compose.plugin.yml 回退内置空字体目录）。"""
-    sys_name = system or platform.system()
-    env_map = env if env is not None else os.environ
-    exists = exists_fn or (lambda p: Path(p).is_dir())
-
-    candidates: list[str] = []
-    if sys_name == "Windows":
-        win_dir = env_map.get("WINDIR", "C:/Windows").replace("\\", "/").rstrip("/")
-        candidates.extend([f"{win_dir}/Fonts", "C:/Windows/Fonts"])
-    elif sys_name == "Darwin":
-        candidates.extend(["/Library/Fonts", "/System/Library/Fonts"])
-    elif sys_name == "Linux":
-        candidates.extend(["/mnt/c/Windows/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"])
-
-    seen: set[str] = set()
-    for cand in candidates:
-        if cand in seen:
-            continue
-        seen.add(cand)
-        if exists(cand):
-            return cand
-    return ""
-
-
-def detect_host_uid_gid(system: str | None = None) -> tuple[int, int]:
-    """在 Linux / macOS 宿主机探测当前 UID/GID，避免容器产物变成 root 属主；Windows 返回 (0, 0)。"""
-    sys_name = system or platform.system()
-    if sys_name in ("Linux", "Darwin") and hasattr(os, "getuid") and hasattr(os, "getgid"):
-        return int(os.getuid()), int(os.getgid())
-    return 0, 0
-
-
-def parse_env_text(text: str) -> dict[str, str]:
-    """解析 .env 文本中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
-    result: dict[str, str] = {}
-    for raw in text.lstrip("\ufeff").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
-            v = v[1:-1]
-        result[k] = v
-    return result
-
-
-def read_docker_env(root: Path) -> dict[str, str]:
-    """读取项目 .docker/.env 中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
-    env_path = root / DOCKER_ENV_REL
-    if not env_path.is_file():
-        return {}
-    return parse_env_text(env_path.read_text(encoding="utf-8-sig"))
-
-
-def write_docker_env(
-    root: Path,
-    fonts_dir: str | None = None,
-    uid_gid: tuple[int, int] | None = None,
-) -> Path:
-    """将自动探测变量合并写入项目 .docker/.env，保留用户手动配置的已有键。"""
-    env_path = root / DOCKER_ENV_REL
-    env_path.parent.mkdir(parents=True, exist_ok=True)
-    data = read_docker_env(root)
-    if fonts_dir is not None:
-        if fonts_dir:
-            data["HOST_FONTS_DIR"] = fonts_dir
-        else:
-            data.pop("HOST_FONTS_DIR", None)
-    if uid_gid is not None:
-        data["HOST_UID"] = str(uid_gid[0])
-        data["HOST_GID"] = str(uid_gid[1])
-    lines = ["# AUTO-GENERATED/UPDATED by awkit (machine-local, gitignored)"]
-    for k, v in data.items():
-        lines.append(f"{k}={v}")
-    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    return env_path
-
-
-read_root_env = read_docker_env
-write_root_env = write_docker_env
 
 
 def parse_kit_version() -> str:

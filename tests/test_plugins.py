@@ -253,6 +253,35 @@ class PluginsTests(unittest.TestCase):
             )
             self.assertTrue(any("box" in c for c in resv_conflicts), msg=resv_conflicts)
 
+            # 5) on_demand 契约校验：与 enable 重叠、声明 governance、缺 dir 均阻断
+            d_bad_od = tmp_dir / "bad-od"
+            (d_bad_od / "checks").mkdir(parents=True)
+            (d_bad_od / "SKILL.md").write_text("---\nname: bad-od\ndescription: x\n---\n", encoding="utf-8")
+            (d_bad_od / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "bad-od",
+                        "name": "Bad OnDemand",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.6.0",
+                        "description": "test",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {
+                            "checks": {
+                                "dir": "checks",
+                                "enable": ["dup"],
+                                "on_demand": ["dup", "governance"],
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _, od_errs = kit_plugins.validate_plugin_dir(d_bad_od)
+            self.assertTrue(any("重复" in e for e in od_errs), msg=od_errs)
+            self.assertTrue(any("governance" in e for e in od_errs), msg=od_errs)
+
     def test_sci_compute_and_changelog_plugin_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "sci_cl_proj"
@@ -350,10 +379,20 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(_run([sys.executable, str(guard_p), "--root", str(empty_dir), "session-start", "--format", "text"]).returncode, 0)
             self.assertEqual(_run([sys.executable, str(bus_p), "session-start", "--root", str(empty_dir), "--format", "text"]).returncode, 0)
 
-            # 2) pre-edit 经由 hook_bus.py 调度 agent-hooks 阻断（.kit-manifest.json、Part A、非法 JSON）与放行（Part B、空 stdin）
-            blk_m = _run([sys.executable, str(bus_p), "pre-edit", "--path", "ai_docs/.kit-manifest.json"], cwd=proj)
-            self.assertEqual(blk_m.returncode, 2)
-            self.assertIn("[BLOCK]", blk_m.stderr)
+            # 2) pre-edit 经由 hook_bus.py 调度 agent-hooks 阻断（.kit-manifest.json、.docker/.env、受管核心/内置插件、Part A、[U] 人类条目、非法 JSON）与放行（Part B、空 stdin）
+            for protected_rel in (
+                "ai_docs/.kit-manifest.json",
+                ".docker/.env",
+                ".env",
+                "ai_src/hook_bus.py",
+                "ai_src/hook_utils.py",
+                "ai_src/lint.py",
+                ".docker/compose.yml",
+                "ai_plugins/agent-hooks/scripts/hook_guard.py",
+            ):
+                blk_p = _run([sys.executable, str(bus_p), "pre-edit", "--path", protected_rel], cwd=proj)
+                self.assertEqual(blk_p.returncode, 2, msg=f"pre-edit 应阻断受保护路径 {protected_rel}: {blk_p.stdout}\n{blk_p.stderr}")
+                self.assertIn("[BLOCK]", blk_p.stderr)
 
             ok_b = _run(
                 [sys.executable, str(bus_p), "pre-edit"],
@@ -361,6 +400,32 @@ class PluginsTests(unittest.TestCase):
                 input_text=json.dumps({"tool_input": {"file_path": "AGENTS.md", "old_string": "尚无业务交付件。", "new_string": "已交付 v1。"}}),
             )
             self.assertEqual(ok_b.returncode, 0, msg=ok_b.stdout + ok_b.stderr)
+
+            # [U] 人类定制条目防删改保护：修改或删除已有 - [U] 行必须阻断，新增普通条目放行
+            agents_p = proj / "AGENTS.md"
+            orig_agents_txt = agents_p.read_text(encoding="utf-8")
+            agents_with_u = orig_agents_txt.replace(
+                "## B2. 项目约定（按主题分组）\n",
+                "## B2. 项目约定（按主题分组）\n- [U] 所有对外图表优先色盲友好配色\n",
+                1,
+            )
+            agents_p.write_text(agents_with_u, encoding="utf-8")
+            blk_u_del = _run(
+                [sys.executable, str(bus_p), "pre-edit"],
+                cwd=proj,
+                input_text=json.dumps(
+                    {"tool_input": {"file_path": "AGENTS.md", "old_string": "- [U] 所有对外图表优先色盲友好配色\n", "new_string": ""}}
+                ),
+            )
+            self.assertEqual(blk_u_del.returncode, 2, msg=blk_u_del.stdout + blk_u_del.stderr)
+            self.assertIn("[U]", blk_u_del.stderr)
+            ok_u_keep = _run(
+                [sys.executable, str(bus_p), "pre-edit"],
+                cwd=proj,
+                input_text=json.dumps({"tool_input": {"file_path": "AGENTS.md", "old_string": "尚无业务交付件。", "new_string": "已交付 v1。"}}),
+            )
+            self.assertEqual(ok_u_keep.returncode, 0, msg=ok_u_keep.stdout + ok_u_keep.stderr)
+            agents_p.write_text(orig_agents_txt, encoding="utf-8")
 
             blk_a = _run(
                 [sys.executable, str(bus_p), "pre-edit"],
@@ -373,8 +438,22 @@ class PluginsTests(unittest.TestCase):
             # hook_guard.py 独立 CLI 自测仍保持兼容
             self.assertEqual(_run([sys.executable, str(guard_p), "pre-edit", "--path", "ai_docs/.kit-manifest.json"], cwd=proj).returncode, 2)
 
-            # 3) pre-bash 经由 hook_bus.py 阻断（A3 高危 Git + 宿主机 python src/）与放行（-f .docker/compose.yml 容器 exec / ai_src / ai_plugins / tests）
-            for bad_cmd in ("git push --force", "git push -f origin main", "git reset --hard", "python src/run.py", "python3 -m src.app"):
+            # 3) pre-bash 经由 hook_bus.py 阻断（A3 高危 Git/rm -rf、受保护写入重定向、ssh 透传高危命令、宿主机 python src/ 与 -c 导入 src）与放行
+            for bad_cmd in (
+                "git push --force",
+                "git push -f origin main",
+                "git reset --hard",
+                "rm -rf src/",
+                "rm -fr .",
+                "python src/run.py",
+                "python3 -m src.app",
+                'python -c "import src.app"',
+                'python -c "from src import util"',
+                "echo DOCKER_TARGET=local > .docker/.env",
+                "echo {} | tee ai_docs/.kit-manifest.json",
+                'ssh gpu-server "cd /data/p && git reset --hard"',
+                'ssh gpu-server "rm -rf /data/p"',
+            ):
                 r = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", bad_cmd], cwd=proj)
                 self.assertEqual(r.returncode, 2, msg=f"应阻断 {bad_cmd!r}: {r.stdout}\n{r.stderr}")
             for ok_cmd in (
@@ -382,8 +461,12 @@ class PluginsTests(unittest.TestCase):
                 "python ai_src/hook_bus.py --help",
                 "python ai_plugins/agent-hooks/scripts/hook_guard.py --help",
                 "python tests/test_demo.py",
+                'python -c "import sys; print(sys.version)"',
+                'echo "rm -rf /"',
                 "docker compose -f .docker/compose.yml exec box python src/run.py",
+                'docker compose -f .docker/compose.yml exec -T box sh -c "pip freeze > /workspace/.docker/requirements.lock"',
                 "docker compose -f .docker/compose.yml --profile report run --rm report python ai_plugins/report-cn/scripts/docx_template.py",
+                'ssh gpu-server "cd /data/p && docker compose -f .docker/compose.yml ps"',
             ):
                 r = _run([sys.executable, str(bus_p), "pre-bash", "--cmd", ok_cmd], cwd=proj)
                 self.assertEqual(r.returncode, 0, msg=f"应放行 {ok_cmd!r}: {r.stdout}\n{r.stderr}")
@@ -410,18 +493,22 @@ class PluginsTests(unittest.TestCase):
             (ext_p / "SKILL.md").write_text("---\nname: custom-bus\ndescription: hook bus demo\n---\n# custom-bus\n", encoding="utf-8")
             (ext_p / "scripts" / "on_start.py").write_text('print("[custom-bus] extra session context")\n', encoding="utf-8")
             (ext_p / "scripts" / "on_edit.py").write_text(
-                "import sys\n"
-                "args = sys.argv[1:]\n"
-                "path = args[args.index('--path') + 1] if '--path' in args else ''\n"
+                "import json, sys\n"
+                "payload = json.loads(sys.stdin.read() or '{}')\n"
+                "aw = payload.get('_awkit') or {}\n"
+                "assert aw.get('version') == 1 and aw.get('event') == 'pre-edit', f'missing _awkit: {aw}'\n"
+                "path = aw.get('rel_path') or ''\n"
                 "if path.endswith('.secret'):\n"
                 "    print('custom-bus blocked .secret file', file=sys.stderr)\n"
                 "    raise SystemExit(2)\n",
                 encoding="utf-8",
             )
             (ext_p / "scripts" / "on_bash.py").write_text(
-                "import sys\n"
-                "args = sys.argv[1:]\n"
-                "cmd = args[args.index('--cmd') + 1] if '--cmd' in args else ''\n"
+                "import json, sys\n"
+                "payload = json.loads(sys.stdin.read() or '{}')\n"
+                "aw = payload.get('_awkit') or {}\n"
+                "assert aw.get('version') == 1 and aw.get('event') == 'pre-bash', f'missing _awkit: {aw}'\n"
+                "cmd = aw.get('command') or ''\n"
                 "if 'drop-table' in cmd:\n"
                 "    print('custom-bus blocked drop-table', file=sys.stderr)\n"
                 "    raise SystemExit(2)\n",
@@ -473,6 +560,26 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(bus_stop.returncode, 0)
             self.assertIn("AGENTS.md", bus_stop.stdout)
             self.assertIn("[custom-bus] extra stop note", bus_stop.stdout)
+
+            # 5b) 防自锁与防绕过：损坏本地第三方插件 plugin.json 时，其余路径仍 fail-closed，但放行编辑该损坏 plugin.json 本身；
+            #     而损坏内置受保护插件 agent-hooks/plugin.json 时仍严格 fail-closed 拦截
+            saved_ext_pj = (ext_p / "plugin.json").read_text(encoding="utf-8")
+            (ext_p / "plugin.json").write_text("{broken json", encoding="utf-8")
+            self.assertEqual(_run([sys.executable, str(bus_p), "pre-edit", "--path", "src/normal.py"], cwd=proj).returncode, 2)
+            self.assertEqual(
+                _run([sys.executable, str(bus_p), "pre-edit", "--path", "ai_plugins/custom-bus/plugin.json"], cwd=proj).returncode,
+                0,
+            )
+            (ext_p / "plugin.json").write_text(saved_ext_pj, encoding="utf-8")
+
+            ah_pj = proj / "ai_plugins" / "agent-hooks" / "plugin.json"
+            saved_ah_pj = ah_pj.read_text(encoding="utf-8")
+            ah_pj.write_text("{broken builtin", encoding="utf-8")
+            self.assertEqual(
+                _run([sys.executable, str(bus_p), "pre-edit", "--path", "ai_plugins/agent-hooks/plugin.json"], cwd=proj).returncode,
+                2,
+            )
+            ah_pj.write_text(saved_ah_pj, encoding="utf-8")
 
             # 6) 卸载 agent-hooks 后仅留第三方钩子插件：底座 ai_src/hook_bus.py 仍独立调度第三方钩子并拦截
             rm_ah = _awkit(["plugin", "remove", "agent-hooks", "--dest", str(proj)])
@@ -565,6 +672,7 @@ class PluginsTests(unittest.TestCase):
                                 }
                             ],
                             "workspace_seeds": {"seed/secret_rules.json": "ai_docs/secret_rules.json"},
+                            "gitignore": ["*.secret_tmp"],
                             "log_tags": {"sec": "安全与凭证检查"},
                         },
                     },
@@ -585,6 +693,9 @@ class PluginsTests(unittest.TestCase):
             self.assertTrue((proj / ".agents" / "skills" / "secret-guard" / "SKILL.md").is_file())
             self.assertTrue((proj / "ai_docs" / "secret_rules.json").is_file())
             self.assertIn("sec", json.loads((proj / "ai_docs" / "log_schema.json").read_text(encoding="utf-8"))["tags"])
+            gi_after_dropin = (proj / ".gitignore").read_text(encoding="utf-8")
+            self.assertIn("*.secret_tmp", gi_after_dropin)
+            self.assertIn("# [plugin: secret-guard]", gi_after_dropin)
 
             brief_out = _run([sys.executable, str(lint_tool), "--brief"], cwd=proj).stdout
             self.assertIn("secret-guard", brief_out)
@@ -606,10 +717,12 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(_run([sys.executable, str(lint_tool)], cwd=proj).returncode, 0)
             (proj / "src" / "cert.p12").unlink()
 
-            # 2) 方式 B：通过 awkit plugin remove / add / list / sync 管理本地第三方插件
+            # 2) 方式 B：通过 awkit plugin remove / add / list / sync 管理本地第三方插件（卸载须清理托管 .gitignore 区块）
             self.assertEqual(_awkit(["plugin", "remove", "secret-guard", "--dest", str(proj)]).returncode, 0)
             self.assertFalse((proj / "ai_plugins" / "secret-guard").exists())
             self.assertFalse((proj / ".agents" / "skills" / "secret-guard").exists())
+            self.assertNotIn("*.secret_tmp", (proj / ".gitignore").read_text(encoding="utf-8"))
+            self.assertIn(".docker/.env", (proj / ".gitignore").read_text(encoding="utf-8"))
 
             add_res = _awkit(["plugin", "add", str(ext_src), "--dest", str(proj)])
             self.assertEqual(add_res.returncode, 0, msg=add_res.stdout + add_res.stderr)
@@ -694,7 +807,8 @@ class PluginsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
 
-            # 1) 插件契约校验与初始化/按需添加、干净 3 文件根目录、.docker/remote.env.example 种子
+            # 1) 插件契约校验与初始化/按需添加、干净 3 文件根目录、无冗余 remote.env.example（由自说明 .docker/.env 替代）
+            self.assertFalse((PLUGINS_DIR / "remote-docker" / "seed").exists(), "plugins/remote-docker/seed 目录应已移除")
             val_res = _awkit(["plugin", "validate", str(PLUGINS_DIR / "remote-docker"), "--json"])
             self.assertEqual(val_res.returncode, 0, msg=val_res.stdout + val_res.stderr)
             self.assertTrue(json.loads(val_res.stdout)["ok"])
@@ -703,14 +817,16 @@ class PluginsTests(unittest.TestCase):
             init_res = _awkit(["init", "--dest", str(proj), "--name", "remote_proj", "--plugins", "remote-docker"])
             self.assertEqual(init_res.returncode, 0, msg=init_res.stdout + init_res.stderr)
             self.assertEqual({p.name for p in proj.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
-            self.assertTrue((proj / ".docker" / "remote.env.example").is_file())
+            self.assertFalse((proj / ".docker" / "remote.env.example").exists())
+            self.assertTrue((proj / ".docker" / ".env").is_file())
             self.assertTrue((proj / ".agents" / "skills" / "remote-docker" / "SKILL.md").is_file())
 
             # 也验证空底座项目通过 awkit plugin add remote-docker 动态装配
             proj_add = tmp_dir / "remote_add_proj"
             self.assertEqual(_awkit(["init", "--dest", str(proj_add), "--name", "remote_add_proj", "--plugins", "none"]).returncode, 0)
             self.assertEqual(_awkit(["plugin", "add", "remote-docker", "--dest", str(proj_add)]).returncode, 0)
-            self.assertTrue((proj_add / ".docker" / "remote.env.example").is_file())
+            self.assertFalse((proj_add / ".docker" / "remote.env.example").exists())
+            self.assertTrue((proj_add / ".docker" / ".env").is_file())
             self.assertEqual({p.name for p in proj_add.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
 
             lint_tool = proj / "ai_src" / "lint.py"
@@ -739,6 +855,9 @@ class PluginsTests(unittest.TestCase):
             brief_inc_txt = _run([sys.executable, str(lint_tool), "--brief"], cwd=proj).stdout
             self.assertIn("模式=remote-ssh", brief_inc_txt)
             self.assertIn("配置不完整", brief_inc_txt)
+            self.assertIn("REMOTE_SSH_HOST", brief_inc_txt)
+            self.assertIn("REMOTE_PROJECT_DIR", brief_inc_txt)
+            self.assertNotIn(".example", brief_inc_txt)
 
             # 完整 remote-ssh 配置（含 UTF-8 BOM、引号与含空格远程路径）
             docker_env.write_text(
@@ -785,8 +904,37 @@ class PluginsTests(unittest.TestCase):
                 cwd=proj,
             )
             self.assertEqual(bg_dry.returncode, 0, msg=bg_dry.stdout + bg_dry.stderr)
-            self.assertIn("nohup python src/train.py > /workspace/.ai-tmp/remote-jobs/train_01.log", bg_dry.stdout)
+            self.assertIn("train_01.log", bg_dry.stdout)
+            self.assertIn("train_01.pid", bg_dry.stdout)
+            self.assertIn("train_01.exit", bg_dry.stdout)
             self.assertIn("logs --job train_01", bg_dry.stdout)
+
+            ps_dry = _run([sys.executable, str(rtool), "ps", "--dry-run"], cwd=proj)
+            self.assertEqual(ps_dry.returncode, 0, msg=ps_dry.stdout + ps_dry.stderr)
+            self.assertIn("remote-jobs", ps_dry.stdout)
+            self.assertIn("kill -0", ps_dry.stdout)
+
+            kill_dry = _run([sys.executable, str(rtool), "kill", "--name", "train_01", "--signal", "TERM", "--dry-run"], cwd=proj)
+            self.assertEqual(kill_dry.returncode, 0, msg=kill_dry.stdout + kill_dry.stderr)
+            self.assertIn("train_01.pid", kill_dry.stdout)
+            self.assertIn("kill -s TERM", kill_dry.stdout)
+
+            fetch_dry = _run([sys.executable, str(rtool), "fetch", "deliverables/fig1.png", "--dry-run"], cwd=proj)
+            self.assertEqual(fetch_dry.returncode, 0, msg=fetch_dry.stdout + fetch_dry.stderr)
+            self.assertIn("scp -o ConnectTimeout=10 --", fetch_dry.stdout)
+            self.assertNotIn(" -r ", fetch_dry.stdout)
+            self.assertIn("remote-fetch", fetch_dry.stdout)
+            self.assertIn("fig1.png", fetch_dry.stdout)
+
+            # fetch 非法路径（绝对路径、穿越、目录、通配符、--out 越界）均 fail-closed 阻断
+            for bad_fetch_args in (
+                ["fetch", "/etc/passwd", "--dry-run"],
+                ["fetch", "../escape.txt", "--dry-run"],
+                ["fetch", "deliverables/", "--dry-run"],
+                ["fetch", "deliverables/*.png", "--dry-run"],
+                ["fetch", "deliverables/a.png", "--out", "../outside.png", "--dry-run"],
+            ):
+                self.assertNotEqual(_run([sys.executable, str(rtool), *bad_fetch_args], cwd=proj).returncode, 0, msg=bad_fetch_args)
 
             logs_job_dry = _run([sys.executable, str(rtool), "logs", "--job", "train_01", "--tail", "40", "--dry-run"], cwd=proj)
             self.assertEqual(logs_job_dry.returncode, 0, msg=logs_job_dry.stdout + logs_job_dry.stderr)

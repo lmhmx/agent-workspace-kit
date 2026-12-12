@@ -3,7 +3,8 @@
 """通用插件运行时钩子事件总线（供 Claude Code / Cursor 调用，纯标准库零依赖）。
 
 将 session-start / pre-edit / pre-bash / stop 事件按插件 id 字典序分发至
-`ai_plugins/*/plugin.json` 中声明的 `contributions.hooks.<event>` 脚本。
+`ai_plugins/*/plugin.json` 中声明的 `contributions.hooks.<event>` 脚本，
+并在 stdin JSON 中注入统一归一化 `_awkit` 字段（同时完整保留原始协议字段）。
 若当前没有任何插件声明该事件钩子，则安全返回退出码 0（避免卸载插件后锁死 IDE）。
 """
 from __future__ import annotations
@@ -20,183 +21,25 @@ AI_SRC_DIR = Path(__file__).resolve().parent
 if str(AI_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(AI_SRC_DIR))
 
+from hook_utils import (  # noqa: E402
+    EXIT_ALLOW,
+    HOOK_BUS_ENV,
+    configure_stdio,
+    emit_block,
+    extract_bash_command,
+    extract_edit_inputs,
+    normalize_repo_rel,
+    parse_stdin_json,
+    path_eq,
+    read_stdin_text,
+    resolve_format,
+    resolve_project_root,
+)
 from lint_checks._plugin_runtime import HOOK_EVENTS, resolve_within_dir  # noqa: E402
 
-EXIT_ALLOW = 0
-EXIT_BLOCK = 2
-HOOK_BUS_ENV = "AWKIT_HOOK_BUS_ACTIVE"
 
-
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
-
-def _resolve_root(cli_root: Path | None, payload: dict[str, Any] | None = None) -> Path:
-    if cli_root is not None:
-        return cli_root.resolve()
-    if AI_SRC_DIR.name == "ai_src":
-        return AI_SRC_DIR.parent.resolve()
-    if isinstance(payload, dict):
-        raw_cwd = payload.get("cwd")
-        if isinstance(raw_cwd, str) and raw_cwd.strip():
-            cand = Path(raw_cwd.strip())
-            if cand.is_dir():
-                return cand.resolve()
-        ws_roots = payload.get("workspace_roots")
-        if isinstance(ws_roots, list):
-            for entry in ws_roots:
-                if isinstance(entry, str) and entry.strip():
-                    cand = Path(entry.strip())
-                    if cand.is_dir():
-                        return cand.resolve()
-    return Path.cwd().resolve()
-
-
-def _stdin_ready(fd: int, wait_ms: int) -> bool:
-    """跨平台非阻塞探测 stdin 是否有数据，避免在父进程遗留空闲管道上挂起。"""
-    if os.name == "nt":
-        import ctypes
-        from ctypes import wintypes
-        import msvcrt
-        import time
-
-        try:
-            handle = msvcrt.get_osfhandle(fd)
-        except OSError:
-            return False
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetFileType.argtypes = [wintypes.HANDLE]
-        kernel32.GetFileType.restype = wintypes.DWORD
-        kernel32.PeekNamedPipe.argtypes = [
-            wintypes.HANDLE,
-            wintypes.LPVOID,
-            wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD),
-            ctypes.POINTER(wintypes.DWORD),
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        kernel32.PeekNamedPipe.restype = wintypes.BOOL
-
-        ftype = kernel32.GetFileType(wintypes.HANDLE(handle))
-        if ftype == 1:  # FILE_TYPE_DISK
-            return True
-        if ftype != 3:  # FILE_TYPE_PIPE
-            return False
-
-        avail = wintypes.DWORD(0)
-        deadline = time.monotonic() + max(0, wait_ms) / 1000.0
-        while True:
-            ok = kernel32.PeekNamedPipe(wintypes.HANDLE(handle), None, 0, None, ctypes.byref(avail), None)
-            if not ok:
-                return False
-            if avail.value > 0:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.005)
-
-    import select
-    import stat
-
-    try:
-        mode = os.fstat(fd).st_mode
-    except OSError:
-        return False
-    if stat.S_ISREG(mode):
-        return True
-    if stat.S_ISCHR(mode):
-        return False
-    try:
-        ready, _, _ = select.select([fd], [], [], max(0, wait_ms) / 1000.0)
-    except (OSError, ValueError):
-        return False
-    return bool(ready)
-
-
-def _read_stdin_text(wait_ms: int = 100) -> str:
-    stream = sys.stdin
-    if stream is None or stream.closed:
-        return ""
-    try:
-        if stream.isatty():
-            return ""
-    except Exception:
-        return ""
-    try:
-        fd = stream.fileno()
-    except Exception:
-        try:
-            return stream.read() or ""
-        except Exception:
-            return ""
-    if not _stdin_ready(fd, wait_ms):
-        return ""
-    try:
-        buf = getattr(stream, "buffer", None)
-        if buf is not None:
-            raw_bytes = buf.read()
-            if not raw_bytes:
-                return ""
-            try:
-                return raw_bytes.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                return raw_bytes.decode("utf-8", errors="replace")
-        return stream.read() or ""
-    except Exception:
-        return ""
-
-
-def _parse_stdin_json(raw: str) -> tuple[dict[str, Any] | None, str | None]:
-    stripped = raw.strip()
-    if not stripped:
-        return None, None
-    try:
-        obj = json.loads(stripped)
-    except json.JSONDecodeError as exc:
-        return None, f"JSON 解析失败: {exc}"
-    if not isinstance(obj, dict):
-        return None, f"期望 JSON 对象，实际收到 {type(obj).__name__}"
-    return obj, None
-
-
-def _resolve_format(requested: str, payload: dict[str, Any] | None) -> str:
-    if requested in ("claude", "cursor", "text"):
-        return requested
-    if isinstance(payload, dict):
-        ev = payload.get("hook_event_name")
-        if isinstance(ev, str):
-            if ev in ("SessionStart", "PreToolUse", "PostToolUse", "Stop", "SubagentStop", "Notification"):
-                return "claude"
-            if ev in ("sessionStart", "preToolUse", "postToolUse", "beforeShellExecution", "afterFileEdit", "stop"):
-                return "cursor"
-        if any(k in payload for k in ("conversation_id", "workspace_roots", "generation_id", "cursor_version")):
-            return "cursor"
-        if any(k in payload for k in ("transcript_path", "tool_use_id", "session_id", "permission_mode")):
-            return "claude"
-    if os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
-        return "claude"
-    if os.environ.get("CURSOR_PROJECT_DIR") or os.environ.get("CURSOR_VERSION"):
-        return "cursor"
-    return "text"
-
-
-def _emit_block(reason: str) -> int:
-    msg = reason.strip()
-    if not msg.startswith("[BLOCK]"):
-        msg = f"[BLOCK] {msg}"
-    print(msg, file=sys.stderr)
-    return EXIT_BLOCK
-
-
-def _discover_plugin_hooks(root: Path, event: str) -> list[tuple[str, Path | None, str | None]]:
-    """扫描 ai_plugins/*/plugin.json，按插件 id 排序返回 (plugin_id, script_path, error)。"""
+def _discover_plugin_hooks(root: Path, event: str) -> list[tuple[str, str, Path | None, str | None]]:
+    """扫描 ai_plugins/*/plugin.json，按插件 id 排序返回 (plugin_id, dir_name, script_path, error)。"""
     plugins_dir = root / "ai_plugins"
     if not plugins_dir.is_dir():
         return []
@@ -236,7 +79,20 @@ def _discover_plugin_hooks(root: Path, event: str) -> list[tuple[str, Path | Non
             entries.append((pid, entry.name, target, None))
 
     entries.sort(key=lambda item: (item[0], item[1]))
-    return [(pid, sp, err) for pid, _, sp, err in entries]
+    return entries
+
+
+def _is_builtin_plugin_in_manifest(root: Path, dir_name: str) -> bool:
+    """判断 ai_plugins/<dir_name> 在清单中是否为受保护的内置插件（防止借破坏内置护栏 plugin.json 绕过门禁）。"""
+    manifest_path = root / "ai_docs" / ".kit-manifest.json"
+    if not manifest_path.is_file():
+        return True
+    try:
+        m_obj = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return True
+    p_meta = (m_obj.get("plugins") or {}).get(dir_name) if isinstance(m_obj, dict) else None
+    return isinstance(p_meta, dict) and p_meta.get("source") == "builtin"
 
 
 def _extract_hook_text(raw_stdout: str) -> str:
@@ -259,6 +115,47 @@ def _extract_hook_text(raw_stdout: str) -> str:
     return text
 
 
+def _build_normalized_stdin(
+    *,
+    event: str,
+    root: Path,
+    fmt: str,
+    payload: dict[str, Any] | None,
+    target_path: str | None = None,
+    target_rel: str | None = None,
+    target_cmd: str | None = None,
+    default_event_name: str = "PreToolUse",
+    payload_field: str | None = None,
+    override_val: str | None = None,
+) -> str:
+    base: dict[str, Any]
+    if isinstance(payload, dict):
+        base = dict(payload)
+    elif override_val is not None and payload_field:
+        base = {
+            "hook_event_name": default_event_name,
+            "cwd": str(root),
+            "tool_input": {payload_field: override_val},
+            payload_field: override_val,
+        }
+    else:
+        base = {"hook_event_name": default_event_name, "cwd": str(root)}
+
+    aw_meta: dict[str, Any] = {
+        "version": 1,
+        "event": event,
+        "root": str(root),
+        "format": fmt,
+    }
+    if event == "pre-edit":
+        aw_meta["path"] = target_path or ""
+        aw_meta["rel_path"] = target_rel or ""
+    elif event == "pre-bash":
+        aw_meta["command"] = target_cmd or ""
+    base["_awkit"] = aw_meta
+    return json.dumps(base, ensure_ascii=False)
+
+
 def _run_hook_script(
     script_path: Path,
     event: str,
@@ -269,6 +166,12 @@ def _run_hook_script(
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env[HOOK_BUS_ENV] = "1"
+    # 注入 ai_src 到 PYTHONPATH，便于插件钩子按需复用底座 hook_utils
+    ai_src_str = str(AI_SRC_DIR)
+    old_pp = env.get("PYTHONPATH", "")
+    pp_entries = [p for p in old_pp.split(os.pathsep) if p]
+    if ai_src_str not in pp_entries:
+        env["PYTHONPATH"] = os.pathsep.join([ai_src_str, *pp_entries]) if pp_entries else ai_src_str
     cmd = [sys.executable, str(script_path), event, "--root", str(root), "--format", fmt, *extra_args]
     return subprocess.run(
         cmd,
@@ -294,50 +197,69 @@ def _dispatch_blocking(
     if os.environ.get(HOOK_BUS_ENV) == "1":
         return EXIT_ALLOW
 
-    raw_stdin = "" if override_val is not None else _read_stdin_text(wait_ms=150)
-    payload, json_err = _parse_stdin_json(raw_stdin)
+    raw_stdin = "" if override_val is not None else read_stdin_text(wait_ms=150)
+    payload, json_err = parse_stdin_json(raw_stdin)
     if json_err is not None:
         if override_val is None:
-            return _emit_block(f"{event} 收到非法 stdin JSON（fail-closed）: {json_err}")
+            return emit_block(f"{event} 收到非法 stdin JSON（fail-closed）: {json_err}")
         print(f"[WARN] {event} 忽略非法 stdin JSON（已使用 {override_flag}）: {json_err}", file=sys.stderr)
 
-    root = _resolve_root(args.root, payload)
-    fmt = _resolve_format(args.format, payload)
+    root = resolve_project_root(args.root, payload, Path(__file__))
+    fmt = resolve_format(args.format, payload)
     hooks = _discover_plugin_hooks(root, event)
     if not hooks:
         return EXIT_ALLOW
 
-    if raw_stdin.strip():
-        bus_stdin = raw_stdin
-    elif override_val is not None:
-        bus_stdin = json.dumps(
-            {
-                "hook_event_name": "PreToolUse",
-                "cwd": str(root),
-                "tool_input": {payload_field: override_val},
-                payload_field: override_val,
-            },
-            ensure_ascii=False,
-        )
-    else:
-        bus_stdin = ""
+    target_path: str | None = None
+    target_rel: str | None = None
+    target_cmd: str | None = None
+    if event == "pre-edit":
+        stdin_path, _, _ = extract_edit_inputs(payload)
+        target_path = override_val if override_val is not None else stdin_path
+        if target_path:
+            rel, in_repo = normalize_repo_rel(root, target_path)
+            if in_repo and rel:
+                target_rel = rel
+    elif event == "pre-bash":
+        target_cmd = override_val if override_val is not None else extract_bash_command(payload)
+
+    bus_stdin = _build_normalized_stdin(
+        event=event,
+        root=root,
+        fmt=fmt,
+        payload=payload,
+        target_path=target_path,
+        target_rel=target_rel,
+        target_cmd=target_cmd,
+        default_event_name="PreToolUse",
+        payload_field=payload_field,
+        override_val=override_val,
+    )
 
     extra_args: list[str] = []
     if override_val is not None:
         extra_args = [f"{override_flag}={override_val}"] if override_val.startswith("-") else [override_flag, override_val]
 
-    for pid, script_path, err in hooks:
+    for pid, dir_name, script_path, err in hooks:
         if err is not None or script_path is None:
-            return _emit_block(f"插件 {pid} {event} 钩子异常（fail-closed）: {err or '未知错误'}")
+            # 解除自锁：当本地第三方插件的 plugin.json 写坏时，允许编辑该 plugin.json 本身以修复语法（受保护内置插件除外）
+            if (
+                event == "pre-edit"
+                and target_rel
+                and path_eq(target_rel, f"ai_plugins/{dir_name}/plugin.json")
+                and not _is_builtin_plugin_in_manifest(root, dir_name)
+            ):
+                continue
+            return emit_block(f"插件 {pid} {event} 钩子异常（fail-closed）: {err or '未知错误'}")
         try:
             res = _run_hook_script(script_path, event, root, fmt, bus_stdin, extra_args)
         except (OSError, subprocess.SubprocessError) as exc:
-            return _emit_block(f"插件 {pid} {event} 钩子执行失败（fail-closed）: {exc}")
+            return emit_block(f"插件 {pid} {event} 钩子执行失败（fail-closed）: {exc}")
         if res.returncode != 0:
             detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
             if detail.startswith("[BLOCK]"):
-                return _emit_block(detail)
-            return _emit_block(f"[{pid}] {detail}")
+                return emit_block(detail)
+            return emit_block(f"[{pid}] {detail}")
     return EXIT_ALLOW
 
 
@@ -345,26 +267,28 @@ def _dispatch_advisory(event: str, args: argparse.Namespace) -> int:
     if os.environ.get(HOOK_BUS_ENV) == "1":
         return EXIT_ALLOW
 
-    raw_stdin = _read_stdin_text(wait_ms=50)
-    payload, _ = _parse_stdin_json(raw_stdin)
+    raw_stdin = read_stdin_text(wait_ms=50)
+    payload, _ = parse_stdin_json(raw_stdin)
     if event == "stop" and isinstance(payload, dict) and payload.get("stop_hook_active") is True:
         return EXIT_ALLOW
 
-    root = _resolve_root(args.root, payload)
-    fmt = _resolve_format(args.format, payload)
+    root = resolve_project_root(args.root, payload, Path(__file__))
+    fmt = resolve_format(args.format, payload)
     hooks = _discover_plugin_hooks(root, event)
     if not hooks:
         return EXIT_ALLOW
 
     default_event_name = "SessionStart" if event == "session-start" else "Stop"
-    bus_stdin = (
-        raw_stdin
-        if raw_stdin.strip()
-        else json.dumps({"hook_event_name": default_event_name, "cwd": str(root)}, ensure_ascii=False)
+    bus_stdin = _build_normalized_stdin(
+        event=event,
+        root=root,
+        fmt=fmt,
+        payload=payload,
+        default_event_name=default_event_name,
     )
 
     chunks: list[str] = []
-    for pid, script_path, err in hooks:
+    for pid, _dir_name, script_path, err in hooks:
         if err is not None or script_path is None:
             if event == "session-start":
                 chunks.append(f"[WARN] 插件 {pid} {event} 钩子不可用: {err or '未知错误'}")
@@ -423,7 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    _configure_stdio()
+    configure_stdio()
     args = build_parser().parse_args()
     if args.event == "pre-edit":
         return _dispatch_blocking("pre-edit", args, args.path, "--path", "file_path")

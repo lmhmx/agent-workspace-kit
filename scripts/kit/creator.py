@@ -31,7 +31,6 @@ from scripts.kit.common import (
     MANIFEST_REL,
     NAME_RE,
     STANDARD_DIRS,
-    append_lines,
     configure_stdio,
     detect_host_fonts_dir,
     detect_host_uid_gid,
@@ -281,6 +280,7 @@ def main(
             print(f"  - 生成 Dev Container 桥接: {DEVCONTAINER_REL}")
         print(f"  - 创建标准目录: {', '.join(STANDARD_DIRS)}")
         print(f"  - 生成受管清单: {MANIFEST_REL}")
+        print(f"  - 生成自解释本机环境配置: {DOCKER_ENV_REL}")
         if needs_host_fonts and detected_fonts:
             print(f"  - 探测宿主机字体目录: {detected_fonts} -> {DOCKER_ENV_REL}")
         if uid_gid != (0, 0):
@@ -325,8 +325,8 @@ def main(
         if not gk.exists():
             gk.write_text("", encoding="utf-8")
 
-    # 原子拷贝已选插件至 ai_plugins/<id>/，零侵入 AGENTS.md / TOOLS.md
-    for pid, pdir, pdata, _ in selected_entries:
+    # 原子拷贝已选插件至 ai_plugins/<id>/，零侵入 AGENTS.md / TOOLS.md（.gitignore 区块由 sync_project_plugins 统一同步）
+    for pid, pdir, _pdata, _ in selected_entries:
         dst_pdir = dest_resolved / PROJECT_PLUGINS_REL / pid
         if dst_pdir.exists():
             shutil.rmtree(dst_pdir)
@@ -335,9 +335,6 @@ def main(
             dst_pdir,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
         )
-        gi_lines = (pdata.get("contributions", {}) or {}).get("gitignore") or []
-        if gi_lines:
-            append_lines(dest_resolved / ".gitignore", gi_lines)
 
     agents_path = dest_resolved / "AGENTS.md"
     if archive_name_used and agents_path.is_file():
@@ -383,15 +380,19 @@ def main(
         print(f"[FAIL] 存在未替换的模板占位符: {leftovers}", file=sys.stderr)
         return 1
 
-    # 统一执行插件宿主同步（技能存根、.docker/compose.yml include、缺失 workspace_seeds、log_tags、.docker/.env 字体）
+    # 始终生成带完整顶部说明的自解释 .docker/.env（保留人类配置区并写入宿主机探测项）
+    write_docker_env(
+        dest_resolved,
+        fonts_dir=detected_fonts if (needs_host_fonts and detected_fonts) else None,
+        uid_gid=uid_gid if uid_gid != (0, 0) else None,
+    )
+
+    # 统一执行插件宿主同步（技能存根、.docker/compose.yml include、缺失 workspace_seeds、log_tags、.docker/.env 幂等校验）
     sync_res = sync_project_plugins(dest_resolved)
     if sync_res["errors"]:
         for err in sync_res["errors"]:
             print(f"[FAIL] 插件同步校验失败: {err}", file=sys.stderr)
         return 1
-
-    if uid_gid != (0, 0):
-        write_docker_env(dest_resolved, uid_gid=uid_gid)
 
     written_bridges = write_bridge_files(dest_resolved, bridges)
     written_devcontainer = write_devcontainer_file(dest_resolved, title) if args.devcontainer else None

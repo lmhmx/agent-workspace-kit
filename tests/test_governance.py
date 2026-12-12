@@ -90,10 +90,14 @@ class GovernanceTests(unittest.TestCase):
         self.assertFalse((TEMPLATE_DIR / ".docker" / "base" / "stack.json").exists())
         self.assertFalse((TEMPLATE_DIR / "compose.yml").exists())
         self.assertFalse((TEMPLATE_DIR / ".dockerignore").exists())
+        self.assertFalse((TEMPLATE_DIR / ".docker" / ".env").exists(), "仓库 template/.docker/.env 不应存在")
         self.assertTrue((TEMPLATE_DIR / ".docker" / "compose.yml").is_file())
         self.assertTrue((TEMPLATE_DIR / ".docker" / "Dockerfile.dockerignore").is_file())
         self.assertTrue((TEMPLATE_DIR / "ai_src" / "hook_bus.py").is_file())
+        self.assertTrue((TEMPLATE_DIR / "ai_src" / "hook_utils.py").is_file())
         self.assertTrue((TEMPLATE_DIR / "ai_src" / "lint_checks" / "_plugin_runtime.py").is_file())
+        self.assertIn("# KIT:PLUGINS-GITIGNORE BEGIN", (TEMPLATE_DIR / ".gitignore").read_text(encoding="utf-8"))
+        self.assertIn("# KIT:PLUGINS-GITIGNORE END", (TEMPLATE_DIR / ".gitignore").read_text(encoding="utf-8"))
         self.assertFalse((TEMPLATE_DIR / "ai_docs" / "template_version.json").exists())
         self.assertFalse((TEMPLATE_DIR / ".docker" / "empty_fonts").exists())
         self.assertFalse((TEMPLATE_DIR / "CLAUDE.md").exists())
@@ -116,14 +120,29 @@ class GovernanceTests(unittest.TestCase):
         self.assertIn("子 Agent", tpl_agents_txt)
         self.assertIn("对外单一出口", tpl_agents_txt)
         self.assertIn("ai_plugins/", tpl_agents_txt)
+        self.assertIn("五类文件所有权", tpl_agents_txt)
+        self.assertNotIn("四类文件所有权", tpl_agents_txt)
+        self.assertIn('sh -c "pip freeze > /workspace/.docker/requirements.lock"', tpl_agents_txt)
+        self.assertIn('sh -c "pip freeze > /workspace/.docker/requirements.lock"', (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
+        self.assertNotIn("pip freeze > .docker/requirements.lock", (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
         for removed_slot in ("<!-- PACK:B2 -->", "<!-- PACK:B4 -->", "<!-- PACK:B5 -->", "{{PACKS}}", "{{BASE_IMAGE}}"):
             self.assertNotIn(removed_slot, tpl_agents_txt, f"v0.6.0 AGENTS.md 不应残留槽位: {removed_slot}")
+
+        # 底座与版本/特定插件/特定 IDE 特性解耦：Part B 与 template/README.md 禁硬编码 v0.6.0 / common-ai-base:0.6
+        tpl_ver, series = _tpl_version_and_series()
+        part_b_txt = tpl_agents_txt.split("<!-- KIT:PART-A END -->", 1)[1]
+        tpl_readme_txt = (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8")
+        self.assertIn("本机私有配置", tpl_readme_txt)
+        for doc_label, doc_txt in (("template/AGENTS.md Part B", part_b_txt), ("template/README.md", tpl_readme_txt)):
+            self.assertNotIn(f"v{tpl_ver}", doc_txt, f"{doc_label} 不应硬编码模板版本号 v{tpl_ver}")
+            self.assertNotIn(f"common-ai-base:{series}", doc_txt, f"{doc_label} 不应硬编码基础镜像 common-ai-base:{series}")
 
         json_res = _run([sys.executable, str(LINT_TOOL), "--json"])
         self.assertEqual(json_res.returncode, 0, msg=json_res.stdout + json_res.stderr)
         json_data = json.loads(json_res.stdout)
         self.assertTrue(json_data["ok"])
         self.assertIn("governance", json_data["checks"])
+        self.assertFalse((TEMPLATE_DIR / ".docker" / ".env").exists(), "运行 template/ai_src/lint.py 不应生成 template/.docker/.env")
 
         for fp in TEMPLATE_DIR.rglob("*"):
             if not fp.is_file() or "__pycache__" in fp.parts:
@@ -134,13 +153,16 @@ class GovernanceTests(unittest.TestCase):
                 "agent-project-kit",
                 "agent-workspace-kit",
                 "test_project_box",
-                "HOST_FONTS_DIR",
                 "task_ctl.py",
                 "ai_docs/tasks",
                 "docker_ctl.py",
                 "stack.json",
                 "compose.report-cn.yml",
                 "kit_manifest.json",
+                "remote-docker",
+                "remote_docker.py",
+                "remote.env.example",
+                "Remote-SSH",
             ):
                 self.assertNotIn(forbidden, txt, f"通用底座残留禁用引用 {forbidden}: {fp}")
 
@@ -152,6 +174,7 @@ class GovernanceTests(unittest.TestCase):
         self.assertIn("# KIT:PLUGINS-INCLUDE END", tpl_compose)
         self.assertNotIn("# PACK:SERVICES", tpl_compose)
         self.assertNotIn("# PACK:VOLUMES", tpl_compose)
+        self.assertNotIn("HOST_FONTS_DIR", tpl_compose)
         self.assertIn("APT_MIRROR: ${APT_MIRROR-", tpl_compose)
         self.assertNotIn("APT_MIRROR: ${APT_MIRROR:-", tpl_compose)
         self.assertIn("PIP_INDEX_URL: ${PIP_INDEX_URL-", tpl_compose)
@@ -411,11 +434,17 @@ class GovernanceTests(unittest.TestCase):
             lint_tool = dest / "ai_src" / "lint.py"
             cfg_path = dest / "ai_docs" / "lint_config.json"
 
-            # 1. 无参运行：自动发现 report-cn 的 4 个检查器；governance 执行，4 个文档模块 skipped
+            # 1. 无参运行：report-cn 的 4 个文档检查器为 on_demand，默认仅执行 governance，零 SKIP 噪音
+            list_json = json.loads(_run([sys.executable, str(lint_tool), "--list", "--json"]).stdout)
+            modes_by_name = {c["name"]: c["mode"] for c in list_json["checks"]}
+            self.assertEqual(modes_by_name["governance"], "enabled")
+            for doc_chk in ("markdown", "tex", "docx", "pptx"):
+                self.assertEqual(modes_by_name[doc_chk], "on_demand")
+
             base_json = json.loads(_run([sys.executable, str(lint_tool), "--json"]).stdout)
             self.assertTrue(base_json["ok"])
             self.assertEqual(base_json["executed"], ["governance"])
-            self.assertEqual(len(base_json["skipped"]), 4)
+            self.assertEqual(base_json["skipped"], [])
             self.assertEqual(base_json["warnings"], [])
 
             # 仅运行无目标文档模块必须失败，杜绝零检查假绿灯
@@ -530,6 +559,57 @@ class GovernanceTests(unittest.TestCase):
             self.assertNotIn("[最近事件]", brief_txt.stdout)
             self.assertIn("AGENTS.md B1", brief_txt.stdout)
             self.assertNotIn("events.jsonl", brief_txt.stdout)
+
+            # 7. 插件 default_options 严格按 plugin_id 隔离（不互相覆盖，也不污染 governance 阈值）
+            iso_dest = tmp_dir / "opts_iso"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(iso_dest), "--name", "opts_iso", "--plugins", "none"]).returncode,
+                0,
+            )
+            for pid, chk_name, val in (("plug-alpha", "alpha_chk", "from_alpha"), ("plug-beta", "beta_chk", "from_beta")):
+                pdir = iso_dest / "ai_plugins" / pid
+                (pdir / "checks").mkdir(parents=True)
+                (pdir / "SKILL.md").write_text(f"---\nname: {pid}\ndescription: iso test\n---\n# {pid}\n", encoding="utf-8")
+                (pdir / "checks" / f"check_{chk_name}.py").write_text(
+                    f'from lint_checks import LintContext\n'
+                    f'NAME = "{chk_name}"\n'
+                    f'def run(ctx: LintContext):\n'
+                    f'    opts = ctx.options(NAME)\n'
+                    f'    if opts.get("shared_opt") != "{val}":\n'
+                    f'        return [f"选项串味: {{opts.get(\'shared_opt\')}} != {val}"], []\n'
+                    f'    return [], []\n',
+                    encoding="utf-8",
+                )
+                d_opts = {"shared_opt": val}
+                if pid == "plug-alpha":
+                    d_opts["agents_max_lines"] = 5  # 不应污染 governance 的 agents_max_lines
+                (pdir / "plugin.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "id": pid,
+                            "name": pid,
+                            "version": "1.0.0",
+                            "requires_kit": ">=0.6.0",
+                            "description": "isolation test",
+                            "activation": {"when": "test", "skill": "SKILL.md"},
+                            "contributions": {
+                                "checks": {
+                                    "dir": "checks",
+                                    "enable": [chk_name],
+                                    "default_options": d_opts,
+                                }
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            self.assertEqual(_run([sys.executable, str(iso_dest / "ai_src" / "lint.py"), "--sync-plugins"], cwd=iso_dest).returncode, 0)
+            iso_res = _run([sys.executable, str(iso_dest / "ai_src" / "lint.py"), "--json"], cwd=iso_dest)
+            self.assertEqual(iso_res.returncode, 0, msg=iso_res.stdout + iso_res.stderr)
+            iso_data = json.loads(iso_res.stdout)
+            self.assertTrue(iso_data["ok"], msg=iso_data)
+            self.assertEqual(sorted(iso_data["executed"]), ["alpha_chk", "beta_chk", "governance"])
 
     def test_precommit_encoding_and_fail_closed_gates(self) -> None:
         _ensure_scripts_on_path()

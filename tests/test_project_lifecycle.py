@@ -145,6 +145,11 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue((dest / "ai_plugins" / ".gitkeep").is_file())
             self.assertTrue((dest / ".docker" / "compose.yml").is_file())
             self.assertTrue((dest / ".docker" / "Dockerfile.dockerignore").is_file())
+            self.assertTrue((dest / ".docker" / ".env").is_file(), "--plugins none 也必须自动生成自说明 .docker/.env")
+            env_init_txt = (dest / ".docker" / ".env").read_text(encoding="utf-8")
+            self.assertIn("DOCKER_TARGET", env_init_txt)
+            self.assertIn("# --- 人类配置区", env_init_txt)
+            self.assertIn("# --- 脚本自动维护区", env_init_txt)
             self.assertTrue((dest / "ai_src" / "hook_bus.py").is_file())
             self.assertTrue((dest / "ai_src" / "lint_checks" / "_plugin_runtime.py").is_file())
 
@@ -363,10 +368,13 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertIn("my_helper.py", tools_p.read_text(encoding="utf-8"))
             self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", (dest / ".docker" / "compose.yml").read_text(encoding="utf-8"))
 
-            # 3) --resolve 保留本地改动收口；随后二次制造冲突并用手动覆盖 .new 自愈；再验证 --force
+            # 3) --resolve 保留本地改动收口；governance 识别 resolved_conflicts 不再反复报漂移告警；随后二次制造冲突自愈
             self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest), "--resolve"]).returncode, 0)
             self.assertFalse((dest / "ai_src" / "lint.py.new").exists())
             self.assertIn("# local-tweak", lint_p.read_text(encoding="utf-8"))
+            gov_after_res = json.loads(_run([sys.executable, str(dest / "ai_src" / "lint.py"), "--only", "governance", "--json"], cwd=dest).stdout)
+            self.assertTrue(gov_after_res["ok"], msg=gov_after_res)
+            self.assertFalse(any("ai_src/lint.py" in w for w in gov_after_res["warnings"]), msg=gov_after_res["warnings"])
             self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(dest)]).returncode, 0)
 
             # 脏 Git 工作区阻断 + --allow-dirty 放行
@@ -470,7 +478,25 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(res_ok.returncode, 0, msg=res_ok.stdout + res_ok.stderr)
             self.assertFalse((proj / "ai_plugins" / "sci-compute.new").exists())
             self.assertIn("# user-local-custom", sci_skill.read_text(encoding="utf-8"))
+            gov_plug_res = json.loads(_run([sys.executable, str(proj / "ai_src" / "lint.py"), "--only", "governance", "--json"], cwd=proj).stdout)
+            self.assertTrue(gov_plug_res["ok"], msg=gov_plug_res)
+            self.assertFalse(any("sci-compute" in w for w in gov_plug_res["warnings"]), msg=gov_plug_res["warnings"])
             self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(proj)]).returncode, 0)
+
+            # 3) 跨版本 requires_kit 校验对象必须为目标派生项目自身版本（不得误用外层模板版本放行不兼容插件）
+            old_proj = tmp_dir / "old_kit_proj"
+            self.assertEqual(
+                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(old_proj), "--name", "old_kit_proj", "--plugins", "none"]).returncode,
+                0,
+            )
+            old_agents = (old_proj / "AGENTS.md").read_text(encoding="utf-8").replace("`v0.6.0`", "`v0.5.0`", 1)
+            (old_proj / "AGENTS.md").write_text(old_agents, encoding="utf-8")
+            old_m = json.loads((old_proj / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
+            old_m["kit_version"] = "0.5.0"
+            (old_proj / "ai_docs" / ".kit-manifest.json").write_text(json.dumps(old_m, indent=2), encoding="utf-8")
+            add_incompat = _awkit(["plugin", "add", "sci-compute", "--dest", str(old_proj)])
+            self.assertNotEqual(add_incompat.returncode, 0)
+            self.assertIn("0.6.0", add_incompat.stderr)
 
     def test_upgrade_adopt_devcontainer_and_env_preservation(self) -> None:
         _ensure_scripts_on_path()
@@ -535,14 +561,83 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(dc_json["service"], "box")
             self.assertEqual(dc_json["workspaceFolder"], "/workspace")
 
-            # 3) 升级保留用户自定义 .docker/.env
-            (leg / ".docker" / ".env").write_text("HOST_FONTS_DIR=/custom/user/fonts\nHOST_UID=2345\nHOST_GID=2345\nMY_CUSTOM_OPT=keep_me\n", encoding="utf-8")
+            # 3) 自说明 .docker/.env 就地更新（完整保留顶部说明/自定义注释/用户键值）+ 卸载不删文件 + 新克隆 --sync-plugins 自动重建
+            env_proj = tmp_dir / "env_inplace_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(env_proj), "--name", "env_inplace_proj", "--plugins", "none"]).returncode,
+                0,
+            )
+            env_fp = env_proj / ".docker" / ".env"
+            self.assertTrue(env_fp.is_file())
+            orig_env_txt = env_fp.read_text(encoding="utf-8")
+            self.assertIn("# --- 人类配置区", orig_env_txt)
+            self.assertIn("# --- 脚本自动维护区", orig_env_txt)
+
+            # 模拟人类在 .docker/.env 中加入自定义注释与自定义键值
+            custom_block = "# 人类自定义备注：请勿覆盖\nMY_CUSTOM_KEY=keep_me\n"
+            env_fp.write_text(
+                orig_env_txt.replace("# --- 脚本自动维护区", custom_block + "# --- 脚本自动维护区", 1),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # 添加 report-cn -> 写入 HOST_FONTS_DIR（若宿主机存在字体目录）且保留全部注释与 MY_CUSTOM_KEY
+            self.assertEqual(_awkit(["plugin", "add", "report-cn", "--dest", str(env_proj)]).returncode, 0)
+            after_add_txt = env_fp.read_text(encoding="utf-8")
+            self.assertIn("# 人类自定义备注：请勿覆盖", after_add_txt)
+            self.assertIn("MY_CUSTOM_KEY=keep_me", after_add_txt)
+            self.assertIn("# --- 人类配置区", after_add_txt)
+            if kit_common.detect_host_fonts_dir():
+                self.assertIn("HOST_FONTS_DIR=", after_add_txt)
+
+            # 卸载 report-cn -> 不删除 .docker/.env，仅就地移除 HOST_FONTS_DIR= 行并完整保留注释与自定义键
+            self.assertEqual(_awkit(["plugin", "remove", "report-cn", "--dest", str(env_proj)]).returncode, 0)
+            self.assertTrue(env_fp.is_file(), "卸载 report-cn 不得删除 .docker/.env")
+            after_rm_txt = env_fp.read_text(encoding="utf-8")
+            self.assertNotIn("\nHOST_FONTS_DIR=", "\n" + after_rm_txt)
+            self.assertIn("# 人类自定义备注：请勿覆盖", after_rm_txt)
+            self.assertIn("MY_CUSTOM_KEY=keep_me", after_rm_txt)
+            self.assertIn("# --- 人类配置区", after_rm_txt)
+
+            # 升级与 lint.py --sync-plugins 同样保留全部注释与自定义键
+            self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(env_proj)]).returncode, 0)
+            self.assertEqual(_run([sys.executable, str(env_proj / "ai_src" / "lint.py"), "--sync-plugins"], cwd=env_proj).returncode, 0)
+            after_sync_txt = env_fp.read_text(encoding="utf-8")
+            self.assertIn("# 人类自定义备注：请勿覆盖", after_sync_txt)
+            self.assertIn("MY_CUSTOM_KEY=keep_me", after_sync_txt)
+            self.assertFalse((env_proj / ".env").exists())
+
+            # 模拟新克隆（删除 gitignored .docker/.env）后运行 lint.py --sync-plugins -> 自动重建自说明 .docker/.env
+            env_fp.unlink()
+            self.assertFalse(env_fp.exists())
+            self.assertEqual(_run([sys.executable, str(env_proj / "ai_src" / "lint.py"), "--sync-plugins"], cwd=env_proj).returncode, 0)
+            self.assertTrue(env_fp.is_file())
+            regen_txt = env_fp.read_text(encoding="utf-8")
+            self.assertIn("DOCKER_TARGET", regen_txt)
+            self.assertIn("# --- 人类配置区", regen_txt)
+            self.assertIn("# --- 脚本自动维护区", regen_txt)
+
+            # 升级也保留带 HOST_FONTS_DIR 的 report-cn 项目自定义 .docker/.env
+            (leg / ".docker" / ".env").write_text(
+                "# 自定义保留注释\nHOST_FONTS_DIR=/custom/user/fonts\nHOST_UID=2345\nHOST_GID=2345\nMY_CUSTOM_OPT=keep_me\n",
+                encoding="utf-8",
+            )
             self.assertEqual(_run([sys.executable, str(UPGRADE_SCRIPT), "--dest", str(leg)]).returncode, 0)
             env_map = kit_common.read_docker_env(leg)
             self.assertEqual(env_map.get("HOST_FONTS_DIR"), "/custom/user/fonts")
             self.assertEqual(env_map.get("HOST_UID"), "2345")
             self.assertEqual(env_map.get("MY_CUSTOM_OPT"), "keep_me")
+            self.assertIn("# 自定义保留注释", (leg / ".docker" / ".env").read_text(encoding="utf-8"))
             self.assertFalse((leg / ".env").exists())
+
+            # _plugin_runtime.sync_plugins 仅设 HOST_UID 时绝不覆盖已有 HOST_UID，仅补全缺失 HOST_GID
+            rt = kit_common.get_plugin_runtime()
+            (env_proj / ".docker" / ".env").write_text("HOST_UID=2025\n", encoding="utf-8")
+            with mock.patch.object(rt, "detect_host_uid_gid", return_value=(1000, 1000)):
+                rt.sync_plugins(env_proj)
+            partial_env = kit_common.read_docker_env(env_proj)
+            self.assertEqual(partial_env.get("HOST_UID"), "2025")
+            self.assertEqual(partial_env.get("HOST_GID"), "1000")
 
     def test_awkit_cli_and_pyproject(self) -> None:
         tpl_ver, _ = _tpl_version_and_series()
@@ -626,6 +721,38 @@ class ProjectLifecycleTests(unittest.TestCase):
 
             self.assertEqual(_awkit(["plugin", "sync", "--dest", str(p_ok)]).returncode, 0)
             self.assertEqual(_awkit(["doctor", "--dest", str(p_ok)]).returncode, 0)
+
+            # 6) awkit doctor 适配 DOCKER_TARGET=remote-ssh（不误报本机缺 docker，校验远程配置完整性）与本地缺基础镜像提醒
+            (p_ok / ".docker" / ".env").write_text(
+                "DOCKER_TARGET=remote-ssh\nREMOTE_SSH_HOST=gpu-box\nREMOTE_PROJECT_DIR=/data/p\n",
+                encoding="utf-8",
+            )
+            doc_rem_res = _awkit(["doctor", "--dest", str(p_ok), "--json"])
+            self.assertEqual(doc_rem_res.returncode, 0, msg=doc_rem_res.stdout + doc_rem_res.stderr)
+            doc_rem = json.loads(doc_rem_res.stdout)
+            self.assertEqual(doc_rem["checks"]["docker"]["mode"], "remote-ssh")
+            self.assertEqual(doc_rem["checks"]["env"]["docker_target"], "remote-ssh")
+            self.assertFalse(any("docker CLI" in w for w in doc_rem["warnings"]), msg=doc_rem["warnings"])
+
+            (p_ok / ".docker" / ".env").write_text("DOCKER_TARGET=remote-ssh\nREMOTE_SSH_HOST=gpu-box\n", encoding="utf-8")
+            doc_rem_inc = json.loads(_awkit(["doctor", "--dest", str(p_ok), "--json"]).stdout)
+            self.assertTrue(any("REMOTE_PROJECT_DIR" in w for w in doc_rem_inc["warnings"]), msg=doc_rem_inc["warnings"])
+
+            # 验证 local 模式本地基础镜像未构建提醒
+            _ensure_scripts_on_path()
+            from scripts.kit import cli as kit_cli
+
+            (p_ok / ".docker" / ".env").write_text("DOCKER_TARGET=local\n", encoding="utf-8")
+            fake_compose_ver = mock.Mock(returncode=0, stdout="2.29.0\n")
+            with (
+                mock.patch.object(kit_cli.shutil, "which", return_value="/usr/bin/docker"),
+                mock.patch.object(kit_cli.subprocess, "run", return_value=fake_compose_ver),
+                mock.patch.object(kit_cli, "_docker_daemon_ready", return_value=True),
+                mock.patch.object(kit_cli, "_docker_image_present", return_value=False),
+            ):
+                dk = kit_cli._doctor_check_docker(p_ok)
+                self.assertEqual(dk["status"], "warn")
+                self.assertTrue(any("build base-image" in w for w in dk["warnings"]), msg=dk["warnings"])
 
 
 if __name__ == "__main__":

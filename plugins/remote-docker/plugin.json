@@ -4,9 +4,9 @@
   "name": "远程服务器 Docker 原位协作",
   "version": "1.0.0",
   "requires_kit": ">=0.6.0",
-  "description": "远程 Linux 服务器 Docker 原位执行与护栏插件（经 ~/.ssh/config 别名直连原位操作，零文件同步、禁全局 docker context 切换）",
+  "description": "远程 Linux 服务器 Docker 原位执行与护栏插件（经 ~/.ssh/config 别名直连原位操作，零整仓同步、禁全局 docker context 切换）",
   "activation": {
-    "when": "当项目文件与 Docker 均位于远程 Linux 服务器（含编辑器 Remote-SSH 直连服务器，或本地 AI 会话经 SSH 原位操作远程 Docker / GPU 容器与长任务）时激活；禁止本地复制同步文件与全局 docker context use。",
+    "when": "当项目文件与 Docker 均位于远程 Linux 服务器（含直接登录服务器工作区，或本地 AI 会话跨机经 SSH 原位操作远程 Docker / GPU 容器与长任务）时激活；禁止整仓复制同步与全局 docker context use。",
     "skill": "SKILL.md"
   },
   "contributions": {
@@ -14,15 +14,12 @@
       {
         "scenario": "远程服务器 Docker 原位执行与长任务管理",
         "script": "scripts/remote_docker.py",
-        "summary": "按 .docker/.env 经 SSH 在远程项目目录原位运行 status/compose/exec/run-bg/logs（支持 --dry-run，不做文件同步）",
+        "summary": "按 .docker/.env 经 SSH 在远程项目目录原位运行 status/compose/exec/run-bg/ps/kill/logs 及单文件单向 fetch（全支持 --dry-run，禁整仓同步）",
         "usage": "python ai_plugins/remote-docker/scripts/remote_docker.py status --dry-run（宿主机纯标准库）"
       }
     ],
     "hooks": {
       "pre-bash": "scripts/hook_remote_guard.py"
-    },
-    "workspace_seeds": {
-      "seed/remote.env.example": ".docker/remote.env.example"
     }
   }
 }

@@ -6,20 +6,56 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
+import platform
 import re
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Mapping
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 LOG_TAG_RE = re.compile(r"^[a-z0-9_-]+$")
 HOOK_EVENTS: tuple[str, ...] = ("session-start", "pre-edit", "pre-bash", "stop")
 
 COMPOSE_REL = ".docker/compose.yml"
+DOCKER_ENV_REL = ".docker/.env"
+DOCKER_ENV_AUTO_MARKER = "# --- 脚本自动维护区（由 awkit / lint --sync-plugins 自动探测写入） ---"
+DOCKER_ENV_TEMPLATE = (
+    "# 本机私有容器环境配置（已 .gitignore，严禁提交 IP/密码/密钥；AI 禁止直接读写本文件）\n"
+    "# 权责分工：人类维护下方「人类配置区」的执行模式与连接变量；脚本仅在「脚本自动维护区」就地合并宿主机探测项，保留全部注释与自定义键。\n"
+    "# 支持变量说明：\n"
+    "#   DOCKER_TARGET        执行目标：local（默认：代码与 Docker 同机）| remote-ssh（本地会话跨机经 SSH 原位操纵远程服务器）\n"
+    "#   REMOTE_SSH_HOST      remote-ssh 必填：~/.ssh/config 中的主机别名（勿写明文密码）\n"
+    "#   REMOTE_PROJECT_DIR   remote-ssh 必填：远程服务器上的项目绝对路径（如 /data/projects/my_proj）\n"
+    "#   REMOTE_COMPOSE_FILE  remote-ssh 可选：远程编排文件相对路径（默认 .docker/compose.yml）\n"
+    "#   REMOTE_SSH_OPTS      remote-ssh 可选：额外 SSH 安全参数（如 -o ConnectTimeout=10）\n"
+    "#   COMPOSE_PROJECT_NAME 可选：覆写 Docker Compose 栈名（默认取 .docker/compose.yml 中的项目名）\n"
+    "#   APT_MIRROR           可选：构建基础镜像时的 Debian APT 镜像源（置空则回退官方源）\n"
+    "#   PIP_INDEX_URL        可选：容器构建时的 PyPI 镜像源（置空则回退官方源）\n"
+    "\n"
+    "# --- 人类配置区（取消注释并按本机需要填写；模板升级与插件同步严格保留） ---\n"
+    "# DOCKER_TARGET=local\n"
+    "# REMOTE_SSH_HOST=my-gpu-server\n"
+    "# REMOTE_PROJECT_DIR=/data/projects/my_proj\n"
+    "# REMOTE_COMPOSE_FILE=.docker/compose.yml\n"
+    "# REMOTE_SSH_OPTS=-o ConnectTimeout=10\n"
+    "# COMPOSE_PROJECT_NAME=\n"
+    "# APT_MIRROR=mirrors.tuna.tsinghua.edu.cn\n"
+    "# PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple\n"
+    "\n"
+    f"{DOCKER_ENV_AUTO_MARKER}\n"
+)
+_ENV_ASSIGN_LINE_RE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)$")
 PLUGINS_INCLUDE_BEGIN = "# KIT:PLUGINS-INCLUDE BEGIN"
 PLUGINS_INCLUDE_END = "# KIT:PLUGINS-INCLUDE END"
 PLUGINS_INCLUDE_RE = re.compile(
     r"# KIT:PLUGINS-INCLUDE BEGIN\r?\n.*?# KIT:PLUGINS-INCLUDE END",
+    re.DOTALL,
+)
+GITIGNORE_PLUGINS_BEGIN = "# KIT:PLUGINS-GITIGNORE BEGIN"
+GITIGNORE_PLUGINS_END = "# KIT:PLUGINS-GITIGNORE END"
+GITIGNORE_PLUGINS_RE = re.compile(
+    r"# KIT:PLUGINS-GITIGNORE BEGIN\r?\n.*?# KIT:PLUGINS-GITIGNORE END",
     re.DOTALL,
 )
 
@@ -83,6 +119,162 @@ def parse_semver(ver: str) -> tuple[int, int, int] | None:
     if not m:
         return None
     return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def detect_host_fonts_dir(
+    system: str | None = None,
+    env: Mapping[str, str] | None = None,
+    exists_fn: Callable[[str], bool] | None = None,
+) -> str:
+    """自动探测宿主机字体目录；未命中时返回空串（由插件编排回退内置空字体目录）。"""
+    sys_name = system or platform.system()
+    env_map = env if env is not None else os.environ
+    exists = exists_fn or (lambda p: Path(p).is_dir())
+
+    candidates: list[str] = []
+    if sys_name == "Windows":
+        win_dir = env_map.get("WINDIR", "C:/Windows").replace("\\", "/").rstrip("/")
+        candidates.extend([f"{win_dir}/Fonts", "C:/Windows/Fonts"])
+    elif sys_name == "Darwin":
+        candidates.extend(["/Library/Fonts", "/System/Library/Fonts"])
+    elif sys_name == "Linux":
+        candidates.extend(["/mnt/c/Windows/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"])
+
+    seen: set[str] = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if exists(cand):
+            return cand
+    return ""
+
+
+def detect_host_uid_gid(system: str | None = None) -> tuple[int, int]:
+    """在 Linux / macOS 宿主机探测当前 UID/GID，避免容器产物变成 root 属主；Windows 返回 (0, 0)。"""
+    sys_name = system or platform.system()
+    if sys_name in ("Linux", "Darwin") and hasattr(os, "getuid") and hasattr(os, "getgid"):
+        return int(os.getuid()), int(os.getgid())
+    return 0, 0
+
+
+def parse_env_text(text: str) -> dict[str, str]:
+    """解析 .env 文本中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
+    result: dict[str, str] = {}
+    for raw in text.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            v = v[1:-1]
+        if k:
+            result[k] = v
+    return result
+
+
+def read_docker_env(root: Path) -> dict[str, str]:
+    """读取项目 .docker/.env 中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
+    env_path = root / DOCKER_ENV_REL
+    if not env_path.is_file():
+        return {}
+    try:
+        return parse_env_text(env_path.read_text(encoding="utf-8-sig"))
+    except OSError:
+        return {}
+
+
+def render_docker_env_text(
+    existing_text: str | None,
+    *,
+    fonts_dir: str | None = None,
+    remove_fonts_dir: bool = False,
+    uid_gid: tuple[int, int] | None = None,
+) -> str:
+    """按就地更新策略生成 .docker/.env 文本，完整保留全部注释、空行、示例与用户自定义键。"""
+    existing_keys = set(parse_env_text(existing_text or "").keys())
+    updates: dict[str, str] = {}
+    removals: set[str] = set()
+
+    if remove_fonts_dir:
+        removals.add("HOST_FONTS_DIR")
+    elif fonts_dir is not None:
+        if fonts_dir:
+            updates["HOST_FONTS_DIR"] = fonts_dir
+        else:
+            removals.add("HOST_FONTS_DIR")
+
+    if uid_gid is not None:
+        if uid_gid != (0, 0) or "HOST_UID" in existing_keys:
+            updates["HOST_UID"] = str(uid_gid[0])
+        if uid_gid != (0, 0) or "HOST_GID" in existing_keys:
+            updates["HOST_GID"] = str(uid_gid[1])
+
+    if existing_text is None:
+        src_lines = DOCKER_ENV_TEMPLATE.splitlines()
+    else:
+        src_lines = existing_text.lstrip("\ufeff").replace("\r\n", "\n").splitlines()
+
+    new_lines: list[str] = []
+    seen_updated: set[str] = set()
+    for line in src_lines:
+        m = _ENV_ASSIGN_LINE_RE.match(line)
+        if m:
+            key = m.group(2)
+            if key in removals:
+                continue
+            if key in updates:
+                if key not in seen_updated:
+                    new_lines.append(f"{key}={updates[key]}")
+                    seen_updated.add(key)
+                continue
+        new_lines.append(line)
+
+    missing_entries = [f"{k}={v}" for k, v in updates.items() if k not in seen_updated]
+    if missing_entries:
+        marker_idx = next(
+            (idx for idx, ln in enumerate(new_lines) if ln.strip() == DOCKER_ENV_AUTO_MARKER),
+            None,
+        )
+        if marker_idx is not None:
+            insert_at = marker_idx + 1
+            while (
+                insert_at < len(new_lines)
+                and new_lines[insert_at].strip()
+                and not new_lines[insert_at].lstrip().startswith("#")
+            ):
+                insert_at += 1
+            new_lines[insert_at:insert_at] = missing_entries
+        else:
+            if new_lines and new_lines[-1].strip():
+                new_lines.append("")
+            new_lines.append(DOCKER_ENV_AUTO_MARKER)
+            new_lines.extend(missing_entries)
+
+    return "\n".join(new_lines) + "\n"
+
+
+def write_docker_env(
+    root: Path,
+    fonts_dir: str | None = None,
+    uid_gid: tuple[int, int] | None = None,
+    *,
+    remove_fonts_dir: bool = False,
+) -> Path:
+    """创建或就地更新项目 .docker/.env（保留全部人类注释与自定义键，绝不因移除单个变量而删除文件）。"""
+    env_path = root / DOCKER_ENV_REL
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = env_path.read_text(encoding="utf-8-sig") if env_path.is_file() else None
+    rendered = render_docker_env_text(
+        existing,
+        fonts_dir=fonts_dir,
+        remove_fonts_dir=remove_fonts_dir,
+        uid_gid=uid_gid,
+    )
+    if existing is None or existing.replace("\r\n", "\n") != rendered:
+        env_path.write_text(rendered, encoding="utf-8", newline="\n")
+    return env_path
 
 
 def safe_rel_posix(raw: Any, field_name: str) -> tuple[str | None, str | None]:
@@ -256,20 +448,36 @@ def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], err
         if not isinstance(checks, dict):
             errs.append("contributions.checks 必须为 JSON 对象")
         else:
+            has_check_lists = bool(checks.get("enable") or checks.get("on_demand"))
             if "dir" in checks and checks["dir"] is not None:
                 cdir, cerr = resolve_within_dir(plugin_dir, checks["dir"], "contributions.checks.dir")
                 if cerr:
                     errs.append(cerr)
                 elif cdir is None or not cdir.is_dir():
                     errs.append(f"contributions.checks.dir 目录不存在: {checks['dir']!r}")
-            elif checks.get("enable"):
-                errs.append("contributions.checks 声明了 enable 但缺少 dir")
+            elif has_check_lists:
+                errs.append("contributions.checks 声明了 enable/on_demand 但缺少 dir")
+            en_list: list[str] = []
+            od_list: list[str] = []
             if "enable" in checks and checks["enable"] is not None:
                 en = checks["enable"]
                 if not isinstance(en, list) or not all(isinstance(x, str) and x.strip() for x in en):
                     errs.append("contributions.checks.enable 必须为非空字符串列表")
-                elif "governance" in en:
-                    errs.append("contributions.checks.enable 禁止声明系统保留模块名 'governance'")
+                else:
+                    en_list = [x.strip() for x in en]
+                    if "governance" in en_list:
+                        errs.append("contributions.checks.enable 禁止声明系统保留模块名 'governance'")
+            if "on_demand" in checks and checks["on_demand"] is not None:
+                od = checks["on_demand"]
+                if not isinstance(od, list) or not all(isinstance(x, str) and x.strip() for x in od):
+                    errs.append("contributions.checks.on_demand 必须为非空字符串列表")
+                else:
+                    od_list = [x.strip() for x in od]
+                    if "governance" in od_list:
+                        errs.append("contributions.checks.on_demand 禁止声明系统保留模块名 'governance'")
+            overlap = sorted(set(en_list) & set(od_list))
+            if overlap:
+                errs.append(f"contributions.checks.enable 与 on_demand 存在重复检查名: {overlap}")
             if "default_options" in checks and checks["default_options"] is not None:
                 if not isinstance(checks["default_options"], dict):
                     errs.append("contributions.checks.default_options 必须为 JSON 对象")
@@ -435,7 +643,7 @@ def check_plugin_conflicts(plugins: list[tuple[str, Path, dict[str, Any]]]) -> l
                         cname = static_check_name(fp)
                         if cname not in declared_checks:
                             declared_checks.append(cname)
-        for en_name in checks_cfg.get("enable") or []:
+        for en_name in list(checks_cfg.get("enable") or []) + list(checks_cfg.get("on_demand") or []):
             if isinstance(en_name, str) and en_name not in declared_checks:
                 declared_checks.append(en_name)
 
@@ -544,6 +752,47 @@ def apply_compose_plugins_include(
     return norm
 
 
+def render_gitignore_plugins_block(
+    valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
+) -> tuple[str, bool]:
+    """渲染 .gitignore 中的 # KIT:PLUGINS-GITIGNORE BEGIN ... END 受管区块，返回 (区块文本, 是否有规则)。"""
+    sections: list[list[str]] = []
+    for pid, (_, pdata) in sorted(valid_plugins.items()):
+        raw_lines = (pdata.get("contributions") or {}).get("gitignore") or []
+        if not isinstance(raw_lines, list):
+            continue
+        cleaned = [str(line).rstrip("\r\n") for line in raw_lines]
+        if any(line.strip() for line in cleaned):
+            sections.append([f"# [plugin: {pid}]", *cleaned])
+    if not sections:
+        return f"{GITIGNORE_PLUGINS_BEGIN}\n{GITIGNORE_PLUGINS_END}", False
+    body_lines: list[str] = []
+    for idx, sec in enumerate(sections):
+        if idx > 0:
+            body_lines.append("")
+        body_lines.extend(sec)
+    block = f"{GITIGNORE_PLUGINS_BEGIN}\n" + "\n".join(body_lines) + f"\n{GITIGNORE_PLUGINS_END}"
+    return block, True
+
+
+def apply_gitignore_plugins_block(
+    gitignore_text: str,
+    valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
+) -> str:
+    """幂等更新 .gitignore 的插件托管区块（支持 Drop-in、升级与卸载清理，不触碰区块外用户规则）。"""
+    norm = gitignore_text.lstrip("\ufeff").replace("\r\n", "\n")
+    block, has_rules = render_gitignore_plugins_block(valid_plugins)
+    if GITIGNORE_PLUGINS_RE.search(norm):
+        updated = GITIGNORE_PLUGINS_RE.sub(lambda _m: block, norm, count=1)
+        return updated if updated.endswith("\n") else updated + "\n"
+    if not has_rules:
+        return norm
+    base = norm.rstrip("\n")
+    if base:
+        return base + "\n\n" + block + "\n"
+    return block + "\n"
+
+
 def _rmdir_if_empty(path: Path) -> None:
     try:
         if path.is_dir() and not any(path.iterdir()):
@@ -552,14 +801,27 @@ def _rmdir_if_empty(path: Path) -> None:
         pass
 
 
+def _is_raw_template_root(root: Path) -> bool:
+    agents_path = root / "AGENTS.md"
+    if not agents_path.is_file():
+        return False
+    try:
+        txt = agents_path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return False
+    return ("{{" + "PROJECT_NAME}}") in txt and ("{{" + "INIT_DATE}}") in txt
+
+
 def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any]:
-    """宿主机插件同步：技能薄存根、.docker/compose.yml include 区块、缺失工作区种子、日志标签合并。"""
+    """宿主机插件同步：技能薄存根、.docker/compose.yml include 区块、缺失工作区种子、日志标签合并与 .docker/.env 同步。"""
     valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_version)
     skills_written: list[str] = []
     skills_removed: list[str] = []
     seeds_copied: list[str] = []
     log_tags_added: list[str] = []
     compose_updated = False
+    gitignore_updated = False
+    docker_env_updated = False
     extra_errors: list[str] = []
 
     # 1. Sync thin .agents/skills/<id>/SKILL.md stubs
@@ -598,6 +860,15 @@ def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any
         if old_compose.replace("\r\n", "\n") != new_compose:
             compose_path.write_text(new_compose, encoding="utf-8", newline="\n")
             compose_updated = True
+
+    # 2b. Sync .gitignore # KIT:PLUGINS-GITIGNORE block (supports drop-in, upgrade, and clean uninstall)
+    gi_path = root / ".gitignore"
+    if gi_path.is_file() and not _is_raw_template_root(root):
+        old_gi = gi_path.read_text(encoding="utf-8-sig")
+        new_gi = apply_gitignore_plugins_block(old_gi, valid_plugins)
+        if old_gi.lstrip("\ufeff").replace("\r\n", "\n") != new_gi:
+            gi_path.write_text(new_gi, encoding="utf-8", newline="\n")
+            gitignore_updated = True
 
     # 3. Copy missing workspace_seeds (never overwrite existing files)
     for _, (pdir, pdata) in sorted(valid_plugins.items()):
@@ -641,6 +912,44 @@ def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any
                             newline="\n",
                         )
 
+    # 5. Ensure self-documenting .docker/.env exists and sync host-detected vars in place
+    if (root / ".docker").is_dir() and not _is_raw_template_root(root):
+        env_path = root / DOCKER_ENV_REL
+        old_env_txt = env_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if env_path.is_file() else None
+        existing_env = parse_env_text(old_env_txt) if old_env_txt is not None else {}
+        needs_fonts = any(
+            bool(((pdata.get("contributions") or {}).get("docker") or {}).get("needs_host_fonts"))
+            for _, (_, pdata) in valid_plugins.items()
+        )
+        fonts_arg: str | None = None
+        remove_fonts_arg = False
+        if needs_fonts:
+            if "HOST_FONTS_DIR" not in existing_env:
+                detected = detect_host_fonts_dir()
+                if detected:
+                    fonts_arg = detected
+        else:
+            remove_fonts_arg = True
+
+        uid_gid = detect_host_uid_gid()
+        uid_gid_arg: tuple[int, int] | None = None
+        if uid_gid != (0, 0) and ("HOST_UID" not in existing_env or "HOST_GID" not in existing_env):
+            cur_uid = existing_env.get("HOST_UID")
+            cur_gid = existing_env.get("HOST_GID")
+            uid_gid_arg = (
+                int(cur_uid) if (cur_uid and cur_uid.isdigit()) else uid_gid[0],
+                int(cur_gid) if (cur_gid and cur_gid.isdigit()) else uid_gid[1],
+            )
+
+        write_docker_env(
+            root,
+            fonts_dir=fonts_arg,
+            uid_gid=uid_gid_arg,
+            remove_fonts_dir=remove_fonts_arg,
+        )
+        new_env_txt = env_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if env_path.is_file() else None
+        docker_env_updated = old_env_txt != new_env_txt
+
     all_errors: dict[str, list[str]] = dict(plugin_errors)
     if extra_errors:
         all_errors["_sync"] = extra_errors
@@ -652,8 +961,10 @@ def sync_plugins(root: Path, *, kit_version: str | None = None) -> dict[str, Any
         "skills_removed": skills_removed,
         "compose_updated": compose_updated,
         "compose_includes": include_paths,
+        "gitignore_updated": gitignore_updated,
         "seeds_copied": seeds_copied,
         "log_tags_added": log_tags_added,
+        "docker_env_updated": docker_env_updated,
     }
 
 
@@ -705,6 +1016,15 @@ def check_plugins_sync_status(root: Path, *, kit_version: str | None = None) -> 
         if actual_compose != expected_compose:
             warnings.append(
                 f"{COMPOSE_REL} 插件 include 区块未同步（请运行 python ai_src/lint.py --sync-plugins）"
+            )
+
+    gi_path = root / ".gitignore"
+    if gi_path.is_file() and not _is_raw_template_root(root):
+        actual_gi = gi_path.read_text(encoding="utf-8-sig").lstrip("\ufeff").replace("\r\n", "\n")
+        expected_gi = apply_gitignore_plugins_block(actual_gi, valid_plugins)
+        if actual_gi != expected_gi:
+            warnings.append(
+                ".gitignore 插件忽略规则区块未同步（请运行 python ai_src/lint.py --sync-plugins）"
             )
 
     return warnings

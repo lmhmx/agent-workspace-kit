@@ -36,6 +36,7 @@ from lint_checks import (  # noqa: E402
     LintContext,
     discover_installed_plugins,
     parse_kit_version_from_agents,
+    read_docker_env,
     resolve_path,
     sync_plugins,
 )
@@ -418,31 +419,9 @@ def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
     return [item[2] for item in indexed_events[-limit:]]
 
 
-def _read_docker_env(root: Path) -> dict[str, str]:
-    env_path = root / ".docker" / ".env"
-    result: dict[str, str] = {}
-    if not env_path.is_file():
-        return result
-    try:
-        raw_lines = env_path.read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return result
-    for raw in raw_lines:
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
-            v = v[1:-1]
-        if k:
-            result[k] = v
-    return result
-
-
 def _collect_brief_container(root: Path) -> dict[str, Any]:
     configured = (root / COMPOSE_REL).is_file()
-    docker_env = _read_docker_env(root)
+    docker_env = read_docker_env(root)
     target = (docker_env.get("DOCKER_TARGET") or "local").strip().lower()
     if target == "remote-ssh":
         host = (docker_env.get("REMOTE_SSH_HOST") or "").strip()
@@ -605,10 +584,13 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         if c.get("status") == "remote_configured":
             print(
                 f"[容器] 模式=remote-ssh (host={c.get('remote_host', '')}, dir={c.get('remote_dir', '')}) — "
-                "业务容器命令须在远程服务器原位执行（切勿在本地运行业务容器）"
+                "本地为控制桩，业务代码与容器命令须在远程服务器原位执行（如已安装远程插件请按下方插件路由执行）"
             )
         else:
-            print("[容器] 模式=remote-ssh (配置不完整：请在 .docker/.env 补全 REMOTE_SSH_HOST 与 REMOTE_PROJECT_DIR)")
+            print(
+                "[容器] 模式=remote-ssh (配置不完整：请人类在 .docker/.env 补全 "
+                "REMOTE_SSH_HOST=<SSH别名> 与 REMOTE_PROJECT_DIR=<远程绝对路径>，文件顶部附有格式说明)"
+            )
     elif c.get("configured"):
         print(f"[容器] {c['container']} -> {c['status']} (模式=local)")
     else:
@@ -690,10 +672,14 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
         print(f"[SYNC] 已清理失效技能存根: {result['skills_removed']}")
     if result["compose_updated"]:
         print(f"[SYNC] 已更新 {COMPOSE_REL} 插件 include: {result['compose_includes']}")
+    if result.get("gitignore_updated"):
+        print("[SYNC] 已更新 .gitignore 插件忽略规则区块")
     if result["seeds_copied"]:
         print(f"[SYNC] 已补齐缺失工作区种子: {result['seeds_copied']}")
     if result["log_tags_added"]:
         print(f"[SYNC] 已合并日志标签至 ai_docs/log_schema.json: {result['log_tags_added']}")
+    if result.get("docker_env_updated"):
+        print("[SYNC] 已创建/更新 .docker/.env（保留全部人类注释与自定义键）")
     if result["errors"]:
         for pname, errs in sorted(result["errors"].items()):
             for err in errs:
@@ -758,23 +744,25 @@ def main() -> int:
             print(msg, file=sys.stderr)
         return 1
 
-    # Merge plugin default_options underneath lint_config.json options
+    # 按 plugin_id 隔离保存插件 default_options（杜绝跨插件或污染 governance 命名空间）
     disabled_set = {x for x in (raw_config.get("disabled") or []) if isinstance(x, str)}
-    merged_options: dict[str, Any] = {}
+    plugin_default_options: dict[str, dict[str, Any]] = {}
     plugin_enabled: list[str] = []
+    plugin_on_demand: set[str] = set()
     for pid, (_, pdata) in sorted(valid_plugins.items()):
         checks_cfg = (pdata.get("contributions") or {}).get("checks") or {}
         d_opts = checks_cfg.get("default_options") or {}
-        if isinstance(d_opts, dict):
-            merged_options.update(d_opts)
+        if isinstance(d_opts, dict) and d_opts:
+            plugin_default_options[pid] = dict(d_opts)
         if pid in disabled_set:
             continue
         for cname in checks_cfg.get("enable") or []:
             if cname not in plugin_enabled:
                 plugin_enabled.append(cname)
-    merged_options.update(raw_config.get("options") or {})
+        for cname in checks_cfg.get("on_demand") or []:
+            plugin_on_demand.add(cname)
     config = dict(raw_config)
-    config["options"] = merged_options
+    config["options"] = dict(raw_config.get("options") or {})
 
     def _is_disabled(check_name: str) -> bool:
         pid = check_plugins.get(check_name)
@@ -785,6 +773,15 @@ def main() -> int:
         if cname not in enabled_cfg and not _is_disabled(cname):
             enabled_cfg.append(cname)
 
+    def _check_mode(check_name: str) -> str:
+        if _is_disabled(check_name):
+            return "disabled"
+        if check_name in enabled_cfg:
+            return "enabled"
+        if check_name in plugin_on_demand:
+            return "on_demand"
+        return "disabled"
+
     if args.list:
         if args.json:
             payload = {
@@ -792,6 +789,7 @@ def main() -> int:
                     {
                         "name": name,
                         "enabled": name in enabled_cfg,
+                        "mode": _check_mode(name),
                         "plugin": check_plugins.get(name),
                         "description": getattr(mod, "DESCRIPTION", ""),
                     }
@@ -803,13 +801,13 @@ def main() -> int:
             return 0
         print("=== 已安装质检模块 ===")
         for name, mod in checks.items():
-            state = "enabled" if name in enabled_cfg else "disabled"
+            state = _check_mode(name)
             pid = check_plugins.get(name)
             src_tag = f" (plugin:{pid})" if pid else ""
             desc = getattr(mod, "DESCRIPTION", "")
             print(f"  - {name} [{state}]{src_tag}: {desc}")
         for name, err in sorted(load_errors.items()):
-            state = "enabled" if name in enabled_cfg else "disabled"
+            state = _check_mode(name)
             print(f"  - {name} [{state}, load_error]: {err}")
         return 0
 
@@ -867,6 +865,7 @@ def main() -> int:
         args=args,
         agents_path=resolve_path(ROOT, args.agents),
         check_plugins=check_plugins,
+        plugin_default_options=plugin_default_options,
     )
 
     all_issues: list[str] = []

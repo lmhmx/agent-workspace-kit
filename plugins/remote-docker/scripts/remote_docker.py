@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""远程 Linux 服务器 Docker 原位执行工具（纯标准库零依赖，不做任何本地/远程文件复制同步）。
+"""远程 Linux 服务器 Docker 原位执行工具（纯标准库零依赖，不做任何整仓本地/远程同步）。
 
-配置读取自项目 `.docker/.env`（参考 `.docker/remote.env.example`）：
+配置读取自本机 `.docker/.env`（文件顶部附有完整变量与格式说明；缺失时可运行 `python ai_src/lint.py --sync-plugins` 生成）：
     DOCKER_TARGET=remote-ssh
     REMOTE_SSH_HOST=my-gpu-server
     REMOTE_PROJECT_DIR=/data/projects/my_proj
@@ -14,7 +14,10 @@
     python ai_plugins/remote-docker/scripts/remote_docker.py compose -- up -d
     python ai_plugins/remote-docker/scripts/remote_docker.py exec -- python src/eval.py
     python ai_plugins/remote-docker/scripts/remote_docker.py run-bg --name train1 -- python src/train.py
+    python ai_plugins/remote-docker/scripts/remote_docker.py ps
+    python ai_plugins/remote-docker/scripts/remote_docker.py kill --name train1
     python ai_plugins/remote-docker/scripts/remote_docker.py logs --job train1 --tail 80
+    python ai_plugins/remote-docker/scripts/remote_docker.py fetch deliverables/fig1.png
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ from pathlib import Path
 
 JOB_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$")
 SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
+ALLOWED_SIGNALS = ("TERM", "INT", "KILL")
 DISALLOWED_SSH_OPT_PATTERNS = (
     re.compile(r"(?i)(?:^|[^a-z])(?:sshpass|password|passwd)\s*="),
     re.compile(r"(?i)^(?:sshpass|--password|--passwd)$"),
@@ -123,7 +127,7 @@ def load_remote_config(root: Path) -> tuple[RemoteConfig | None, list[str], list
             errors.append(f"{key} 包含非法换行或空字节")
 
     if not host:
-        errors.append("缺少 REMOTE_SSH_HOST（请在 .docker/.env 配置 ~/.ssh/config 中的主机别名）")
+        errors.append("缺少 REMOTE_SSH_HOST（请人类在 .docker/.env 配置 ~/.ssh/config 主机别名，文件顶部附有格式说明）")
     else:
         if host.startswith("-"):
             errors.append(f"REMOTE_SSH_HOST 不得以 '-' 开头: {host!r}")
@@ -133,7 +137,7 @@ def load_remote_config(root: Path) -> tuple[RemoteConfig | None, list[str], list
             errors.append("REMOTE_SSH_HOST 禁止内联密码（请使用 ~/.ssh/config 别名与密钥认证）")
 
     if not project_dir:
-        errors.append("缺少 REMOTE_PROJECT_DIR（请在 .docker/.env 配置远程服务器项目目录绝对路径）")
+        errors.append("缺少 REMOTE_PROJECT_DIR（请人类在 .docker/.env 配置远程服务器项目目录绝对路径，文件顶部附有格式说明）")
 
     if compose_file.startswith("-"):
         errors.append(f"REMOTE_COMPOSE_FILE 不得以 '-' 开头: {compose_file!r}")
@@ -176,6 +180,25 @@ def _strip_leading_dashdash(items: list[str]) -> list[str]:
 
 def _build_ssh_argv(cfg: RemoteConfig, remote_cmd: str) -> list[str]:
     return ["ssh", *cfg.ssh_opts, "--", cfg.host, remote_cmd]
+
+
+def _translate_ssh_opts_for_scp(ssh_opts: tuple[str, ...]) -> list[str]:
+    """将 ssh 参数中的 `-p <port>` 映射为 scp 的 `-P <port>`，其余选项保持原样。"""
+    out: list[str] = []
+    i = 0
+    while i < len(ssh_opts):
+        tok = ssh_opts[i]
+        if tok == "-p" and i + 1 < len(ssh_opts):
+            out.extend(["-P", ssh_opts[i + 1]])
+            i += 2
+            continue
+        if tok.startswith("-p") and len(tok) > 2 and tok[2:].isdigit():
+            out.append("-P" + tok[2:])
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
 
 
 def _format_cmd_display(argv: list[str]) -> str:
@@ -229,6 +252,36 @@ def _validate_service(service: str) -> str | None:
         print(f"[FAIL] 非法服务名 {service!r}（仅允许字母/数字/_/./-）", file=sys.stderr)
         return None
     return svc
+
+
+def _validate_job_name(raw_name: str) -> str | None:
+    job = raw_name.strip()
+    if not JOB_NAME_RE.match(job):
+        print(
+            f"[FAIL] 非法任务名 {raw_name!r}（须匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{{0,47}}$）",
+            file=sys.stderr,
+        )
+        return None
+    return job
+
+
+def _validate_safe_remote_file_rel(raw: str) -> tuple[str | None, str | None]:
+    s = raw.strip().replace("\\", "/")
+    if not s or _has_control_chars(s):
+        return None, "远程文件相对路径不能为空或包含控制字符"
+    if s.startswith("/") or re.match(r"^[A-Za-z]:", s):
+        return None, f"fetch 仅允许远程项目目录内的相对文件路径（禁止绝对路径）: {raw!r}"
+    if s.endswith("/"):
+        return None, f"fetch 仅支持单文件单向拉取（禁止拉取目录）: {raw!r}"
+    if any(ch in s for ch in ("*", "?", "[", "]")):
+        return None, f"fetch 禁止通配符批量拉取（仅支持单个具体文件）: {raw!r}"
+    raw_parts = [p for p in s.split("/") if p]
+    if not raw_parts or any(p == ".." for p in raw_parts):
+        return None, f"fetch 路径禁止 '..' 穿越: {raw!r}"
+    parts = [p for p in raw_parts if p != "."]
+    if not parts:
+        return None, f"fetch 远程路径无效: {raw!r}"
+    return "/".join(parts), None
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -285,12 +338,8 @@ def _cmd_run_bg(args: argparse.Namespace) -> int:
     cfg = _require_config(args)
     if cfg is None:
         return 1
-    job = args.name.strip()
-    if not JOB_NAME_RE.match(job):
-        print(
-            f"[FAIL] 非法任务名 {args.name!r}（须匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{{0,47}}$）",
-            file=sys.stderr,
-        )
+    job = _validate_job_name(args.name)
+    if job is None:
         return 1
     service = _validate_service(args.service)
     if service is None:
@@ -300,21 +349,96 @@ def _cmd_run_bg(args: argparse.Namespace) -> int:
         print("[FAIL] run-bg 子命令缺少容器内执行命令（示例: run-bg --name train1 -- python src/train.py）", file=sys.stderr)
         return 1
 
-    log_path = f"/workspace/.ai-tmp/remote-jobs/{job}.log"
+    job_dir = "/workspace/.ai-tmp/remote-jobs"
+    log_path = f"{job_dir}/{job}.log"
+    pid_path = f"{job_dir}/{job}.pid"
+    exit_path = f"{job_dir}/{job}.exit"
     inner_exec = " ".join(shlex.quote(a) for a in cmd_args)
+    runner_sh = f"{inner_exec}; printf '%s\\n' \"$?\" > {shlex.quote(exit_path)}"
     inner_sh = (
-        f"mkdir -p /workspace/.ai-tmp/remote-jobs && "
-        f"nohup {inner_exec} > {shlex.quote(log_path)} 2>&1 < /dev/null & echo $!"
+        f"mkdir -p {job_dir} && rm -f {shlex.quote(exit_path)} && "
+        f"nohup sh -c {shlex.quote(runner_sh)} > {shlex.quote(log_path)} 2>&1 < /dev/null & "
+        f"pid=$!; printf '%s\\n' \"$pid\" > {shlex.quote(pid_path)}; echo \"$pid\""
     )
     q_dir = shlex.quote(cfg.project_dir)
     q_compose = shlex.quote(cfg.compose_file)
     q_service = shlex.quote(service)
     remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} sh -c {shlex.quote(inner_sh)}"
     hints = [
-        f"[INFO] 后台任务日志路径（远程）: .ai-tmp/remote-jobs/{job}.log",
+        f"[INFO] 后台任务文件（远程）: .ai-tmp/remote-jobs/{job}.{{log,pid,exit}}",
+        f"[INFO] 查看任务状态: python ai_plugins/remote-docker/scripts/remote_docker.py ps",
         f"[INFO] 查看日志命令: python ai_plugins/remote-docker/scripts/remote_docker.py logs --job {job}",
+        f"[INFO] 终止任务命令: python ai_plugins/remote-docker/scripts/remote_docker.py kill --name {job}",
     ]
     return _execute_remote(cfg, remote_cmd, args.dry_run, extra_hints=hints)
+
+
+def _cmd_ps(args: argparse.Namespace) -> int:
+    cfg = _require_config(args)
+    if cfg is None:
+        return 1
+    service = _validate_service(args.service)
+    if service is None:
+        return 1
+    inner_sh = (
+        'dir=/workspace/.ai-tmp/remote-jobs; '
+        'if [ ! -d "$dir" ]; then echo "(无后台任务)"; exit 0; fi; '
+        'found=0; '
+        'for pf in "$dir"/*.pid; do '
+        '  [ -f "$pf" ] || continue; found=1; '
+        '  name=$(basename "$pf" .pid); '
+        '  pid=$(cat "$pf" 2>/dev/null | tr -d "[:space:]"); '
+        '  ef="$dir/$name.exit"; '
+        '  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then '
+        '    st="running"; '
+        '  elif [ -f "$ef" ]; then '
+        '    code=$(cat "$ef" 2>/dev/null | tr -d "[:space:]"); '
+        '    st="exited($code)"; '
+        '  else '
+        '    st="stopped(no-exit-code)"; '
+        '  fi; '
+        '  printf "%s\\tpid=%s\\tstatus=%s\\tlog=.ai-tmp/remote-jobs/%s.log\\n" "$name" "${pid:-?}" "$st" "$name"; '
+        'done; '
+        'if [ "$found" -eq 0 ]; then echo "(无后台任务)"; fi'
+    )
+    q_dir = shlex.quote(cfg.project_dir)
+    q_compose = shlex.quote(cfg.compose_file)
+    q_service = shlex.quote(service)
+    remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} sh -c {shlex.quote(inner_sh)}"
+    return _execute_remote(cfg, remote_cmd, args.dry_run)
+
+
+def _cmd_kill(args: argparse.Namespace) -> int:
+    cfg = _require_config(args)
+    if cfg is None:
+        return 1
+    job = _validate_job_name(args.name)
+    if job is None:
+        return 1
+    service = _validate_service(args.service)
+    if service is None:
+        return 1
+    sig = args.signal.strip().upper()
+    if sig not in ALLOWED_SIGNALS:
+        print(f"[FAIL] 不支持的信号 {args.signal!r}（仅允许 {ALLOWED_SIGNALS}）", file=sys.stderr)
+        return 1
+
+    pid_path = f"/workspace/.ai-tmp/remote-jobs/{job}.pid"
+    inner_sh = (
+        f'pf={shlex.quote(pid_path)}; '
+        f'if [ ! -f "$pf" ]; then echo "[FAIL] 未找到后台任务 PID 文件: {job}" >&2; exit 1; fi; '
+        'pid=$(cat "$pf" 2>/dev/null | tr -d "[:space:]"); '
+        'if [ -z "$pid" ]; then echo "[FAIL] PID 文件为空" >&2; exit 1; fi; '
+        'if ! kill -0 "$pid" 2>/dev/null; then '
+        f'  echo "[INFO] 后台任务 {job} (pid=$pid) 已结束"; exit 0; '
+        'fi; '
+        f'kill -s {sig} "$pid" && echo "[OK] 已向后台任务 {job} (pid=$pid) 发送 SIG{sig}"'
+    )
+    q_dir = shlex.quote(cfg.project_dir)
+    q_compose = shlex.quote(cfg.compose_file)
+    q_service = shlex.quote(service)
+    remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} sh -c {shlex.quote(inner_sh)}"
+    return _execute_remote(cfg, remote_cmd, args.dry_run)
 
 
 def _cmd_logs(args: argparse.Namespace) -> int:
@@ -327,12 +451,8 @@ def _cmd_logs(args: argparse.Namespace) -> int:
 
     q_dir = shlex.quote(cfg.project_dir)
     if args.job:
-        job = args.job.strip()
-        if not JOB_NAME_RE.match(job):
-            print(
-                f"[FAIL] 非法任务名 {args.job!r}（须匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{{0,47}}$）",
-                file=sys.stderr,
-            )
+        job = _validate_job_name(args.job)
+        if job is None:
             return 1
         rel_log = f".ai-tmp/remote-jobs/{job}.log"
         remote_cmd = f"cd {q_dir} && tail -n {args.tail} {shlex.quote(rel_log)}"
@@ -344,6 +464,58 @@ def _cmd_logs(args: argparse.Namespace) -> int:
         q_service = shlex.quote(service)
         remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} logs --tail {args.tail} {q_service}"
     return _execute_remote(cfg, remote_cmd, args.dry_run)
+
+
+def _cmd_fetch(args: argparse.Namespace) -> int:
+    cfg = _require_config(args)
+    if cfg is None:
+        return 1
+    norm_rel, err = _validate_safe_remote_file_rel(args.remote_path)
+    if err or not norm_rel:
+        print(f"[FAIL] {err}", file=sys.stderr)
+        return 1
+
+    root = _resolve_root(args.root)
+    ai_tmp_root = (root / ".ai-tmp").resolve()
+    if args.out:
+        out_clean = args.out.strip().replace("\\", "/")
+        if not out_clean or out_clean.startswith("/") or re.match(r"^[A-Za-z]:", out_clean) or ".." in out_clean.split("/"):
+            print(f"[FAIL] --out 必须为 .ai-tmp/ 内的安全相对路径: {args.out!r}", file=sys.stderr)
+            return 1
+        out_rel = out_clean.removeprefix(".ai-tmp/").lstrip("/")
+        if not out_rel or out_rel.endswith("/"):
+            print(f"[FAIL] --out 必须指向具体目标文件名: {args.out!r}", file=sys.stderr)
+            return 1
+        local_dst = (ai_tmp_root / Path(*out_rel.split("/"))).resolve()
+    else:
+        local_dst = (ai_tmp_root / "remote-fetch" / Path(*norm_rel.split("/"))).resolve()
+
+    try:
+        local_dst.relative_to(ai_tmp_root)
+    except ValueError:
+        print(f"[FAIL] 本地落盘目标越界出 .ai-tmp/ 目录: {local_dst}", file=sys.stderr)
+        return 1
+
+    remote_full = f"{cfg.project_dir.rstrip('/')}/{norm_rel}"
+    scp_opts = _translate_ssh_opts_for_scp(cfg.ssh_opts)
+    scp_argv = ["scp", *scp_opts, "--", f"{cfg.host}:{remote_full}", str(local_dst)]
+    if args.dry_run:
+        print(
+            f"[DRY-RUN] 配置: target={cfg.target} host={cfg.host} "
+            f"remote={remote_full} -> local={local_dst}"
+        )
+        print(f"[DRY-RUN] SCP 命令: {_format_cmd_display(scp_argv)}")
+        return 0
+
+    if not shutil.which("scp"):
+        print("[FAIL] 本机未找到 scp 客户端，请先安装 OpenSSH 后再拉取预览文件。", file=sys.stderr)
+        return 1
+
+    local_dst.parent.mkdir(parents=True, exist_ok=True)
+    res = subprocess.run(scp_argv, check=False)
+    if res.returncode == 0:
+        print(f"[OK] 已单向拉取远程文件至本地临时目录: {local_dst}")
+    return int(res.returncode)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -374,13 +546,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_exec.add_argument("cmd_args", nargs=argparse.REMAINDER, help="容器内执行命令及参数（建议用 -- 分隔）")
     p_exec.set_defaults(func=_cmd_exec)
 
-    p_bg = sub.add_parser("run-bg", help="在远程容器内启动断线不中断的后台任务（nohup 写日志至 .ai-tmp/remote-jobs/）")
+    p_bg = sub.add_parser("run-bg", help="在远程容器内启动断线不中断的后台任务（落盘 .ai-tmp/remote-jobs/<job>.{log,pid,exit}）")
     p_bg.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_bg.add_argument("--name", required=True, help="任务名（匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$）")
     p_bg.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
     p_bg.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
     p_bg.add_argument("cmd_args", nargs=argparse.REMAINDER, help="容器内后台执行命令及参数（建议用 -- 分隔）")
     p_bg.set_defaults(func=_cmd_run_bg)
+
+    p_ps = sub.add_parser("ps", help="列出远程容器内 run-bg 后台任务的运行状态、PID 与退出码")
+    p_ps.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_ps.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
+    p_ps.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_ps.set_defaults(func=_cmd_ps)
+
+    p_kill = sub.add_parser("kill", help="终止远程容器内指定的 run-bg 后台任务")
+    p_kill.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_kill.add_argument("--name", required=True, help="待终止的任务名")
+    p_kill.add_argument("--signal", choices=ALLOWED_SIGNALS, default="TERM", help="发送的信号（默认 TERM）")
+    p_kill.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
+    p_kill.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_kill.set_defaults(func=_cmd_kill)
 
     p_logs = sub.add_parser("logs", help="查看远程容器日志或 run-bg 后台任务日志")
     p_logs.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
@@ -389,6 +575,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_logs.add_argument("--tail", type=int, default=100, help="显示末尾行数（默认 100）")
     p_logs.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
     p_logs.set_defaults(func=_cmd_logs)
+
+    p_fetch = sub.add_parser("fetch", help="按需单向拉取单个远程预览图或交付件至本地 .ai-tmp/（严禁整仓/目录同步）")
+    p_fetch.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_fetch.add_argument("remote_path", help="远程项目目录内的单个文件相对路径（如 deliverables/fig1.png）")
+    p_fetch.add_argument("--out", default="", help="可选：本地 .ai-tmp/ 内的目标相对文件路径（默认 remote-fetch/<remote_path>）")
+    p_fetch.add_argument("--dry-run", action="store_true", help="仅打印构造的 SCP 命令，不实际下载")
+    p_fetch.set_defaults(func=_cmd_fetch)
 
     return ap
 

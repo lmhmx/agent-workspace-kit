@@ -38,6 +38,7 @@
     "checks": {
       "dir": "checks",
       "enable": ["my_check"],
+      "on_demand": [],
       "default_options": {}
     },
     "tools": [
@@ -92,17 +93,18 @@
 `contributions` 及其全部子键均可选，按需声明：
 
 1. **`checks`**（模块化质检插件）
-   - `dir`：包含 `check_*.py` 的插件内相对目录；`enable`：声明的检查模块名列表（全局不得与内置 `governance` 或其他插件重名）；`default_options`：默认参数（低于 `ai_docs/lint_config.json` 中 `options` 与 `plugins.<id>` 的优先级）。
-   - `ai_src/lint.py` 自动扫描 `ai_plugins/<id>/<dir>/check_*.py`；模块可通过 CLI 参数（`CLI_TRIGGERS`）、`lint_config.json` 的 `enabled` 或非空 `targets.<name>` 自动激活，无需手改配置即可即插即用。
+   - `dir`：包含 `check_*.py` 的插件内相对目录；`enable`：默认随 `python ai_src/lint.py` 启用的常驻检查模块名列表；`on_demand`：按 CLI 参数（`CLI_TRIGGERS`）、`lint_config.json` 中非空 `targets.<name>` 或 `--only <name>` 按需激活的检查模块名列表（如 `report-cn` 的 `markdown`/`tex`/`docx`/`pptx`，避免裸跑 `lint.py` 刷出无意义的 `[SKIP]` 噪音）。`enable` 与 `on_demand` 不可重叠，且全局不得与内置 `governance` 或其他插件重名。
+   - `default_options`：按 `plugin_id` 严格隔离作用域的默认参数（仅对本插件检查器生效，不污染其他插件或 `governance`），优先级：`plugin.default_options < lint_config.json options < plugins.<id> < options.<check_name>`。
+   - `ai_src/lint.py` 自动扫描 `ai_plugins/<id>/<dir>/check_*.py`，无需手动改配置即可即插即用。
 2. **`tools`**（动态工具索引）
    - 对象数组，每项包含 `scenario`、`script`（插件内存在的文件相对路径）、`summary`、`usage`。
    - 运行 `python ai_src/lint.py --tools [--json]` 时与核心工具表动态聚合展示。
 3. **`hooks`**（底座运行时钩子事件总线）
    - 键取自 `session-start`、`pre-edit`、`pre-bash`、`stop`，值为插件内 Python 脚本相对路径。
-   - 通用底座内置受管事件总线 `ai_src/hook_bus.py`，**即使未安装 `agent-hooks` 插件**，任何声明 `contributions.hooks.<event>` 的第三方插件也可直接经由 `ai_src/hook_bus.py` 原生生效；若当前 0 个插件声明某事件，`hook_bus.py` 以退出码 `0` 静默放行，卸载 `agent-hooks` 绝不会导致 Cursor `failClosed: true` 锁死。
-   - **调度与传参契约**：`ai_src/hook_bus.py` 按插件 `id` 字典序依次执行：
+   - 通用底座内置受管事件总线 `ai_src/hook_bus.py`（配合共享辅助 `ai_src/hook_utils.py`），**即使未安装 `agent-hooks` 插件**，任何声明 `contributions.hooks.<event>` 的第三方插件也可直接经由 `ai_src/hook_bus.py` 原生生效；若当前 0 个插件声明某事件，`hook_bus.py` 以退出码 `0` 静默放行，卸载 `agent-hooks` 绝不会导致 Cursor `failClosed: true` 锁死；若本地第三方插件的 `plugin.json` 写坏，`pre-edit` 放行对该损坏 `plugin.json` 本身的编辑以解除死锁（受保护内置插件与其余路径保持 fail-closed）。
+   - **调度、归一化信封与传参契约**：`ai_src/hook_bus.py` 按插件 `id` 字典序依次执行：
      - `python <script> <event> --root <root> --format <fmt>`（`pre-edit` 透传 `--path <target>`，`pre-bash` 透传 `--cmd <command>`）
-     - 通过 `stdin` 透传原始 JSON 负载，并设置环境变量 `AWKIT_HOOK_BUS_ACTIVE=1` 防止递归调用。建议插件脚本兼容 `<event>` 子命令与 `parse_known_args()` 或直接解析 `stdin` JSON。
+     - 通过 `stdin` 透传原始 Claude / Cursor JSON 负载，并统一注入归一化字段 `"_awkit": {"version": 1, "event": ..., "root": ..., "format": ..., "path": ..., "rel_path": ..., "command": ...}`；同时将 `ai_src/` 注入 `PYTHONPATH`（便于复用 `hook_utils.py`）并设置 `AWKIT_HOOK_BUS_ACTIVE=1` 防止递归调用。
    - **退出码与输出约定**：
      - `pre-edit` / `pre-bash`：退出 `0` 放行；任一插件钩子退出非零（推荐 `2`）即立刻短路阻断（总线返回 `2` 并透传其 `stderr` 原因）。
      - `session-start` / `stop`：永不阻断会话（总线始终退出 `0`）；各插件向 `stdout` 输出的纯文本或 JSON（`hookSpecificOutput.additionalContext` / `additional_context` / `systemMessage` / `user_message`）会被合并到单份钩子响应中。
@@ -121,8 +123,8 @@
      容器命令统一使用 `docker compose -f .docker/compose.yml ...`；若需宿主机字体挂载，同时设 `"needs_host_fonts": true`（本机 `HOST_FONTS_DIR` / `HOST_UID` / `HOST_GID` 写入 `.docker/.env`）。
 5. **`workspace_seeds`**（项目工作区种子文件）
    - 映射 `{"<插件内相对源路径>": "<项目根相对目标路径>"}`。初始化或执行同步时**仅在目标文件不存在时复制**，绝不覆盖用户已定制的文件。
-6. **`gitignore`**（忽略规则追加）
-   - 字符串数组，安装插件时幂等追加至项目根 `.gitignore`。
+6. **`gitignore`**（托管忽略规则区块）
+   - 字符串数组，由 `lint.py --sync-plugins` / `awkit` 幂等同步写入项目根 `.gitignore` 的 `# KIT:PLUGINS-GITIGNORE BEGIN ... END` 区块，天然覆盖初始化、Drop-in 接入、插件升级更新与卸载自动清理，且绝不触碰区块外的用户自定义规则。
 7. **`log_tags`**（变更日志领域标签）
    - 映射 `{"<tag>": "<中文说明>"}`，若项目存在 `ai_docs/log_schema.json`（如安装了 `changelog` 插件），同步时自动合并注册。
 

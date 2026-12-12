@@ -10,6 +10,12 @@ from typing import Any
 
 from lint_checks._plugin_runtime import (  # noqa: F401
     COMPOSE_REL,
+    DOCKER_ENV_AUTO_MARKER,
+    DOCKER_ENV_REL,
+    DOCKER_ENV_TEMPLATE,
+    GITIGNORE_PLUGINS_BEGIN,
+    GITIGNORE_PLUGINS_END,
+    GITIGNORE_PLUGINS_RE,
     HOOK_EVENTS,
     LOG_TAG_RE,
     PLUGIN_ID_RE,
@@ -20,15 +26,22 @@ from lint_checks._plugin_runtime import (  # noqa: F401
     PLUGINS_INCLUDE_RE,
     RESERVED_COMPOSE_SERVICES,
     apply_compose_plugins_include,
+    apply_gitignore_plugins_block,
     check_plugin_conflicts,
     check_plugins_sync_status,
+    detect_host_fonts_dir,
+    detect_host_uid_gid,
     discover_installed_plugins,
     expected_plugin_compose_includes,
     extract_compose_service_names,
     normalize_compose_for_hash,
+    parse_env_text,
     parse_kit_version_from_agents,
     parse_semver,
+    read_docker_env,
     render_compose_plugins_include,
+    render_docker_env_text,
+    render_gitignore_plugins_block,
     render_plugin_skill_stub,
     resolve_within_dir,
     safe_rel_posix,
@@ -38,6 +51,7 @@ from lint_checks._plugin_runtime import (  # noqa: F401
     static_check_name,
     sync_plugins,
     validate_plugin_dir,
+    write_docker_env,
 )
 
 
@@ -49,11 +63,15 @@ class LintContext:
     agents_path: Path | None = None
     skipped: list[dict[str, str]] = field(default_factory=list)
     check_plugins: dict[str, str] = field(default_factory=dict)
+    plugin_default_options: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def options(self, check_name: str | None = None) -> dict[str, Any]:
-        opts = dict(self.config.get("options", {}))
+        opts: dict[str, Any] = {}
+        pid = self.check_plugins.get(check_name) if check_name else None
+        if pid and isinstance(self.plugin_default_options.get(pid), dict):
+            opts.update(self.plugin_default_options[pid])
+        opts.update(self.config.get("options", {}))
         if check_name:
-            pid = self.check_plugins.get(check_name)
             plugins_cfg = self.config.get("plugins", {})
             if pid and isinstance(plugins_cfg, dict) and isinstance(plugins_cfg.get(pid), dict):
                 opts.update(plugins_cfg[pid])

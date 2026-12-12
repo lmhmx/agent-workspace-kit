@@ -296,6 +296,10 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
                 else:
                     issues.append("AGENTS.md 在 KIT:PART-A END 与 # Part B 之间存在未授权内容")
 
+    resolved_conflicts = manifest.get("resolved_conflicts", {})
+    if not isinstance(resolved_conflicts, dict):
+        resolved_conflicts = {}
+
     drifted: list[str] = []
     for rel_path, expected_hash in manifest.get("managed", {}).items():
         fp = root / rel_path
@@ -307,6 +311,13 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
         else:
             actual = _sha256_file(fp)
         if actual != expected_hash:
+            rc_entry = resolved_conflicts.get(rel_path)
+            if (
+                isinstance(rc_entry, dict)
+                and rc_entry.get("upstream_sha256") == expected_hash
+                and rc_entry.get("merged_sha256") == actual
+            ):
+                continue
             drifted.append(rel_path)
     if drifted:
         hint = "（本机端口/GPU/挂载覆写建议放入 .docker/compose.override.yml 以免升级冲突）" if COMPOSE_REL in drifted else ""
@@ -324,8 +335,17 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
                 missing_plugins.append(pid)
                 continue
             expected_digest = pmeta.get("digest")
-            if expected_digest and sha256_dir(pdir) != expected_digest:
-                drifted_plugins.append(pid)
+            if expected_digest:
+                actual_digest = sha256_dir(pdir)
+                if actual_digest != expected_digest:
+                    rc_entry = resolved_conflicts.get(f"ai_plugins/{pid}")
+                    if (
+                        isinstance(rc_entry, dict)
+                        and rc_entry.get("upstream_sha256") == expected_digest
+                        and rc_entry.get("merged_sha256") == actual_digest
+                    ):
+                        continue
+                    drifted_plugins.append(pid)
         if missing_plugins:
             warnings.append(
                 f"清单登记的插件目录缺失（如已手动移除请运行 awkit plugin sync 或 awkit upgrade）: {missing_plugins}"
@@ -464,6 +484,7 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
         managed_ai_rels = {
             "ai_src/lint.py",
             "ai_src/hook_bus.py",
+            "ai_src/hook_utils.py",
             "ai_src/lint_checks/__init__.py",
             "ai_src/lint_checks/_plugin_runtime.py",
             "ai_src/lint_checks/check_governance.py",

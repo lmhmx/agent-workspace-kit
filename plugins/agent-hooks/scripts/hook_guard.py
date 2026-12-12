@@ -11,29 +11,85 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
-EXIT_ALLOW = 0
-EXIT_BLOCK = 2
 
-HOOK_BUS_ENV = "AWKIT_HOOK_BUS_ACTIVE"
+def _load_hook_utils() -> ModuleType:
+    existing = sys.modules.get("hook_utils")
+    if existing is not None:
+        return existing
+    sp = Path(__file__).resolve()
+    candidates: list[Path] = []
+    if len(sp.parents) >= 4:
+        candidates.append(sp.parents[3] / "ai_src" / "hook_utils.py")
+        candidates.append(sp.parents[3] / "template" / "ai_src" / "hook_utils.py")
+    candidates.append(Path.cwd() / "ai_src" / "hook_utils.py")
+    for cand in candidates:
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("hook_utils", cand)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["hook_utils"] = mod
+                spec.loader.exec_module(mod)
+                return mod
+    import hook_utils as mod  # type: ignore[import-not-found]
+    return mod
+
+
+_hu = _load_hook_utils()
+EXIT_ALLOW: int = _hu.EXIT_ALLOW
+HOOK_BUS_ENV: str = _hu.HOOK_BUS_ENV
+cmd_basename = _hu.cmd_basename
+configure_stdio = _hu.configure_stdio
+emit_block = _hu.emit_block
+extract_bash_command = _hu.extract_bash_command
+extract_edit_inputs = _hu.extract_edit_inputs
+extract_shell_wrapper_command = _hu.extract_shell_wrapper_command
+extract_ssh_remote_command = _hu.extract_ssh_remote_command
+normalize_repo_rel = _hu.normalize_repo_rel
+parse_stdin_json = _hu.parse_stdin_json
+path_eq = _hu.path_eq
+read_stdin_text = _hu.read_stdin_text
+resolve_format = _hu.resolve_format
+resolve_project_root = _hu.resolve_project_root
+split_shell_segments = _hu.split_shell_segments
+strip_leading_wrappers = _hu.strip_leading_wrappers
+tokenize_segment = _hu.tokenize_segment
 
 PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
 PART_A_MARKER_RE = re.compile(r"KIT:PART-A", re.IGNORECASE)
 PART_A_HEADING_RE = re.compile(r"(?m)^\s*(?:#\s+Part\s+A\b|##\s+A[1-5]\.)")
+USER_RULE_LINE_RE = re.compile(r"^\s*-\s+\[U\]")
 
 MANIFEST_REL_PATH = "ai_docs/.kit-manifest.json"
 HOST_ALLOWED_PY_PREFIXES = ("ai_src/", "ai_plugins/", "tests/")
+CORE_MANAGED_PROTECTED: frozenset[str] = frozenset({
+    "ai_src/lint.py",
+    "ai_src/hook_bus.py",
+    "ai_src/hook_utils.py",
+    "ai_src/lint_checks/__init__.py",
+    "ai_src/lint_checks/_plugin_runtime.py",
+    "ai_src/lint_checks/check_governance.py",
+    ".docker/compose.yml",
+    ".docker/Dockerfile.dockerignore",
+    ".docker/base/Dockerfile.base",
+    ".docker/base/requirements.base.txt",
+})
+ALWAYS_PROTECTED_PLUGINS: frozenset[str] = frozenset({"agent-hooks", "remote-docker"})
 
 PYTHON_BIN_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$")
 PY_LAUNCHER_VER_RE = re.compile(r"^-\d+(?:\.\d+)?(?:-\d+)?$")
-ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+PY_SRC_IMPORT_RE = re.compile(r"(?:^|[;\s])(?:from\s+src(?:\.|\s+import)|import\s+src(?:\b|\.))")
+REDIR_OP_RE = re.compile(r"^(?:\d*>>?|\d*>\|&?|&>>?)(.*)$")
 
 GIT_GLOBAL_OPTS_WITH_ARG = frozenset({
     "-C",
@@ -87,236 +143,71 @@ DOCKER_EXEC_OPTS_WITH_ARG = frozenset({
     "-p",
     "--publish",
 })
-SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "pwsh", "powershell"})
-
-
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
-
-def _resolve_root(cli_root: Path | None, payload: dict[str, Any] | None = None) -> Path:
-    if cli_root is not None:
-        return cli_root.resolve()
-    script_path = Path(__file__).resolve()
-    script_dir = script_path.parent
-    # 安装在派生项目 ai_plugins/<id>/scripts/hook_guard.py 时向上 3 级即为项目根
-    if (
-        len(script_path.parents) >= 4
-        and script_dir.name == "scripts"
-        and script_path.parents[2].name == "ai_plugins"
-    ):
-        return script_path.parents[3]
-    if script_dir.name == "ai_src":
-        return script_dir.parent
-    if isinstance(payload, dict):
-        raw_cwd = payload.get("cwd")
-        if isinstance(raw_cwd, str) and raw_cwd.strip():
-            cand = Path(raw_cwd.strip())
-            if cand.is_dir():
-                return cand.resolve()
-        ws_roots = payload.get("workspace_roots")
-        if isinstance(ws_roots, list):
-            for entry in ws_roots:
-                if isinstance(entry, str) and entry.strip():
-                    cand = Path(entry.strip())
-                    if cand.is_dir():
-                        return cand.resolve()
-    return Path.cwd().resolve()
-
-
-def _stdin_ready(fd: int, wait_ms: int) -> bool:
-    """跨平台探测 stdin 是否有可读数据，避免在父进程遗留的空闲管道上永久阻塞。"""
-    if os.name == "nt":
-        import ctypes
-        from ctypes import wintypes
-        import msvcrt
-        import time
-
-        try:
-            handle = msvcrt.get_osfhandle(fd)
-        except OSError:
-            return False
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetFileType.argtypes = [wintypes.HANDLE]
-        kernel32.GetFileType.restype = wintypes.DWORD
-        kernel32.PeekNamedPipe.argtypes = [
-            wintypes.HANDLE,
-            wintypes.LPVOID,
-            wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD),
-            ctypes.POINTER(wintypes.DWORD),
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        kernel32.PeekNamedPipe.restype = wintypes.BOOL
-
-        ftype = kernel32.GetFileType(wintypes.HANDLE(handle))
-        if ftype == 1:  # FILE_TYPE_DISK
-            return True
-        if ftype != 3:  # FILE_TYPE_CHAR (e.g. NUL) or unknown
-            return False
-
-        avail = wintypes.DWORD(0)
-        deadline = time.monotonic() + max(0, wait_ms) / 1000.0
-        while True:
-            ok = kernel32.PeekNamedPipe(
-                wintypes.HANDLE(handle),
-                None,
-                0,
-                None,
-                ctypes.byref(avail),
-                None,
-            )
-            if not ok:
-                return False
-            if avail.value > 0:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.005)
-
-    import select
-    import stat
-
-    try:
-        mode = os.fstat(fd).st_mode
-    except OSError:
-        return False
-    if stat.S_ISREG(mode):
-        return True
-    if stat.S_ISCHR(mode):
-        return False
-    try:
-        ready, _, _ = select.select([fd], [], [], max(0, wait_ms) / 1000.0)
-    except (OSError, ValueError):
-        return False
-    return bool(ready)
-
-
-def _read_stdin_text(wait_ms: int = 50) -> str:
-    stream = sys.stdin
-    if stream is None or stream.closed:
-        return ""
-    try:
-        if stream.isatty():
-            return ""
-    except Exception:
-        return ""
-    try:
-        fd = stream.fileno()
-    except Exception:
-        try:
-            return stream.read() or ""
-        except Exception:
-            return ""
-    if not _stdin_ready(fd, wait_ms):
-        return ""
-    try:
-        buf = getattr(stream, "buffer", None)
-        if buf is not None:
-            raw_bytes = buf.read()
-            if not raw_bytes:
-                return ""
-            try:
-                return raw_bytes.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                return raw_bytes.decode("utf-8", errors="replace")
-        return stream.read() or ""
-    except Exception:
-        return ""
-
-
-def _parse_stdin_json(raw: str) -> tuple[dict[str, Any] | None, str | None]:
-    stripped = raw.strip()
-    if not stripped:
-        return None, None
-    try:
-        obj = json.loads(stripped)
-    except json.JSONDecodeError as exc:
-        return None, f"JSON 解析失败: {exc}"
-    if not isinstance(obj, dict):
-        return None, f"期望 JSON 对象，实际收到 {type(obj).__name__}"
-    return obj, None
-
-
-def _resolve_format(requested: str, payload: dict[str, Any] | None) -> str:
-    if requested in ("claude", "cursor", "text"):
-        return requested
-    if isinstance(payload, dict):
-        event = payload.get("hook_event_name")
-        if isinstance(event, str):
-            if event in ("SessionStart", "PreToolUse", "PostToolUse", "Stop", "SubagentStop", "Notification"):
-                return "claude"
-            if event in (
-                "sessionStart",
-                "preToolUse",
-                "postToolUse",
-                "beforeShellExecution",
-                "afterFileEdit",
-                "stop",
-            ):
-                return "cursor"
-        if any(k in payload for k in ("conversation_id", "workspace_roots", "generation_id", "cursor_version")):
-            return "cursor"
-        if any(k in payload for k in ("transcript_path", "tool_use_id", "session_id", "permission_mode")):
-            return "claude"
-    if os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
-        return "claude"
-    if os.environ.get("CURSOR_PROJECT_DIR") or os.environ.get("CURSOR_VERSION"):
-        return "cursor"
-    return "text"
-
-
-def _emit_block(reason: str) -> int:
-    print(f"[BLOCK] {reason}", file=sys.stderr)
-    return EXIT_BLOCK
-
-
-def _normalize_repo_rel(root: Path, raw_path: str) -> tuple[str | None, bool]:
-    cleaned = raw_path.strip()
-    if not cleaned:
-        return None, False
-    root_res = root.resolve()
-    p = Path(cleaned)
-    if not p.is_absolute() and "\\" in cleaned:
-        p = Path(cleaned.replace("\\", "/"))
-    try:
-        cand = p.resolve() if p.is_absolute() else (root_res / p).resolve()
-    except OSError:
-        return None, False
-    try:
-        rel = cand.relative_to(root_res).as_posix()
-        return ("" if rel == "." else rel), True
-    except ValueError:
-        if os.name == "nt":
-            try:
-                rel_str = os.path.relpath(str(cand), str(root_res))
-                if not rel_str.startswith("..") and not os.path.isabs(rel_str):
-                    norm = rel_str.replace("\\", "/")
-                    return ("" if norm == "." else norm), True
-            except ValueError:
-                pass
-        return None, False
-
-
-def _path_eq(rel: str, target: str) -> bool:
-    if os.name == "nt":
-        return rel.lower() == target.lower()
-    return rel == target
 
 
 def _is_manifest_path(rel: str) -> bool:
-    return _path_eq(rel, MANIFEST_REL_PATH)
+    return path_eq(rel, MANIFEST_REL_PATH)
 
 
 def _is_agents_root_path(rel: str) -> bool:
-    return _path_eq(rel, "AGENTS.md")
+    return path_eq(rel, "AGENTS.md")
+
+
+def _is_env_secret_path(rel: str) -> bool:
+    norm = rel.lower() if os.name == "nt" else rel
+    if norm in (".docker/.env", ".env"):
+        return True
+    name = norm.rsplit("/", 1)[-1]
+    if name == ".env":
+        return True
+    if name.startswith(".env.") and name != ".env.example":
+        return True
+    return False
+
+
+def _load_manifest_protection_sets(root: Path) -> tuple[set[str], set[str]]:
+    """返回 (受管文件路径集合, 内置受保护插件 ID 集合)。"""
+    managed: set[str] = set(CORE_MANAGED_PROTECTED)
+    builtin_plugins: set[str] = set(ALWAYS_PROTECTED_PLUGINS)
+    mp = root / MANIFEST_REL_PATH
+    if mp.is_file():
+        try:
+            obj = json.loads(mp.read_text(encoding="utf-8-sig"))
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            m_map = obj.get("managed")
+            if isinstance(m_map, dict):
+                for rel_k in m_map:
+                    if isinstance(rel_k, str) and rel_k.strip():
+                        managed.add(rel_k.strip().replace("\\", "/"))
+            p_map = obj.get("plugins")
+            if isinstance(p_map, dict):
+                for pid, pmeta in p_map.items():
+                    if isinstance(pid, str) and isinstance(pmeta, dict) and pmeta.get("source") == "builtin":
+                        builtin_plugins.add(pid)
+    return managed, builtin_plugins
+
+
+def _check_protected_edit_path(root: Path, rel: str) -> str | None:
+    if _is_manifest_path(rel):
+        return f"禁止直接编辑机器生成的清单文件 {rel}（该文件仅由模板工具维护，AI 不得手工修改）。"
+    if _is_env_secret_path(rel):
+        return f"A3/A5 安全红线阻断直接编辑本机环境或密钥文件 {rel}（须由人类维护，缺变量时请告知人类需补全的变量名）。"
+
+    managed_files, builtin_plugins = _load_manifest_protection_sets(root)
+    for m_rel in managed_files:
+        if path_eq(rel, m_rel):
+            return f"禁止直接编辑模板受管 🔒 文件 {rel}（调参请修改 ai_docs/lint_config.json 或 .docker/compose.override.yml）。"
+
+    norm_rel = rel.lower() if os.name == "nt" else rel
+    if norm_rel.startswith("ai_plugins/"):
+        parts = rel.split("/")
+        if len(parts) >= 2:
+            pid = parts[1]
+            if any(path_eq(pid, bp) for bp in builtin_plugins):
+                return f"禁止直接修改受保护内置插件目录 {rel}（AI 不可篡改内置插件与护栏脚本）。"
+    return None
 
 
 def _extract_sec0_raw(agents_txt: str) -> str:
@@ -329,58 +220,36 @@ def _extract_part_a_b_gap(agents_txt: str) -> str:
     m = PART_A_RE.search(agents_txt)
     if not m:
         return ""
-    m_part_b = re.search(r"^# Part B\b", agents_txt[m.end(1):], re.MULTILINE)
+    m_part_b = re.search(r"^# Part B\b", agents_txt[m.end(1) :], re.MULTILINE)
     if not m_part_b:
         return ""
-    gap = agents_txt[m.end(1): m.end(1) + m_part_b.start()].strip()
+    gap = agents_txt[m.end(1) : m.end(1) + m_part_b.start()].strip()
     return re.sub(r"^---+$", "", gap, count=1, flags=re.MULTILINE).strip()
 
 
-def _extract_edit_inputs(payload: dict[str, Any] | None) -> tuple[str | None, str | None, list[tuple[str, str, bool]]]:
-    if not isinstance(payload, dict):
-        return None, None, []
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        alt = payload.get("arguments")
-        tool_input = alt if isinstance(alt, dict) else {}
+def _extract_user_rule_lines(agents_txt: str) -> Counter[str]:
+    """提取 AGENTS.md 中非代码块、非 HTML 注释里的 `- [U]` 人类定制条目。"""
+    cleaned = re.sub(r"```[\s\S]*?```", "", agents_txt.replace("\r\n", "\n"))
+    cleaned = re.sub(r"<!--[\s\S]*?-->", "", cleaned)
+    rules: Counter[str] = Counter()
+    for line in cleaned.splitlines():
+        if USER_RULE_LINE_RE.match(line):
+            rules[line.strip()] += 1
+    return rules
 
-    def _first_str(keys: tuple[str, ...]) -> str | None:
-        for container in (tool_input, payload):
-            for k in keys:
-                val = container.get(k)
-                if isinstance(val, str):
-                    return val
+
+def _check_user_rules_preserved(orig_rules: Counter[str], new_txt: str) -> str | None:
+    if not orig_rules:
         return None
-
-    target_path = _first_str(("file_path", "path", "target_file", "notebook_path"))
-    content = _first_str(("content", "contents", "file_text"))
-
-    edits: list[tuple[str, str, bool]] = []
-    raw_edits = tool_input.get("edits") if isinstance(tool_input.get("edits"), list) else payload.get("edits")
-    if isinstance(raw_edits, list):
-        for item in raw_edits:
-            if not isinstance(item, dict):
-                continue
-            old_s = item.get("old_string")
-            if not isinstance(old_s, str):
-                old_s = item.get("old_str") if isinstance(item.get("old_str"), str) else item.get("oldText")
-            new_s = item.get("new_string")
-            if not isinstance(new_s, str):
-                new_s = item.get("new_str") if isinstance(item.get("new_str"), str) else item.get("newText")
-            rep_all = bool(item.get("replace_all", False))
-            if isinstance(old_s, str) or isinstance(new_s, str):
-                edits.append((old_s if isinstance(old_s, str) else "", new_s if isinstance(new_s, str) else "", rep_all))
-
-    old_single = _first_str(("old_string", "old_str", "oldText"))
-    new_single = _first_str(("new_string", "new_str", "newText"))
-    if old_single is not None or new_single is not None:
-        rep_all = bool(tool_input.get("replace_all", payload.get("replace_all", False)))
-        edits.append((old_single or "", new_single or "", rep_all))
-
-    return target_path, content, edits
+    new_rules = _extract_user_rule_lines(new_txt)
+    for rule_line, count in orig_rules.items():
+        if new_rules.get(rule_line, 0) < count:
+            preview = rule_line[:48] + ("…" if len(rule_line) > 48 else "")
+            return f"禁止删除或修改 AGENTS.md 中带 [U] 的人类定制规则条目（AI 仅可建议）: {preview}"
+    return None
 
 
-def _check_agents_part_a(
+def _check_agents_readonly(
     root: Path,
     content: str | None,
     edits: list[tuple[str, str, bool]],
@@ -395,6 +264,7 @@ def _check_agents_part_a(
     orig_m = PART_A_RE.search(existing_txt) if existing_txt else None
     orig_sec0 = _extract_sec0_raw(existing_txt) if orig_m else ""
     orig_gap = _extract_part_a_b_gap(existing_txt) if orig_m else ""
+    orig_u_rules = _extract_user_rule_lines(existing_txt) if existing_txt else Counter()
 
     if content is not None:
         new_txt = content.replace("\r\n", "\n")
@@ -411,6 +281,9 @@ def _check_agents_part_a(
                 return "禁止在 AGENTS.md 的 KIT:PART-A END 与 # Part B 之间插入未授权内容。"
         elif PART_A_MARKER_RE.search(new_txt):
             return "禁止直接写入或篡改 AGENTS.md 的 KIT:PART-A 标记块。"
+        u_err = _check_user_rules_preserved(orig_u_rules, new_txt)
+        if u_err is not None:
+            return u_err
 
     if edits:
         sim_txt = existing_txt
@@ -442,16 +315,20 @@ def _check_agents_part_a(
             new_gap = _extract_part_a_b_gap(sim_txt)
             if new_gap and new_gap != orig_gap:
                 return "编辑结果在 AGENTS.md 的 KIT:PART-A END 与 # Part B 之间引入了未授权内容。"
+        if sim_txt != existing_txt:
+            u_err = _check_user_rules_preserved(orig_u_rules, sim_txt)
+            if u_err is not None:
+                return u_err
 
     return None
 
 
 def _cmd_session_start(args: argparse.Namespace) -> int:
     in_bus = os.environ.get(HOOK_BUS_ENV) == "1"
-    raw_stdin = _read_stdin_text(wait_ms=150 if in_bus else (0 if args.format != "auto" else 50))
-    payload, _ = _parse_stdin_json(raw_stdin)
-    root = _resolve_root(args.root, payload)
-    fmt = _resolve_format(args.format, payload)
+    raw_stdin = read_stdin_text(wait_ms=150 if in_bus else (0 if args.format != "auto" else 50))
+    payload, _ = parse_stdin_json(raw_stdin)
+    root = resolve_project_root(args.root, payload, Path(__file__))
+    fmt = resolve_format(args.format, payload)
 
     lint_script = root / "ai_src" / "lint.py"
     if not lint_script.is_file():
@@ -506,207 +383,40 @@ def _cmd_session_start(args: argparse.Namespace) -> int:
 def _cmd_pre_edit(args: argparse.Namespace) -> int:
     in_bus = os.environ.get(HOOK_BUS_ENV) == "1"
     wait_ms = 150 if (args.path is None or in_bus) else 20
-    raw_stdin = _read_stdin_text(wait_ms=wait_ms)
-    payload, json_err = _parse_stdin_json(raw_stdin)
+    raw_stdin = read_stdin_text(wait_ms=wait_ms)
+    payload, json_err = parse_stdin_json(raw_stdin)
     if json_err is not None:
         if not args.path:
-            return _emit_block(f"pre-edit 收到非法 stdin JSON（fail-closed）: {json_err}")
+            return emit_block(f"pre-edit 收到非法 stdin JSON（fail-closed）: {json_err}")
         print(f"[WARN] pre-edit 忽略非法 stdin JSON（已使用 --path）: {json_err}", file=sys.stderr)
 
-    root = _resolve_root(args.root, payload)
-    stdin_path, content, edits = _extract_edit_inputs(payload)
+    root = resolve_project_root(args.root, payload, Path(__file__))
+    stdin_path, content, edits = extract_edit_inputs(payload)
     target_raw = args.path or stdin_path
     if not target_raw or not target_raw.strip():
         return EXIT_ALLOW
 
-    rel, in_repo = _normalize_repo_rel(root, target_raw)
+    rel, in_repo = normalize_repo_rel(root, target_raw)
     if not in_repo or not rel:
         return EXIT_ALLOW
 
-    if _is_manifest_path(rel):
-        return _emit_block(f"禁止直接编辑机器生成的清单文件 {rel}（该文件仅由模板工具维护，AI 不得手工修改）。")
+    prot_err = _check_protected_edit_path(root, rel)
+    if prot_err is not None:
+        return emit_block(prot_err)
 
     if _is_agents_root_path(rel):
-        part_a_err = _check_agents_part_a(root, content, edits)
-        if part_a_err is not None:
-            return _emit_block(part_a_err)
+        agents_err = _check_agents_readonly(root, content, edits)
+        if agents_err is not None:
+            return emit_block(agents_err)
 
     return EXIT_ALLOW
-
-
-def _split_shell_segments(cmd: str) -> list[str]:
-    segments: list[str] = []
-    cur: list[str] = []
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(cmd)
-    while i < n:
-        ch = cmd[i]
-        if in_single:
-            cur.append(ch)
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if in_double:
-            if ch == "\\" and i + 1 < n and cmd[i + 1] in ('"', "\\"):
-                cur.append(ch)
-                cur.append(cmd[i + 1])
-                i += 2
-                continue
-            cur.append(ch)
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-        if ch == "'":
-            in_single = True
-            cur.append(ch)
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            cur.append(ch)
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n and cmd[i + 1] in (";", "&", "|", "\n"):
-            cur.append(ch)
-            cur.append(cmd[i + 1])
-            i += 2
-            continue
-        if ch in ("&", "|") and i + 1 < n and cmd[i + 1] == ch:
-            seg = "".join(cur).strip()
-            if seg:
-                segments.append(seg)
-            cur = []
-            i += 2
-            continue
-        if ch == "&":
-            prev = cmd[i - 1] if i > 0 else ""
-            nxt = cmd[i + 1] if i + 1 < n else ""
-            if prev in (">", "<") or nxt == ">":
-                cur.append(ch)
-                i += 1
-                continue
-            seg = "".join(cur).strip()
-            if seg:
-                segments.append(seg)
-            cur = []
-            i += 1
-            continue
-        if ch in (";", "|", "\n"):
-            seg = "".join(cur).strip()
-            if seg:
-                segments.append(seg)
-            cur = []
-            i += 1
-            continue
-        cur.append(ch)
-        i += 1
-    tail = "".join(cur).strip()
-    if tail:
-        segments.append(tail)
-    return segments
-
-
-def _tokenize_segment(seg: str) -> list[str]:
-    tokens: list[str] = []
-    cur: list[str] = []
-    started = False
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(seg)
-    while i < n:
-        ch = seg[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            else:
-                cur.append(ch)
-            i += 1
-            continue
-        if in_double:
-            if ch == "\\" and i + 1 < n and seg[i + 1] == '"':
-                cur.append('"')
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            else:
-                cur.append(ch)
-            i += 1
-            continue
-        if ch in (" ", "\t", "\r", "\n"):
-            if started:
-                tokens.append("".join(cur))
-                cur = []
-                started = False
-            i += 1
-            continue
-        if ch == "'":
-            in_single = True
-            started = True
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            started = True
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n and seg[i + 1] in (" ", "\t", "'", '"'):
-            cur.append(seg[i + 1])
-            started = True
-            i += 2
-            continue
-        cur.append(ch)
-        started = True
-        i += 1
-    if started:
-        tokens.append("".join(cur))
-    return tokens
-
-
-def _cmd_basename(token: str) -> str:
-    norm = token.strip().replace("\\", "/")
-    base = norm.rsplit("/", 1)[-1].lower()
-    if base.endswith(".exe"):
-        base = base[:-4]
-    return base
-
-
-def _strip_leading_wrappers(tokens: list[str]) -> list[str]:
-    idx = 0
-    n = len(tokens)
-    while idx < n:
-        tok = tokens[idx]
-        if ENV_ASSIGN_RE.match(tok):
-            idx += 1
-            continue
-        base = _cmd_basename(tok)
-        if base == "env":
-            idx += 1
-            while idx < n and (tokens[idx].startswith("-") or ENV_ASSIGN_RE.match(tokens[idx])):
-                if tokens[idx] in ("-u", "--unset", "-C", "--chdir") and idx + 1 < n:
-                    idx += 2
-                else:
-                    idx += 1
-            continue
-        if base == "command":
-            idx += 1
-            while idx < n and tokens[idx].startswith("-"):
-                idx += 1
-            continue
-        break
-    return tokens[idx:]
 
 
 def _extract_docker_inner_tokens(tokens: list[str]) -> list[str] | None:
     """若命令为 docker compose [-f ...] exec/run 或 docker exec/run，返回容器内命令片段；否则返回 None。"""
     if not tokens:
         return None
-    base = _cmd_basename(tokens[0])
+    base = cmd_basename(tokens[0])
     if base == "docker-compose":
         i = 1
         while i < len(tokens) and tokens[i].startswith("-"):
@@ -754,7 +464,7 @@ def _extract_docker_inner_tokens(tokens: list[str]) -> list[str] | None:
 
 
 def _check_destructive_git(tokens: list[str]) -> str | None:
-    if not tokens or _cmd_basename(tokens[0]) != "git":
+    if not tokens or cmd_basename(tokens[0]) != "git":
         return None
     i = 1
     n = len(tokens)
@@ -770,7 +480,7 @@ def _check_destructive_git(tokens: list[str]) -> str | None:
     if i >= n:
         return None
     subcmd = tokens[i]
-    rest = tokens[i + 1:]
+    rest = tokens[i + 1 :]
 
     if subcmd == "push":
         for tok in rest:
@@ -787,10 +497,76 @@ def _check_destructive_git(tokens: list[str]) -> str | None:
     return None
 
 
+def _check_destructive_rm(tokens: list[str]) -> str | None:
+    if not tokens or cmd_basename(tokens[0]) != "rm":
+        return None
+    has_recursive = False
+    has_force = False
+    for tok in tokens[1:]:
+        if tok == "--":
+            break
+        if tok == "--recursive":
+            has_recursive = True
+        elif tok == "--force":
+            has_force = True
+        elif tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+            flags = tok[1:]
+            if "r" in flags or "R" in flags:
+                has_recursive = True
+            if "f" in flags:
+                has_force = True
+    if has_recursive and has_force:
+        return "A3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `rm -rf` / 递归强制删除。"
+    return None
+
+
+def _check_protected_shell_writes(root: Path, tokens: list[str]) -> str | None:
+    """拦截通过 Shell 输出重定向或 `tee` 改写受保护文件（.docker/.env、.kit-manifest.json、受管核心脚本等）。"""
+    write_targets: list[str] = []
+    n = len(tokens)
+    i = 0
+    while i < n:
+        tok = tokens[i]
+        m = REDIR_OP_RE.match(tok)
+        if m:
+            inline_tgt = m.group(1).strip()
+            if inline_tgt:
+                if not inline_tgt.startswith("&"):
+                    write_targets.append(inline_tgt)
+            elif i + 1 < n:
+                nxt = tokens[i + 1].strip()
+                if nxt and not nxt.startswith("&"):
+                    write_targets.append(nxt)
+                i += 1
+        i += 1
+
+    if tokens and cmd_basename(tokens[0]) == "tee":
+        for tok in tokens[1:]:
+            if tok == "--":
+                continue
+            if tok.startswith("-"):
+                continue
+            write_targets.append(tok)
+
+    for raw_tgt in write_targets:
+        if raw_tgt in ("/dev/null", "NUL", "nul"):
+            continue
+        norm_raw = raw_tgt.replace("\\", "/")
+        if norm_raw.startswith("/workspace/"):
+            norm_raw = norm_raw[len("/workspace/") :]
+        rel, in_repo = normalize_repo_rel(root, norm_raw)
+        if not in_repo or not rel:
+            continue
+        prot_err = _check_protected_edit_path(root, rel)
+        if prot_err is not None:
+            return f"Shell 写入重定向命中只读保护: {prot_err}"
+    return None
+
+
 def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
     if not tokens:
         return None
-    base = _cmd_basename(tokens[0])
+    base = cmd_basename(tokens[0])
     if not PYTHON_BIN_RE.match(base):
         return None
 
@@ -802,6 +578,11 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
             i += 1
             break
         if tok == "-c":
+            if i + 1 < n and PY_SRC_IMPORT_RE.search(tokens[i + 1]):
+                return (
+                    "A5 容器沙箱规范阻断宿主机内联导入业务代码: `python -c ... src ...`"
+                    "（业务代码请通过 `docker compose -f .docker/compose.yml exec box python ...` 在容器内执行）。"
+                )
             return None
         if tok == "-m":
             if i + 1 < n:
@@ -834,7 +615,7 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
     while norm_script.startswith("./"):
         norm_script = norm_script[2:]
 
-    rel, in_repo = _normalize_repo_rel(root, script_tok)
+    rel, in_repo = normalize_repo_rel(root, script_tok)
     target = rel if (in_repo and rel) else norm_script
     target_cmp = target.lower() if os.name == "nt" else target
 
@@ -848,53 +629,53 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
     return None
 
 
-def _extract_shell_wrapper_command(tokens: list[str]) -> str | None:
-    if len(tokens) < 3:
-        return None
-    base = _cmd_basename(tokens[0])
-    if base in SHELL_WRAPPERS:
-        for idx in range(1, len(tokens) - 1):
-            t = tokens[idx].lower()
-            if t in ("-c", "-lc", "-command", "--command"):
-                return tokens[idx + 1]
-    elif base == "cmd":
-        for idx in range(1, len(tokens) - 1):
-            if tokens[idx].lower() in ("/c", "/k"):
-                return " ".join(tokens[idx + 1:])
-    return None
-
-
 def _check_command_string(root: Path, cmd: str, in_container: bool = False, depth: int = 0) -> str | None:
     if depth > 3 or not cmd.strip():
         return None
-    for seg in _split_shell_segments(cmd):
-        tokens = _strip_leading_wrappers(_tokenize_segment(seg))
+    for seg in split_shell_segments(cmd):
+        tokens = strip_leading_wrappers(tokenize_segment(seg))
         if not tokens:
             continue
 
+        write_err = _check_protected_shell_writes(root, tokens)
+        if write_err is not None:
+            return write_err
+
         docker_inner = _extract_docker_inner_tokens(tokens)
         if docker_inner is not None:
-            inner_tokens = _strip_leading_wrappers(docker_inner)
-            git_err = _check_destructive_git(inner_tokens)
-            if git_err is not None:
-                return git_err
-            wrapped_inner = _extract_shell_wrapper_command(inner_tokens)
+            inner_tokens = strip_leading_wrappers(docker_inner)
+            for chk in (_check_destructive_git, _check_destructive_rm):
+                err = chk(inner_tokens)
+                if err is not None:
+                    return err
+            w_err = _check_protected_shell_writes(root, inner_tokens)
+            if w_err is not None:
+                return w_err
+            wrapped_inner = extract_shell_wrapper_command(inner_tokens)
             if wrapped_inner is not None:
                 sub_err = _check_command_string(root, wrapped_inner, in_container=True, depth=depth + 1)
                 if sub_err is not None:
                     return sub_err
             continue
 
-        git_err = _check_destructive_git(tokens)
-        if git_err is not None:
-            return git_err
+        ssh_remote = extract_ssh_remote_command(tokens)
+        if ssh_remote is not None:
+            sub_err = _check_command_string(root, ssh_remote, in_container=True, depth=depth + 1)
+            if sub_err is not None:
+                return sub_err
+            continue
+
+        for chk in (_check_destructive_git, _check_destructive_rm):
+            err = chk(tokens)
+            if err is not None:
+                return err
 
         if not in_container:
             py_err = _check_host_business_python(root, tokens)
             if py_err is not None:
                 return py_err
 
-        wrapped = _extract_shell_wrapper_command(tokens)
+        wrapped = extract_shell_wrapper_command(tokens)
         if wrapped is not None:
             sub_err = _check_command_string(root, wrapped, in_container=in_container, depth=depth + 1)
             if sub_err is not None:
@@ -903,37 +684,22 @@ def _check_command_string(root: Path, cmd: str, in_container: bool = False, dept
     return None
 
 
-def _extract_bash_command(payload: dict[str, Any] | None) -> str | None:
-    if not isinstance(payload, dict):
-        return None
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        alt = payload.get("arguments")
-        tool_input = alt if isinstance(alt, dict) else {}
-    for container in (tool_input, payload):
-        for key in ("command", "cmd"):
-            val = container.get(key)
-            if isinstance(val, str):
-                return val
-    return None
-
-
 def _cmd_pre_bash(args: argparse.Namespace) -> int:
-    raw_stdin = "" if args.cmd is not None else _read_stdin_text(wait_ms=150)
-    payload, json_err = _parse_stdin_json(raw_stdin)
+    raw_stdin = "" if args.cmd is not None else read_stdin_text(wait_ms=150)
+    payload, json_err = parse_stdin_json(raw_stdin)
     if json_err is not None:
         if not args.cmd:
-            return _emit_block(f"pre-bash 收到非法 stdin JSON（fail-closed）: {json_err}")
+            return emit_block(f"pre-bash 收到非法 stdin JSON（fail-closed）: {json_err}")
         print(f"[WARN] pre-bash 忽略非法 stdin JSON（已使用 --cmd）: {json_err}", file=sys.stderr)
 
-    root = _resolve_root(args.root, payload)
-    cmd_str = args.cmd if args.cmd is not None else _extract_bash_command(payload)
+    root = resolve_project_root(args.root, payload, Path(__file__))
+    cmd_str = args.cmd if args.cmd is not None else extract_bash_command(payload)
     if not cmd_str or not cmd_str.strip():
         return EXIT_ALLOW
 
     err = _check_command_string(root, cmd_str)
     if err is not None:
-        return _emit_block(err)
+        return emit_block(err)
 
     return EXIT_ALLOW
 
@@ -949,13 +715,13 @@ def _parse_porcelain_path(line: str) -> str:
 
 def _cmd_stop(args: argparse.Namespace) -> int:
     in_bus = os.environ.get(HOOK_BUS_ENV) == "1"
-    raw_stdin = _read_stdin_text(wait_ms=150 if in_bus else 50)
-    payload, _ = _parse_stdin_json(raw_stdin)
+    raw_stdin = read_stdin_text(wait_ms=150 if in_bus else 50)
+    payload, _ = parse_stdin_json(raw_stdin)
     if isinstance(payload, dict) and payload.get("stop_hook_active") is True:
         return EXIT_ALLOW
 
-    root = _resolve_root(args.root, payload)
-    fmt = _resolve_format(args.format, payload)
+    root = resolve_project_root(args.root, payload, Path(__file__))
+    fmt = resolve_format(args.format, payload)
 
     if not (root / ".git").exists():
         return EXIT_ALLOW
@@ -1014,13 +780,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--format", choices=fmt_choices, default="auto", help="输出格式（默认 auto 自动识别）")
     p_start.set_defaults(func=_cmd_session_start)
 
-    p_edit = sub.add_parser("pre-edit", help="校验文件写入权限（清单与 AGENTS.md Part A 防篡改）")
+    p_edit = sub.add_parser("pre-edit", help="校验文件写入权限（清单/受管文件/.docker/.env/Part A/[U] 规则防篡改）")
     p_edit.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_edit.add_argument("--path", default=None, help="目标文件路径（省略时从 stdin hook JSON 解析）")
     p_edit.add_argument("--format", choices=fmt_choices, default="auto", help="钩子协议格式（默认 auto）")
     p_edit.set_defaults(func=_cmd_pre_edit)
 
-    p_bash = sub.add_parser("pre-bash", help="校验 Shell 命令（阻断 A3 高危 Git 与宿主机业务 Python 执行）")
+    p_bash = sub.add_parser("pre-bash", help="校验 Shell 命令（阻断 A3 高危 Git/rm -rf、受保护写入与宿主机业务 Python 执行）")
     p_bash.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_bash.add_argument("--cmd", default=None, help="待执行命令文本（省略时从 stdin hook JSON 解析）")
     p_bash.add_argument("--format", choices=fmt_choices, default="auto", help="钩子协议格式（默认 auto）")
@@ -1035,7 +801,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    _configure_stdio()
+    configure_stdio()
     ap = build_parser()
     args = ap.parse_args()
     return args.func(args)

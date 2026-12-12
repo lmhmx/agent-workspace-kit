@@ -28,6 +28,8 @@
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#arch][#tools][refine] 2026-12-12 19:54 · Antigravity · 架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配（refs: D023）
+- [C][#rules][#docker][refine] 2026-12-12 19:14 · Antigravity · 解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example（refs: D022）
 - [C][#docker][#tools][feat] 2026-12-12 18:08 · Antigravity · 新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker（refs: D021）
 - [C][#arch][#tools][refine] 2026-12-12 17:44 · Antigravity · v0.6.0 精修：3文件干净根目录(.docker/)、底座 hook_bus、单源 _plugin_runtime 与 plugin new 脚手架（refs: D020）
 - [C][#arch][#tools][refine] 2026-12-12 01:38 · Antigravity · 完善 v0.5.0：BuildKit 缓存挂载、report-cn Skill、--devcontainer、有序迁移表与全仓审计修复（refs: D017）
@@ -41,7 +43,5 @@
 - [C][#arch][#rules][refine] 2026-12-11 17:06 · Antigravity · 移除 template/.gitattributes 精简派生项目根目录，CRLF 由 Dockerfile 兜底
 - [C][#tools][#tests][fix] 2026-12-11 16:59 · Antigravity · 发布v0.4.1：修复upgrade_project偏移量/FROM/占位符、governance行级校验与task_ctl glob匹配
 - [C][#arch][#docs][refine] 2026-12-11 16:17 · Antigravity · 将模板仓库更名为 agent-workspace-kit
-- [C][#rules][#docs][feat] 2026-12-11 16:14 · Antigravity · 在 template/AGENTS.md 新增父 AI 与子 Agent 对外单一出口汇聚规范
-- [C][#arch][#tools][refine] 2026-12-10 23:38 · Antigravity · 拆分 Word 工具为低耦合三模块（docx_ooxml/docx_polish/tex_to_docx），新增渐进式工具索引 ai_src/TOOLS.md
 
-> 统计：总计 45 条（M=19, C=26）。
+> 统计：总计 47 条（M=19, C=28）。

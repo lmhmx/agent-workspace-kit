@@ -25,3 +25,13 @@ jobs:
         run: python template/ai_src/lint.py
       - name: Validate outer changelog
         run: python plugins/changelog/scripts/log_tool.py --root . validate
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run lightweight Docker smoke tests (base + box + compose include)
+        run: python tests/test_docker_smoke.py -v

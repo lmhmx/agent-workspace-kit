@@ -30,7 +30,7 @@
 | 报告 / 分析 | 默认直接在对话回复 | 要求保存时放 `ai_docs/reports/YYYYMMDD-HHMMSS-主题.md` |
 | 临时输出 / 草稿 | `.ai-tmp/`（已 `.gitignore`） | 运行中间产物与草稿，可随时清空 |
 
-- **四类文件所有权**（详见 `ai_docs/.kit-manifest.json`）：**模板受管 🔒**（治理引擎、钩子总线、容器底座及内置 `ai_plugins/`，通过 `ai_docs/lint_config.json` 调参，升级覆盖或生成 `.new`）；**项目自有 ✏️**（`src/`、`docs/`、Part B、`decisions.md`、自建 `lint_checks/check_*.py`、`TOOLS.md` 自定义区、本地第三方 `ai_plugins/`，升级保留）；**种子文件**（`lint_config.json` 与插件种子初始化后移交项目）；**机器生成区**（`ai_docs/.kit-manifest.json`、自动同步的 `.agents/skills/` 存根等由脚本维护，禁止手改）。
+- **五类文件所有权**（详见 `ai_docs/.kit-manifest.json`）：**模板受管 🔒**（治理引擎、钩子总线、容器底座及内置 `ai_plugins/`，通过 `ai_docs/lint_config.json` 调参，升级覆盖或生成 `.new`）；**项目自有 ✏️**（`src/`、`docs/`、Part B、`decisions.md`、自建 `lint_checks/check_*.py`、`TOOLS.md` 自定义区、本地第三方 `ai_plugins/`，升级保留）；**种子文件**（`lint_config.json` 与插件种子初始化后移交项目）；**机器生成区**（`ai_docs/.kit-manifest.json`、自动同步的 `.agents/skills/` 存根等由脚本维护，禁止手改）；**本机私有配置**（`.docker/.env`、`.docker/compose.override.yml`、`AGENTS.local.md`，不入库）。
 - **不重复写与洁净**：进度与验收写 B1，稳定用法写 `README.md`，长细则写唯一专题并在 B5 索引，其余只留链接；不在根目录新建 `SUMMARY.md`、`notes.txt`、`test_xxx.py`；重要非文本参考资料首次解析后留档 `ai_docs/topics/reference-<主题>.md`（注明源文件路径、版本/日期与解析日期）并在 B5 索引。
 
 ## A3. 安全红线与 Git 规范
@@ -50,15 +50,15 @@
 - **容量与格式**：改写优先于追加；B2/B4 单条 `- 内容（YYYY-MM-DD）` ≤ 120 字；`[U]` 条目 AI 不得删改；仅改 `✏️` 区块；全文 ≤ 240 行（Part B ≤ 120 行）；已根治的坑与已完结待办收工时主动移除；子目录按需设局部 `**/AGENTS.md` 须 ≤ 80 行且不得重复 Part A / B1。
 
 ## A5. Docker 容器沙箱规范
-- **宿主机治理 vs 容器业务**：纯标准库治理脚本（`lint.py --brief`、`lint.py --only governance`、`lint.py --tools`、`lint.py --sync-plugins`、`hook_bus.py`）在**宿主机**直跑；业务代码、依赖测试与重型文档转换一律通过 `docker compose -f .docker/compose.yml exec box ...`（或重型插件独立 sidecar 服务）在容器内执行，禁止私自在宿主机跑业务 Python。
-- **隔离边界与复现性**：`reference/` 以 `:ro` 只读挂载约束容器访问；正式交付须用 `docker compose -f .docker/compose.yml exec -T box pip freeze > .docker/requirements.lock` 导出锁文件。
-- **路径与依赖铁律**：宿主机根目录映射至容器 `/workspace`，严禁硬编码 Windows 绝对路径（如 `C:\...`、`/mnt/c/...`）；新增依赖须先征得同意，写入 `.docker/requirements.txt` 或 `.docker/apt-packages.txt` 后执行 `docker compose -f .docker/compose.yml up -d --build`。
-- **执行目标（本地 vs 远程服务器）**：`.docker/.env` 中 `DOCKER_TARGET=local`（默认：本机或编辑器 Remote-SSH 直连服务器目录）与 `DOCKER_TARGET=remote-ssh`（本地 AI 会话经 SSH 原位操控远程目录与容器）严格区分；远程模式以服务器文件为唯一真源（严禁来回复制/同步文件），连接信息仅放 `.docker/.env`（禁入库 IP/密钥），严禁执行全局 `docker context use`。
+- **执行分工与模式判别**：纯标准库治理脚本（`lint.py`、`hook_bus.py`）在宿主机直跑；业务代码、测试与重型转换一律在容器内执行（禁宿主机直跑业务 Python）。开工以 `lint.py --brief` 判别本机 `.docker/.env` 的 `DOCKER_TARGET`：`local`（默认且远程服务器首选：代码与 Docker 同机，含本机或直接连接远程工作区）直跑 `docker compose -f .docker/compose.yml exec box ...`；`remote-ssh`（无远程工作区时的本地控制桩跨机桥接）在远程目录原位执行（如启用对应插件则按其 `SKILL.md` 执行）。
+- **远程单源与读写边界**：`remote-ssh` 模式以服务器目录为唯一真源，本地仅留控制桩，禁整仓复制到本地维护双副本；查看/修改远程文件须经 SSH 原位操作，仅允许按需单向拉取单个预览图或交付件至 `.ai-tmp/` 供核验；严禁执行全局 `docker context use`（会污染本机 Docker）。
+- **`.docker/.env` 权责**：`.docker/.env` 为本机私有配置（已 `.gitignore`，文件顶部附格式说明），脚本仅自动合并宿主机探测项（`HOST_UID`/`HOST_GID`/`HOST_FONTS_DIR`），**人类**维护本机模式与连接变量（如 `DOCKER_TARGET`、`REMOTE_SSH_HOST`、`REMOTE_PROJECT_DIR`）；AI 禁直接读写 `.docker/.env`，缺配置时直接告知人类需补全的变量名。
+- **挂载、路径与依赖复现**：根目录映射至 `/workspace`，`reference/` `:ro` 只读挂载，禁硬编码 Windows 绝对路径（`C:\...`、`/mnt/c/...`）；增补依赖须先征得同意，改 `.docker/requirements.txt` 或 `.docker/apt-packages.txt` 后重建（升级依赖或卸载插件前先刷新/移除旧锁），正式交付在容器内执行 `sh -c "pip freeze > /workspace/.docker/requirements.lock"` 锁版本。
 <!-- KIT:PART-A END -->
 ---
 # Part B · 项目说明 ✏️
 
-> **[U] 人类定制规则入口**：想为本项目增加长期约定或覆盖 Part A（A3 安全红线除外），无需修改 Part A，直接在 **B2** 新增 `- [U] 你的规则` 即可；带 `[U]` 条目 AI 不得删改、免受日期/字数格式告警，且升级模板时永久保留。
+> **[U] 人类定制规则入口**：增加项目长期约定或覆写 Part A（A3 红线除外），直接在 **B2** 新增 `- [U] 你的规则`；AI 禁删改、免日期/字数告警，升级永久保留。
 
 ## B1. 项目概览与当前交接
 - **项目名称**：`{{PROJECT_NAME}}`（{{PROJECT_TITLE}}）
@@ -77,12 +77,12 @@
 - 内部迭代放 `deliverables/`；`handover/` 仅在对外正式交付时按需创建并校验 SHA256，禁自动覆写（{{INIT_DATE}}）。
 
 ## B3. 容器环境与常用命令
-- **容器环境**：编排文件 `.docker/compose.yml`，服务名 `box`（基于 `common-ai-base:0.6`，按 `COMPOSE_PROJECT_NAME` / 项目名隔离命名；重型插件按需走独立 sidecar 服务，目录归属见 A2 表）。
-- **执行模式**：默认 `local`（本机或 Remote-SSH 直连服务器）；若本地会话操控远程服务器原位执行，在 `.docker/.env` 设 `DOCKER_TARGET=remote-ssh` 并按需启用 `remote-docker` 插件。
+- **容器环境**：编排文件 `.docker/compose.yml`，服务名 `box`（基础镜像见文首基线与 `.docker/Dockerfile`，按 `COMPOSE_PROJECT_NAME` / 项目名隔离命名；重型插件按需走独立 sidecar 服务，目录归属见 A2 表）。
+- **执行模式与已确认环境基线**：运行时以 `python ai_src/lint.py --brief` 判别本机 `.docker/.env` 的 `DOCKER_TARGET`（`local` 默认；`remote-ssh` 在远程项目目录原位执行同类命令）；项目级稳定环境特性待按需记录（禁记 IP、凭据或瞬时单机状态）。
 - **常用命令**：
   - 开工快照、工具清单与治理门禁（宿主机）：`python ai_src/lint.py --brief` | `python ai_src/lint.py --tools` | `python ai_src/lint.py --only governance`
   - 构建底座、同步插件与启停容器：`docker compose -f .docker/compose.yml --profile base build base-image` | `python ai_src/lint.py --sync-plugins` | `docker compose -f .docker/compose.yml up -d --build` | `docker compose -f .docker/compose.yml down`
-  - 容器内业务、质检与锁依赖：`docker compose -f .docker/compose.yml exec box python src/<script>.py` | `docker compose -f .docker/compose.yml exec -T box pip freeze > .docker/requirements.lock`
+  - 容器内业务、质检与锁依赖：`docker compose -f .docker/compose.yml exec box python src/<script>.py` | `docker compose -f .docker/compose.yml exec -T box sh -c "pip freeze > /workspace/.docker/requirements.lock"`
 
 ## B4. 注意事项与已知坑（≤ 8 条，根治了即删）
 - `lint_config.json` 与自建 `lint_checks/check_*.py` 归项目定制；受管检查器与插件优先走配置，升级保留自建模块（{{INIT_DATE}}）。

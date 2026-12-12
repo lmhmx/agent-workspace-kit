@@ -33,3 +33,6 @@ docker-compose.override.yml
 ~$*
 .DS_Store
 Thumbs.db
+
+# KIT:PLUGINS-GITIGNORE BEGIN
+# KIT:PLUGINS-GITIGNORE END

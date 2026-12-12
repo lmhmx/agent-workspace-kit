@@ -12,7 +12,7 @@
   "contributions": {
     "checks": {
       "dir": "checks",
-      "enable": [
+      "on_demand": [
         "markdown",
         "tex",
         "docx",

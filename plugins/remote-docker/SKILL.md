@@ -1,21 +1,21 @@
 ---
 name: remote-docker
-description: "远程 Linux 服务器 Docker 原位协作工作流（支持 Remote-SSH 直连服务器 local 模式与本地会话经 SSH 驱动远程容器 remote-ssh 模式，含长任务后台运行与防误跑护栏）。Use when code and Docker live exclusively on a remote Linux/GPU server."
+description: "远程 Linux 服务器 Docker 原位协作工作流（首选直接登录服务器同机 local 模式，亦支持本地控制桩跨机经 SSH 原位操控 remote-ssh 模式，含长任务 ps/kill 与单向 fetch 预览及防误跑护栏）。Use when code and Docker live exclusively on a remote Linux/GPU server."
 ---
 
 # 远程服务器 Docker 原位协作（remote-docker）
 
 本插件服务于**代码、数据与 Docker 均唯一存放于远程 Linux 服务器**的场景；全局治理基线见 [AGENTS.md](../../AGENTS.md)。
 
-## 1. 三条硬约束
+## 1. 三条硬约束与 `.docker/.env` 权责
 
-- **单一事实源（零文件同步）**：项目文件仅存于远程服务器，禁止在本地与服务器之间来回复制或双向同步文件，杜绝版本漂移。
-- **零敏感信息入库**：服务器 IP、用户名、密码与私钥严禁写入仓库文件；连接别名放 `~/.ssh/config`，项目级变量放 gitignored 的 `.docker/.env`（模板见 `.docker/remote.env.example`）。
+- **远程单一真源与读写边界**：项目文件仅存于远程服务器，严禁整仓复制到本地维护双副本（杜绝版本漂移）。`remote-ssh` 模式下，本地目录仅作为轻薄控制桩（不存放业务双副本），查看与修改远程文件须经 SSH 原位操作，**仅允许使用 `fetch` 按需单向拉取单个预览图（如 PNG）或交付件至本地 `.ai-tmp/`** 供视觉核验。
+- **`.docker/.env` 权责与零敏感入库**：服务器 IP、密码与私钥严禁提交入库；连接别名放 `~/.ssh/config`，项目级变量存于已 `.gitignore` 的 `.docker/.env`（文件顶部自带完整变量与格式说明；全新 clone 后运行 `python ai_src/lint.py --sync-plugins` 或 `awkit plugin sync` 即可自动生成自文档模板）。**人类**维护模式与连接变量，脚本原位合并宿主机探测项，**AI 严禁直接读写 `.docker/.env`**（缺配置时直接告知人类需补全的变量名）。
 - **零全局 Docker 污染**：严禁执行 `docker context use` 切换本机全局上下文；`DOCKER_TARGET=remote-ssh` 下，`hook_remote_guard.py` 通过底座 `ai_src/hook_bus.py` 自动阻断 `docker context use` 与本地误跑 `docker compose up/down/exec/run/build`。
 
-## 2. 模式一：编辑器 Remote-SSH 直连服务器（`DOCKER_TARGET=local`）
+## 2. 模式一（首选）：直接连接远程工作区同机工作（`DOCKER_TARGET=local`）
 
-用 VS Code / Cursor / Antigravity 的 Remote-SSH 直接打开服务器项目目录时，会话与 Docker 已在同一台服务器内，**保持默认 `DOCKER_TARGET=local`**，直接执行标准命令：
+当你的 AI 会话或编辑器直接打开远程服务器目录时，会话、Git 与 Docker 已在同一台机器内，天然零副本单源且 `lint.py --brief` / `hook_bus.py` 全部原位生效。**强烈推荐优先采用此模式**，保持默认 `DOCKER_TARGET=local` 直接执行标准命令：
 
 ```bash
 docker compose -f .docker/compose.yml up -d --build
@@ -23,13 +23,15 @@ docker compose -f .docker/compose.yml exec box python src/train.py
 ```
 
 - **Linux 属主**：确认 `.docker/.env` 中 `HOST_UID` / `HOST_GID` 与服务器当前用户一致，避免产物归属 `root`。
-- **无头环境**：Matplotlib 统一 `matplotlib.use("Agg")`；无本机 Office/GUI 时用预览图核验产物。
-- **GPU 透传**：如需启用宿主机 GPU，在 gitignored 的 `.docker/compose.override.yml` 中为 `box` 追加 `deploy.resources.reservations.devices`（或 `gpus: all`），不改动受管 `.docker/compose.yml`。
+- **无头环境**：Matplotlib 统一 `matplotlib.use("Agg")`；无本机 GUI 时用逐页预览图核验产物。
+- **GPU 透传**：如需启用宿主机 GPU，在已忽略的 `.docker/compose.override.yml` 中为 `box` 追加 `deploy.resources.reservations.devices`（或 `gpus: all`），不改动受管 `.docker/compose.yml`。
 
-## 3. 模式二：本地会话经 SSH 原位操控服务器（`DOCKER_TARGET=remote-ssh`）
+## 3. 模式二（无远程工作区时的控制桩桥接）：本地会话跨机经 SSH 原位操控（`DOCKER_TARGET=remote-ssh`）
 
-1. 在本机 `~/.ssh/config` 配置免密主机别名（如 `Host my-gpu-server`）。
-2. 参考 `.docker/remote.env.example` 在本机 `.docker/.env` 填写：
+仅当无法直接连入远程工作区、只能从本机 AI 会话跨机操作远程服务器时启用（本机仅留控制文件，切勿在本地再克隆一份业务代码修改）：
+
+1. 人类在本机 `~/.ssh/config` 配置免密主机别名（如 `Host my-gpu-server`）。
+2. 人类参照 `.docker/.env` 顶部格式说明取消注释并填写：
    ```dotenv
    DOCKER_TARGET=remote-ssh
    REMOTE_SSH_HOST=my-gpu-server
@@ -48,10 +50,14 @@ docker compose -f .docker/compose.yml exec box python src/train.py
    # 原位在远程容器内同步执行短命令
    python ai_plugins/remote-docker/scripts/remote_docker.py exec -- python src/eval.py
 
-   # 启动长耗时训练/仿真后台任务（断线不中断，日志落于 .ai-tmp/remote-jobs/<job>.log）
+   # 启动长耗时训练/仿真后台任务（断线不中断，落盘 .ai-tmp/remote-jobs/<job>.{log,pid,exit}）
    python ai_plugins/remote-docker/scripts/remote_docker.py run-bg --name train_v1 -- python src/train.py --epochs 50
 
-   # 查看容器日志或后台任务日志
-   python ai_plugins/remote-docker/scripts/remote_docker.py logs --tail 100
+   # 查询后台任务运行状态/退出码、查看日志或安全终止任务
+   python ai_plugins/remote-docker/scripts/remote_docker.py ps
    python ai_plugins/remote-docker/scripts/remote_docker.py logs --job train_v1 --tail 80
+   python ai_plugins/remote-docker/scripts/remote_docker.py kill --name train_v1
+
+   # 按需单向拉取单个远程预览图或交付件至本地 .ai-tmp/remote-fetch/（禁止目录或整仓拉取）
+   python ai_plugins/remote-docker/scripts/remote_docker.py fetch deliverables/fig1.png
    ```

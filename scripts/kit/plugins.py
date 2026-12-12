@@ -12,15 +12,9 @@ from typing import Any
 from scripts.kit import common
 from scripts.kit.common import (
     COMPOSE_REL,
-    DOCKER_ENV_REL,
     MANIFEST_REL,
     REPO_ROOT,
-    append_lines,
-    detect_host_fonts_dir,
-    detect_host_uid_gid,
-    read_docker_env,
     resolve_manifest_path,
-    write_docker_env,
     write_manifest,
 )
 
@@ -45,12 +39,40 @@ render_plugin_skill_stub = _plugin_runtime.render_plugin_skill_stub
 render_compose_plugins_include = _plugin_runtime.render_compose_plugins_include
 apply_compose_plugins_include = _plugin_runtime.apply_compose_plugins_include
 expected_plugin_compose_includes = _plugin_runtime.expected_plugin_compose_includes
+render_gitignore_plugins_block = _plugin_runtime.render_gitignore_plugins_block
+apply_gitignore_plugins_block = _plugin_runtime.apply_gitignore_plugins_block
 sync_plugins = _plugin_runtime.sync_plugins
 check_plugins_sync_status = _plugin_runtime.check_plugins_sync_status
 
 
 def _rt() -> ModuleType:
     return common.get_plugin_runtime()
+
+
+def _resolve_project_kit_version(dest: Path) -> str | None:
+    """优先从目标派生项目的 AGENTS.md 或 .kit-manifest.json 解析基线版本，杜绝跨版本校验错位。"""
+    rt = _rt()
+    agents_p = dest / "AGENTS.md"
+    if agents_p.is_file():
+        try:
+            ver = rt.parse_kit_version_from_agents(agents_p.read_text(encoding="utf-8-sig"))
+            if ver:
+                return ver
+        except OSError:
+            pass
+    mp = resolve_manifest_path(dest)
+    if mp is not None:
+        try:
+            m_obj = json.loads(mp.read_text(encoding="utf-8-sig"))
+            ver = str(m_obj.get("kit_version", "")).strip() if isinstance(m_obj, dict) else ""
+            if ver and rt.parse_semver(ver) is not None:
+                return ver
+        except Exception:
+            pass
+    try:
+        return common.parse_kit_version()
+    except Exception:
+        return None
 
 
 def _effective_plugins_dir(plugins_dir: Path | None = None) -> Path:
@@ -207,53 +229,10 @@ def _flatten_runtime_errors(err_map: dict[str, list[str]]) -> list[str]:
     return out
 
 
-def _sync_docker_env_fonts(dest: Path, valid_plugins: dict[str, tuple[Path, dict[str, Any]]]) -> bool:
-    """按已安装插件的 needs_host_fonts 声明同步 .docker/.env 中的 HOST_FONTS_DIR（保留用户键与 UID/GID）。"""
-    needs_host_fonts = any(
-        bool((pdata.get("contributions") or {}).get("docker", {}).get("needs_host_fonts"))
-        for _, pdata in valid_plugins.values()
-    )
-    env_fp = dest / DOCKER_ENV_REL
-    cur_env = read_docker_env(dest)
-    uid_gid = detect_host_uid_gid()
-
-    if needs_host_fonts:
-        if not cur_env.get("HOST_FONTS_DIR"):
-            detected_fonts = detect_host_fonts_dir()
-            if detected_fonts:
-                uid_arg: tuple[int, int] | None = None
-                if uid_gid != (0, 0) and (not cur_env.get("HOST_UID") or not cur_env.get("HOST_GID")):
-                    cur_uid = cur_env.get("HOST_UID")
-                    cur_gid = cur_env.get("HOST_GID")
-                    uid_arg = (
-                        int(cur_uid) if cur_uid and cur_uid.isdigit() else uid_gid[0],
-                        int(cur_gid) if cur_gid and cur_gid.isdigit() else uid_gid[1],
-                    )
-                write_docker_env(dest, fonts_dir=detected_fonts, uid_gid=uid_arg)
-                return True
-        return False
-
-    if env_fp.is_file() and "HOST_FONTS_DIR" in cur_env:
-        cur_env.pop("HOST_FONTS_DIR", None)
-        only_zero_uid_gid = (
-            cur_env.get("HOST_UID", "0") == "0"
-            and cur_env.get("HOST_GID", "0") == "0"
-            and set(cur_env.keys()).issubset({"HOST_UID", "HOST_GID"})
-        )
-        if not cur_env or only_zero_uid_gid:
-            env_fp.unlink()
-        else:
-            lines = ["# AUTO-GENERATED/UPDATED by awkit (machine-local, gitignored)"]
-            lines.extend(f"{k}={v}" for k, v in cur_env.items())
-            env_fp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-        return True
-    return False
-
-
 def inspect_plugins_health(dest: Path, *, kit_version: str | None = None) -> dict[str, Any]:
-    """只读聚合项目插件契约、冲突与宿主同步状态（委托单源 _plugin_runtime）。"""
+    """只读聚合项目插件契约、冲突与宿主同步状态（委托单源 _plugin_runtime，按目标项目版本校验）。"""
     rt = _rt()
-    eff_ver = kit_version or common.parse_kit_version()
+    eff_ver = kit_version or _resolve_project_kit_version(dest)
     valid_map, err_map = rt.discover_installed_plugins(dest, kit_version=eff_ver)
     errors = _flatten_runtime_errors(err_map)
     errors.extend(rt.check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_map.items())]))
@@ -268,16 +247,16 @@ def inspect_plugins_health(dest: Path, *, kit_version: str | None = None) -> dic
     }
 
 
-def sync_project_plugins(dest: Path) -> dict[str, Any]:
-    """委托单源 _plugin_runtime.sync_plugins 完成技能存根/.docker/compose.yml/种子/log_tags，并同步 .docker/.env。"""
+def sync_project_plugins(dest: Path, *, kit_version: str | None = None) -> dict[str, Any]:
+    """委托单源 _plugin_runtime.sync_plugins 一次完成技能存根/.docker/compose.yml/.gitignore/种子/log_tags 与 .docker/.env 同步。"""
     dest = dest.resolve()
     rt = _rt()
-    kit_ver = common.parse_kit_version()
+    kit_ver = kit_version or _resolve_project_kit_version(dest)
     rt_res = rt.sync_plugins(dest, kit_version=kit_ver)
     valid_map, _ = rt.discover_installed_plugins(dest, kit_version=kit_ver)
     errors = _flatten_runtime_errors(rt_res.get("errors", {}))
     errors.extend(rt.check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_map.items())]))
-    env_updated = _sync_docker_env_fonts(dest, valid_map)
+    env_updated = bool(rt_res.get("docker_env_updated", False))
     return {
         "ok": not errors,
         "plugins": list(rt_res.get("plugins", [])),
@@ -286,9 +265,11 @@ def sync_project_plugins(dest: Path) -> dict[str, Any]:
         "removed_skills": list(rt_res.get("skills_removed", [])),
         "compose_updated": bool(rt_res.get("compose_updated", False)),
         "compose_includes": list(rt_res.get("compose_includes", [])),
+        "gitignore_updated": bool(rt_res.get("gitignore_updated", False)),
         "copied_seeds": list(rt_res.get("seeds_copied", [])),
         "log_tags_added": list(rt_res.get("log_tags_added", [])),
         "env_updated": env_updated,
+        "docker_env_updated": env_updated,
     }
 
 
@@ -321,7 +302,8 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
         src_dir = cand.resolve()
         source_kind = "local"
 
-    pdata, errs = validate_plugin_dir(src_dir)
+    proj_kit_ver = _resolve_project_kit_version(dest)
+    pdata, errs = validate_plugin_dir(src_dir, kit_version=proj_kit_ver)
     if errs or pdata is None:
         raise ValueError("插件契约校验失败:\n" + "\n".join(f"  - {e}" for e in errs))
 
@@ -331,7 +313,7 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
         raise ValueError(f"插件 {pid!r} 已存在于 {target_dir}（如需覆盖请追加 --force）")
 
     rt = _rt()
-    existing_valid, existing_err_map = rt.discover_installed_plugins(dest, kit_version=common.parse_kit_version())
+    existing_valid, existing_err_map = rt.discover_installed_plugins(dest, kit_version=proj_kit_ver)
     other_plugins = [(ep_id, ep_dir, ep_data) for ep_id, (ep_dir, ep_data) in sorted(existing_valid.items()) if ep_id != pid]
     conflict_errs = rt.check_plugin_conflicts([*other_plugins, (pid, src_dir, pdata)])
     if conflict_errs:
@@ -345,17 +327,18 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
             shutil.rmtree(backup_dir)
         shutil.move(str(target_dir), str(backup_dir))
 
+    gi_path = dest / ".gitignore"
+    old_gi_bytes = gi_path.read_bytes() if gi_path.is_file() else None
     try:
         _copy_plugin_dir(src_dir, target_dir)
-        gi_lines = (pdata.get("contributions") or {}).get("gitignore") or []
-        if gi_lines:
-            append_lines(dest / ".gitignore", gi_lines)
-        sync_res = sync_project_plugins(dest)
+        sync_res = sync_project_plugins(dest, kit_version=proj_kit_ver)
     except BaseException:
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
         if backup_dir is not None and backup_dir.exists():
             shutil.move(str(backup_dir), str(target_dir))
+        if old_gi_bytes is not None:
+            gi_path.write_bytes(old_gi_bytes)
         raise
     else:
         if backup_dir is not None and backup_dir.exists():
@@ -574,9 +557,20 @@ def scaffold_new_plugin(
             hook_fp.write_text(
                 "#!/usr/bin/env python3\n"
                 "# -*- coding: utf-8 -*-\n"
-                f'"""{display_name} 自定义运行时钩子脚本（由 ai_src/hook_bus.py 调度）。"""\n'
+                f'"""{display_name} 自定义运行时钩子脚本（由 ai_src/hook_bus.py 调度，消费归一化 _awkit 负载）。"""\n'
                 "from __future__ import annotations\n\n"
-                "import argparse\n\n\n"
+                "import argparse\n"
+                "import json\n"
+                "import sys\n\n\n"
+                "def _read_payload() -> dict:\n"
+                "    if sys.stdin is None or sys.stdin.isatty():\n"
+                "        return {}\n"
+                "    try:\n"
+                "        raw = sys.stdin.read().strip()\n"
+                "        obj = json.loads(raw) if raw else {}\n"
+                "        return obj if isinstance(obj, dict) else {}\n"
+                "    except Exception:\n"
+                "        return {}\n\n\n"
                 "def main(argv: list[str] | None = None) -> int:\n"
                 "    ap = argparse.ArgumentParser(description=__doc__)\n"
                 '    ap.add_argument("event", choices=("session-start", "pre-edit", "pre-bash", "stop"))\n'
@@ -584,7 +578,13 @@ def scaffold_new_plugin(
                 '    ap.add_argument("--format", default="auto")\n'
                 '    ap.add_argument("--path", default="")\n'
                 '    ap.add_argument("--cmd", default="")\n'
-                "    ap.parse_args(argv)\n"
+                "    args = ap.parse_args(argv)\n"
+                "    payload = _read_payload()\n"
+                '    aw = payload.get("_awkit") if isinstance(payload.get("_awkit"), dict) else {}\n'
+                '    target_rel = str(aw.get("rel_path") or args.path or "")\n'
+                '    command = str(aw.get("command") or args.cmd or "")\n'
+                "    # 示例：命中自定义拦截条件时向 stderr 输出原因并 return 2\n"
+                "    del target_rel, command\n"
                 "    return 0\n\n\n"
                 'if __name__ == "__main__":\n'
                 "    raise SystemExit(main())\n",
@@ -602,20 +602,21 @@ def scaffold_new_plugin(
             )
             created_files.append("requirements.txt")
 
-        pdata, errs = validate_plugin_dir(target_dir)
+        is_project = (dest_res / COMPOSE_REL).is_file() or (dest_res / MANIFEST_REL).is_file()
+        proj_ver = _resolve_project_kit_version(dest_res) if (install and is_project) else None
+        pdata, errs = validate_plugin_dir(target_dir, kit_version=proj_ver)
         if errs or pdata is None:
             raise ValueError("生成的插件骨架未通过契约校验:\n" + "\n".join(f"  - {e}" for e in errs))
 
         sync_res: dict[str, Any] | None = None
-        is_project = (dest_res / COMPOSE_REL).is_file() or (dest_res / MANIFEST_REL).is_file()
         if install and is_project:
-            existing_valid, _ = rt.discover_installed_plugins(dest_res, kit_version=common.parse_kit_version())
+            existing_valid, _ = rt.discover_installed_plugins(dest_res, kit_version=proj_ver)
             conflict_errs = rt.check_plugin_conflicts(
                 [(ep_id, ep_dir, ep_data) for ep_id, (ep_dir, ep_data) in sorted(existing_valid.items())]
             )
             if conflict_errs:
                 raise ValueError("新插件与项目既有插件存在冲突:\n" + "\n".join(f"  - {e}" for e in conflict_errs))
-            sync_res = sync_project_plugins(dest_res)
+            sync_res = sync_project_plugins(dest_res, kit_version=proj_ver)
             manifest_fp = resolve_manifest_path(dest_res)
             if manifest_fp is not None:
                 manifest = json.loads(manifest_fp.read_text(encoding="utf-8-sig"))

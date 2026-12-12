@@ -127,3 +127,15 @@
 - **日期**：2026-12-12
 - **决策**：在 `v0.6.0` 底座与内置插件中正式区分本地容器与远程服务器原位执行（`DOCKER_TARGET=local` vs `remote-ssh`，配置仅存于 gitignored `.docker/.env`）：更新 `template/AGENTS.md`（A5/B3）、`template/README.md` 与 `lint.py --brief`（非阻塞识别并展示 `mode=local|remote-ssh`）；零改动 `scripts/kit/` 新增第 5 个自包含插件 `plugins/remote-docker/`（`remote_docker.py` 提供 `status`/`compose`/`exec`/`run-bg`/`logs` 原位 SSH 执行与 `--dry-run`，`hook_remote_guard.py` 接入 `ai_src/hook_bus.py` 在 `remote-ssh` 下阻断全局 `docker context use` 与误跑本地 `docker compose`）。
 - **原因**：确保项目文件仅在远程服务器单源留存（严禁来回复制同步引发漂移）、杜绝全局 Docker 上下文污染并防止 AI 在本地与远程机器间误执行命令。
+
+## D022
+
+- **日期**：2026-12-12
+- **决策**：进一步解耦 `v0.6.0` 通用底座并升级 `.docker/.env` 为单源就地自说明配置：移除 `template/AGENTS.md` Part B 与 `template/README.md` 中的硬编码版本号/镜像标签，移除 `template/` 对特定插件名（`remote-docker`）及 IDE 特性名（`Remote-SSH`）的耦合，补充本机私有配置所有权与远程单向预览拉取边界；将 `.docker/.env` 自说明模板与就地保注释读写（`DOCKER_ENV_TEMPLATE` / `write_docker_env`）沉淀至单源 `_plugin_runtime.py`（`init` 与 `lint.py --sync-plugins` 自动生成/合并、卸载插件不删文件），并移除冗余的 `plugins/remote-docker/seed/remote.env.example`。
+- **原因**：杜绝模板升级后 Part B/README 残留过期版本号、保持底座对任意插件与 AI/IDE 工具的中立性，并消除 `.example` 模板与实际 `.docker/.env` 双文件维护及覆写用户注释的隐患。
+
+## D023
+
+- **日期**：2026-12-12
+- **决策**：对 `v0.6.0` 实施全仓架构与护栏深度加固：抽取共享 `ai_src/hook_utils.py` 并在 `hook_bus.py` 注入归一化 `_awkit` 负载与损坏本地插件 `plugin.json` 防自锁机制；加固 `agent-hooks` 拦截 `.docker/.env`/受管 🔒 文件/内置插件/`[U]` 人类规则/`rm -rf`/受保护 Shell 重定向/`python -c` 导入 `src` 及 `ssh` 高危命令；升级 `remote-docker` 明确同机 `local` 首选并补齐 `ps`/`kill`/`fetch`；修复 `plugins.py` 目标项目版本校验、`.gitignore` 托管区块同步、`HOST_UID` 局部保留、`lint.py` 按插件隔离 `default_options`、`checks.on_demand`、`--resolve` 漂移消噪、`awkit doctor` 远程与镜像探测、容器内 `requirements.lock` 重定向、CI 轻量 Docker 冒烟及 `upgrade_support.py` 拆分。
+- **原因**：封堵运行时护栏自保与红线绕过盲区、消除跨版本插件安装与 Drop-in 同步缝隙、消除日常 `lint` 噪音与 PowerShell 锁文件编码坑，并提升远程运维闭环与大模块可维护性。

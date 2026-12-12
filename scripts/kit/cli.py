@@ -397,12 +397,102 @@ def _doctor_check_git(dest: Path) -> dict[str, Any]:
     }
 
 
+def _docker_daemon_ready(docker_bin: str) -> bool:
+    try:
+        res = subprocess.run(
+            [docker_bin, "info"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _docker_image_present(docker_bin: str, image: str) -> bool:
+    try:
+        res = subprocess.run(
+            [docker_bin, "image", "inspect", image],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _extract_plugin_sidecar_images(dest: Path) -> list[tuple[str, str]]:
+    """提取已安装插件 compose_file 中声明的共用侧车镜像名，返回 [(plugin_id, image)]。"""
+    out: list[tuple[str, str]] = []
+    for pid, (pdir, pdata) in sorted(discover_project_plugins(dest).items()):
+        cfile = ((pdata.get("contributions") or {}).get("docker") or {}).get("compose_file")
+        if not isinstance(cfile, str) or not cfile.strip():
+            continue
+        cfp = pdir / cfile.strip().replace("\\", "/")
+        if not cfp.is_file():
+            continue
+        try:
+            txt = cfp.read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        seen: set[str] = set()
+        for line in txt.splitlines():
+            s = line.strip()
+            if s.startswith("image:"):
+                img = s.split(":", 1)[1].strip().strip("'\"")
+                if img and img not in seen:
+                    seen.add(img)
+                    out.append((pid, img))
+    return out
+
+
 def _doctor_check_docker(dest: Path) -> dict[str, Any]:
     compose_configured = (dest / COMPOSE_REL).is_file()
+    docker_env = read_docker_env(dest)
+    target = (docker_env.get("DOCKER_TARGET") or "local").strip().lower() or "local"
+
+    if target == "remote-ssh":
+        ssh_bin = shutil.which("ssh")
+        rhost = (docker_env.get("REMOTE_SSH_HOST") or "").strip()
+        rdir = (docker_env.get("REMOTE_PROJECT_DIR") or "").strip()
+        warnings: list[str] = []
+        if not ssh_bin:
+            warnings.append("DOCKER_TARGET=remote-ssh 但本机未检测到 ssh 客户端（请安装 OpenSSH）")
+        if not rhost or not rdir:
+            warnings.append(
+                f"{DOCKER_ENV_REL} 中 DOCKER_TARGET=remote-ssh 配置不完整（请人类补全 REMOTE_SSH_HOST 与 REMOTE_PROJECT_DIR）"
+            )
+        status = "ok" if not warnings else "warn"
+        msg = (
+            f"remote-ssh 模式 (host={rhost}, dir={rdir}, ssh={'可用' if ssh_bin else '缺失'})"
+            if (rhost and rdir)
+            else f"remote-ssh 模式（{DOCKER_ENV_REL} 缺少 REMOTE_SSH_HOST 或 REMOTE_PROJECT_DIR）"
+        )
+        return {
+            "status": status,
+            "mode": "remote-ssh",
+            "compose_configured": compose_configured,
+            "compose_path": COMPOSE_REL,
+            "ssh_available": bool(ssh_bin),
+            "remote_host": rhost,
+            "remote_dir": rdir,
+            "cli_available": bool(shutil.which("docker")),
+            "compose_available": False,
+            "compose_version": "",
+            "issues": [],
+            "warnings": warnings,
+            "message": msg,
+        }
+
     docker_bin = shutil.which("docker")
     if not docker_bin:
         return {
             "status": "warn",
+            "mode": "local",
             "compose_configured": compose_configured,
             "compose_path": COMPOSE_REL,
             "cli_available": False,
@@ -434,6 +524,7 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
     if not compose_ok:
         return {
             "status": "warn",
+            "mode": "local",
             "compose_configured": compose_configured,
             "compose_path": COMPOSE_REL,
             "cli_available": True,
@@ -447,6 +538,7 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
     if not compose_configured:
         return {
             "status": "warn",
+            "mode": "local",
             "compose_configured": False,
             "compose_path": COMPOSE_REL,
             "cli_available": True,
@@ -457,16 +549,40 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
             "message": f"docker compose {compose_ver or '可用'}（缺少 {COMPOSE_REL}）",
         }
 
+    warnings = []
+    missing_images: list[str] = []
+    if _docker_daemon_ready(docker_bin):
+        base_img = common.parse_base_image(dest / COMPOSE_REL)
+        if not _docker_image_present(docker_bin, base_img):
+            missing_images.append(base_img)
+            warnings.append(
+                f"本机尚未构建共用基础镜像 `{base_img}`（请先执行 `docker compose -f {COMPOSE_REL} --profile base build base-image`）"
+            )
+        for pid, sidecar_img in _extract_plugin_sidecar_images(dest):
+            if not _docker_image_present(docker_bin, sidecar_img):
+                missing_images.append(sidecar_img)
+                warnings.append(
+                    f"插件 `{pid}` 侧车镜像 `{sidecar_img}` 尚未在本机构建（请按需执行 `docker compose -f {COMPOSE_REL} --profile base build` 构建侧车底座）"
+                )
+
+    status = "warn" if warnings else "ok"
+    msg = (
+        f"docker compose {compose_ver or '可用'} ({COMPOSE_REL}, 缺失镜像={missing_images})"
+        if missing_images
+        else f"docker compose {compose_ver or '可用'} ({COMPOSE_REL})"
+    )
     return {
-        "status": "ok",
+        "status": status,
+        "mode": "local",
         "compose_configured": True,
         "compose_path": COMPOSE_REL,
         "cli_available": True,
         "compose_available": True,
         "compose_version": compose_ver,
+        "missing_images": missing_images,
         "issues": [],
-        "warnings": [],
-        "message": f"docker compose {compose_ver or '可用'} ({COMPOSE_REL})",
+        "warnings": warnings,
+        "message": msg,
     }
 
 
@@ -481,6 +597,17 @@ def _doctor_check_env(dest: Path) -> dict[str, Any]:
             env_data = read_docker_env(dest)
         except Exception as exc:
             issues.append(f"{DOCKER_ENV_REL} 读取失败: {exc}")
+
+    target = (env_data.get("DOCKER_TARGET") or "local").strip().lower() or "local"
+    if target == "remote-ssh":
+        rhost = (env_data.get("REMOTE_SSH_HOST") or "").strip()
+        rdir = (env_data.get("REMOTE_PROJECT_DIR") or "").strip()
+        if not rhost:
+            warnings.append(f"{DOCKER_ENV_REL} 启用了 DOCKER_TARGET=remote-ssh，但缺少 REMOTE_SSH_HOST")
+        elif "@" in rhost and ":" in rhost.split("@", 1)[0]:
+            warnings.append(f"{DOCKER_ENV_REL} 中 REMOTE_SSH_HOST 禁止内联密码（请使用 ~/.ssh/config 主机别名）")
+        if not rdir:
+            warnings.append(f"{DOCKER_ENV_REL} 启用了 DOCKER_TARGET=remote-ssh，但缺少 REMOTE_PROJECT_DIR")
 
     proj_plugins = discover_project_plugins(dest)
     needs_fonts = any(
@@ -502,12 +629,13 @@ def _doctor_check_env(dest: Path) -> dict[str, Any]:
         msg = f"存在 {len(warnings)} 条环境提醒"
     else:
         status = "ok"
-        msg = f"{DOCKER_ENV_REL} 配置正常"
+        msg = f"{DOCKER_ENV_REL} 配置正常 (mode={target})"
 
     return {
         "status": status,
         "env_path": DOCKER_ENV_REL,
         "has_env": has_env,
+        "docker_target": target,
         "issues": issues,
         "warnings": warnings,
         "message": msg,
@@ -697,10 +825,14 @@ def _cmd_plugin_add(argv: list[str]) -> int:
         print(f"  - 已同步技能存根: {', '.join(sync['written_skills'])}")
     if sync["compose_updated"]:
         print(f"  - 已更新 {COMPOSE_REL} include: {sync['compose_includes']}")
+    if sync.get("gitignore_updated"):
+        print("  - 已更新 .gitignore 插件忽略规则区块")
     if sync["copied_seeds"]:
         print(f"  - 已生成种子文件: {', '.join(sync['copied_seeds'])}")
     if sync["log_tags_added"]:
         print(f"  - 已合并日志标签: {', '.join(sync['log_tags_added'])}")
+    if sync.get("env_updated"):
+        print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
     return 0
 
 
@@ -723,8 +855,12 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
         print(f"  - 已清理技能存根: {', '.join(sync['removed_skills'])}")
     if sync["compose_updated"]:
         print(f"  - 已更新 {COMPOSE_REL} include: {sync['compose_includes']}")
+    if sync.get("gitignore_updated"):
+        print("  - 已更新 .gitignore 插件忽略规则区块")
     if res["preserved_seeds"]:
         print(f"  - [INFO] 已保留项目种子文件（如需清理请手动移除）: {', '.join(res['preserved_seeds'])}")
+    if sync.get("env_updated"):
+        print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
     return 0
 
 
@@ -832,10 +968,14 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
         print(f"  - 清理过期技能存根: {', '.join(res['removed_skills'])}")
     if res["compose_updated"]:
         print(f"  - 更新 {COMPOSE_REL} include: {res['compose_includes']}")
+    if res.get("gitignore_updated"):
+        print("  - 更新 .gitignore 插件忽略规则区块")
     if res["copied_seeds"]:
         print(f"  - 补齐缺失种子文件: {', '.join(res['copied_seeds'])}")
     if res["log_tags_added"]:
         print(f"  - 合并日志标签: {', '.join(res['log_tags_added'])}")
+    if res.get("env_updated"):
+        print(f"  - 同步本机环境配置: {DOCKER_ENV_REL}")
     return 0
 
 
