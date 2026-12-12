@@ -28,7 +28,7 @@
 - **`changelog`**
   - 结构化分级变更日志套件（`ai_plugins/changelog/scripts/log_tool.py` + `events.jsonl` / `changelog.md` / `log_schema.json` / `.gitattributes` 种子）。
 - **`agent-hooks`**
-  - AI 核心运行时护栏插件（`ai_plugins/agent-hooks/scripts/hook_guard.py` + `.claude/settings.json` / `.cursor/hooks.json` 种子），通过 `contributions.hooks` 挂载至底座通用事件总线 `ai_src/hook_bus.py`（共享 `ai_src/hook_utils.py` 并注入归一化 `_awkit` 负载）：
+  - AI 核心运行时护栏插件（`ai_plugins/agent-hooks/scripts/hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `ai_src/hook_bus.py`（共享 `ai_src/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `install-client claude|cursor|all` 按需生成对应客户端接线配置：
     - `session-start`：自动注入开工快照；
     - `pre-edit`：阻断改写清单、Part A、`[U]` 人类规则、`.docker/.env` 与受管 🔒 文件；
     - `pre-bash`：阻断高危命令（`git push -f`、`git reset --hard`、`rm -rf`、受保护写入重定向及经 `docker exec`/`ssh` 透传片段），并在存在 `.docker/compose.yml` 的 Docker 模式下阻断宿主机 `python src/...` / `python -c` 导入 `src`（`--no-docker` 本机模式自动放行业务 Python，其余安全护栏保持生效）；

@@ -53,3 +53,4 @@
 {"ts": "2026-12-12 23:26", "level": "C", "action": "feat", "tags": ["arch", "docker"], "tool": "Antigravity", "summary": "新增 --no-docker 纯本机模式（默认启用 Docker）与 upgrade --docker 切换，护栏与插件双栖自适应", "refs": ["D027"]}
 {"ts": "2026-12-12 23:46", "level": "C", "action": "refine", "tags": ["docs", "tools"], "tool": "Antigravity", "summary": "拆分全仓过长单行文档为多级列表，并修复 --no-docker B1 与缺 .docker/.env 诊断", "refs": ["D027"]}
 {"ts": "2026-12-12 23:53", "level": "M", "action": "feat", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "将本模板以 --no-docker 本机模式自举套用于仓库自身，装配 changelog 与 agent-hooks", "refs": ["D028"]}
+{"ts": "2026-12-13 00:21", "level": "M", "action": "refine", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "agent-hooks 移除默认 IDE 播种，改为 install-client 按需接线并清理管理项目 .claude/.cursor", "refs": ["D029"]}

@@ -458,12 +458,36 @@ class PluginsTests(unittest.TestCase):
             stub_p = proj / ".agents" / "skills" / "agent-hooks" / "SKILL.md"
             claude_cfg = proj / ".claude" / "settings.json"
             cursor_cfg = proj / ".cursor" / "hooks.json"
-            for fp in (bus_p, guard_p, stub_p, claude_cfg, cursor_cfg):
+            for fp in (bus_p, guard_p, stub_p):
                 self.assertTrue(fp.is_file(), f"缺少 hook 总线或 agent-hooks 文件: {fp}")
+            # 默认安装 agent-hooks 不向根目录自动撒 .claude/ 或 .cursor/ 文件夹
+            self.assertFalse((proj / ".claude").exists(), "安装 agent-hooks 默认不应自动创建 .claude/")
+            self.assertFalse((proj / ".cursor").exists(), "安装 agent-hooks 默认不应自动创建 .cursor/")
+
+            # 按需生成指定客户端接线配置（不覆写既有定制，--force 才覆盖；删除后 --sync-plugins 不复活）
+            inst_c = _run([sys.executable, str(guard_p), "install-client", "claude"], cwd=proj)
+            self.assertEqual(inst_c.returncode, 0, msg=inst_c.stdout + inst_c.stderr)
+            self.assertTrue(claude_cfg.is_file())
+            self.assertFalse((proj / ".cursor").exists())
+            claude_cfg.write_text('{"custom": true}\n', encoding="utf-8")
+            skip_c = _run([sys.executable, str(guard_p), "install-client", "claude"], cwd=proj)
+            self.assertEqual(skip_c.returncode, 0)
+            self.assertIn("[SKIP]", skip_c.stdout)
+            self.assertIn('"custom": true', claude_cfg.read_text(encoding="utf-8"))
+            force_c = _run([sys.executable, str(guard_p), "install-client", "claude", "--force"], cwd=proj)
+            self.assertEqual(force_c.returncode, 0)
+            inst_cur = _run([sys.executable, str(guard_p), "install-client", "cursor"], cwd=proj)
+            self.assertEqual(inst_cur.returncode, 0, msg=inst_cur.stdout + inst_cur.stderr)
+            self.assertTrue(cursor_cfg.is_file())
             self.assertIn("ai_src/hook_bus.py", claude_cfg.read_text(encoding="utf-8"))
             self.assertIn("ai_src/hook_bus.py", cursor_cfg.read_text(encoding="utf-8"))
             self.assertNotIn("ai_plugins/agent-hooks/scripts/hook_guard.py", claude_cfg.read_text(encoding="utf-8"))
             self.assertNotIn("ai_plugins/agent-hooks/scripts/hook_guard.py", cursor_cfg.read_text(encoding="utf-8"))
+            shutil.rmtree(proj / ".claude")
+            shutil.rmtree(proj / ".cursor")
+            self.assertEqual(_run([sys.executable, str(proj / "ai_src" / "lint.py"), "--sync-plugins"], cwd=proj).returncode, 0)
+            self.assertFalse((proj / ".claude").exists(), "删除 .claude/ 后 --sync-plugins 不应自动复活")
+            self.assertFalse((proj / ".cursor").exists(), "删除 .cursor/ 后 --sync-plugins 不应自动复活")
             self.assertEqual(_run([sys.executable, str(proj / "ai_src" / "lint.py"), "--only", "governance"], cwd=proj).returncode, 0)
 
             # 1) 经由底座 ai_src/hook_bus.py 调度 agent-hooks: session-start (claude / cursor / text + 缺失 lint.py 仍返回 0)

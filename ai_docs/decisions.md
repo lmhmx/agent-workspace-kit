@@ -169,3 +169,9 @@
 - **日期**：2026-12-12
 - **决策**：将本模板以 `--no-docker` 本机模式自举套用于 `agent-workspace-kit` 自身：在 `template/ai_src/lint_checks/check_governance.py` 增加通用配置项 `nested_agents_skip_dirs`（外层 `ai_docs/lint_config.json` 排除 `template`），通过 `awkit upgrade --dest . --adopt` 与 `awkit plugin add changelog`/`agent-hooks` 装配外层 `ai_src/`、`ai_plugins/`、`.agents/skills/` 与 `ai_docs/.kit-manifest.json`（不创建空业务目录与 `.docker/`），外层 `AGENTS.md` 采用标准 Part A 🔒 + Part B ✏️ 并将联动矩阵下沉至 `ai_docs/topics/specification-模板维护与联动矩阵.md`。
 - **原因**：以实战方式持续狗粮验证本机无容器治理链路与 `awkit upgrade` 自同步闭环，同时保护根自举副本并放行对 `template/` 与 `plugins/` 的维护修改。
+
+## D029
+
+- **日期**：2026-12-13
+- **决策**：解除 `agent-hooks` 插件对 `.claude/` 与 `.cursor/` 客户端目录的强制默认播种：移除 `plugins/agent-hooks/plugin.json` 的 `workspace_seeds`，改为在 `hook_guard.py` 提供显式子命令 `install-client claude|cursor|all [--force]` 按需生成对应客户端接线配置（不覆写既有定制，删除后不再被 `--sync-plugins` 或 `awkit upgrade` 自动复活），并同步清理管理项目根目录的 `.claude/` 与 `.cursor/`。
+- **原因**：保持与 `--bridges` 一致的极简根目录与 IDE 中立原则，避免用户未使用的客户端文件夹污染项目根目录及随未来新客户端无限膨胀。

@@ -94,7 +94,7 @@
 - **当前阶段与非目标**：`v0.6.0` 核心架构与本机自举治理就绪；本仓库不存放具体业务代码或业务数据。
 - **预期交付与验收条件**：`tests/test_template.py -v` 全绿、`ai_src/lint.py` 与 `template/ai_src/lint.py` 零问题零警告、`awkit check --dest .` 与 `log_tool.py validate` 全部通过。
 - **当前有效交付件**（覆盖写）：`template/` 底座、`plugins/` 5 个内置插件、`scripts/kit/` 核心引擎与 `awkit` CLI。
-- **最近完成与验证结论**：完成 D024–D028（统一 `box`、统一 `.gitignore`、镜像 `:1` 解耦、`--no-docker` 模式及本仓库 `--no-docker` 自举套用）。
+- **最近完成与验证结论**：完成 D024–D029（统一 `box`、统一 `.gitignore`、镜像 `:1` 解耦、`--no-docker` 模式、管理项目本机自举及 `agent-hooks` 客户端按需接线）。
 - **阻塞 / 待决 / 暂缓**：无阻塞；`tests/test_docker_smoke.py` 待在本机 Docker Daemon 开启后执行一次实机冒烟。
 - **下一步**：投入首个实际业务项目试用，按实测反馈迭代优化模板与插件。
 
