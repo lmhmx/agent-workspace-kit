@@ -77,11 +77,14 @@
 
 ```text
 .
-├── AGENTS.md                     # 外层模板维护规则与联动修改矩阵
+├── AGENTS.md                     # 管理项目协作规范（自举 Part A 🔒 + Part B ✏️，联动矩阵下沉至专题）
 ├── README.md                     # 体系总览、插件体系、CLI 与维护流程
 ├── PLUGIN_CONTRACT.md            # v0.6.0 Plugin Contract v1 契约与第三方插件开发指南
 ├── pyproject.toml                # 零依赖包元数据（v0.6.0，暴露 awkit / agent-workspace-kit CLI）
-├── ai_docs/                      # 模板自身演进记忆（decisions.md / log_schema.json / events.jsonl / changelog.md）
+├── ai_docs/                      # 管理项目演进记忆（decisions.md / topics/ / lint_config.json / .kit-manifest.json / 日志）
+├── ai_src/                       # 管理项目本机自举治理脚本副本（由 awkit upgrade --dest . 同步）
+├── ai_plugins/                   # 管理项目本机自举已装插件（agent-hooks / changelog）
+├── .agents/skills/               # 自动同步的插件技能薄存根
 ├── scripts/
 │   ├── kit/                      # 纯标准库模板核心引擎包
 │   │   ├── common.py             # 清单 (schema v2)、目录摘要 sha256_dir、compose 归一哈希、环境与桥接辅助
@@ -172,13 +175,18 @@ python tests/test_docker_smoke.py -v
 # 可选：额外启用 report-cn 重型底座镜像构建与 pandoc/xelatex/pymupdf 统一 box 冒烟验证
 $env:AWKIT_DOCKER_REPORT_SMOKE="1"; python tests/test_docker_smoke.py -v
 
-# 2. 单独检查 template/ 通用底座基线与插件列表冒烟
+# 2. 检查管理项目与模板项目双基线、自举同步状态及插件列表
+python ai_src/lint.py
 python template/ai_src/lint.py
+python -m scripts.kit.cli check --dest .
 python -m scripts.kit.cli plugin list
 
-# 3. 记入模板自身演进日志（必须显式指定 --tool；在仓库根目录可直接执行）
-python plugins/changelog/scripts/log_tool.py --root . add --tool <工具名> -l C -a refine -t rules,tools -m "更新通用规则并同步测试"
+# 若修改了 template/ 或 plugins/{agent-hooks,changelog}，一键同步管理项目自举副本
+python -m scripts.kit.cli upgrade --dest . --allow-dirty
 
-# 4. 校验外层日志一致性
-python plugins/changelog/scripts/log_tool.py --root . validate
+# 3. 记入管理项目演进日志（必须显式指定 --tool；在仓库根目录可直接执行）
+python ai_plugins/changelog/scripts/log_tool.py add --tool <工具名> -l C -a refine -t rules,tools -m "更新通用规则并同步测试"
+
+# 4. 校验管理项目日志一致性
+python ai_plugins/changelog/scripts/log_tool.py validate
 ```
