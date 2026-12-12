@@ -104,7 +104,7 @@ if [ -f "ai_src/lint.py" ]; then
     exit 1
   fi
   "$PY_BIN" ai_src/lint.py --only governance || exit 1
-  if [ -f "ai_src/task_ctl.py" ] && [ -d "ai_docs/tasks" ]; then
+  if [ -f "ai_src/task_ctl.py" ]; then
     "$PY_BIN" ai_src/task_ctl.py check --staged || exit 1
   fi
 fi
@@ -178,7 +178,7 @@ def _uninstall_pre_commit_hook(root: Path) -> int:
     if not hook_path.is_file():
         print("[INFO] 未找到 pre-commit 钩子，无需卸载。")
         return 0
-    old = hook_path.read_text(encoding="utf-8")
+    old = hook_path.read_text(encoding="utf-8-sig")
     if HOOK_BEGIN not in old:
         print("[INFO] pre-commit 钩子不包含模板门禁区块，未做改动。")
         return 0
@@ -257,7 +257,7 @@ def _parse_porcelain_path(line: str) -> str:
 
 def _collect_brief_git(root: Path) -> dict[str, Any]:
     if not (root / ".git").exists():
-        return {"is_git": False}
+        return {"is_git": False, "recent_commits": []}
     try:
         br = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -277,17 +277,35 @@ def _collect_brief_git(root: Path) -> dict[str, Any]:
             errors="replace",
             check=False,
         )
+        lg = subprocess.run(
+            ["git", "log", "--oneline", "-5"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
     except OSError:
-        return {"is_git": True, "branch": "unknown", "dirty_count": 0, "dirty_preview": [], "dirty_paths": []}
+        return {
+            "is_git": True,
+            "branch": "unknown",
+            "dirty_count": 0,
+            "dirty_preview": [],
+            "dirty_paths": [],
+            "recent_commits": [],
+        }
     raw_lines = [l for l in st.stdout.splitlines() if len(l) >= 4] if st.returncode == 0 else []
     dirty = [l.strip() for l in raw_lines]
     dirty_paths = [_parse_porcelain_path(l) for l in raw_lines]
+    recent_commits = [l.strip() for l in lg.stdout.splitlines() if l.strip()] if lg.returncode == 0 else []
     return {
         "is_git": True,
         "branch": br.stdout.strip() if br.returncode == 0 else "unknown",
         "dirty_count": len(dirty),
         "dirty_preview": dirty[:10],
         "dirty_paths": dirty_paths,
+        "recent_commits": recent_commits,
     }
 
 
@@ -311,35 +329,48 @@ def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
 
 
 def _collect_brief_container(root: Path) -> dict[str, Any]:
-    cname: str | None = None
-    dctl_path = AI_SRC_DIR / "docker_ctl.py"
-    if dctl_path.is_file():
-        try:
-            spec = importlib.util.spec_from_file_location("_docker_ctl_brief", dctl_path)
-            if spec and spec.loader:
-                dmod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(dmod)
-                cname = dmod.resolve_container_name(root)
-        except Exception:
-            cname = None
-    if not cname:
+    configured = (root / "compose.yml").is_file() or (root / ".docker" / "docker-compose.yml").is_file()
+    if not configured:
         return {"configured": False, "container": None, "status": "none"}
     if not shutil.which("docker"):
-        return {"configured": True, "container": cname, "status": "docker_cli_unavailable"}
+        return {"configured": True, "container": "box", "status": "docker_cli_unavailable"}
     try:
-        res = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Status}}", cname],
+        ps_res = subprocess.run(
+            ["docker", "compose", "ps", "-a", "-q", "box"],
+            cwd=str(root),
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=2,
+            timeout=3,
             check=False,
         )
-        status = res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else "not_found"
     except Exception:
-        status = "unavailable"
-    return {"configured": True, "container": cname, "status": status}
+        return {"configured": True, "container": "box", "status": "unavailable"}
+    if ps_res.returncode != 0:
+        return {"configured": True, "container": "box", "status": "unavailable"}
+    cid = next((line.strip() for line in ps_res.stdout.splitlines() if line.strip()), "")
+    if not cid:
+        return {"configured": True, "container": "box", "status": "not_running"}
+    try:
+        insp = subprocess.run(
+            ["docker", "inspect", "-f", "{{.Name}}|{{.State.Status}}", cid],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            check=False,
+        )
+        if insp.returncode != 0 or not insp.stdout.strip():
+            return {"configured": True, "container": "box", "status": "unavailable"}
+        raw_name, _, raw_status = insp.stdout.strip().partition("|")
+        cname = raw_name.lstrip("/") or "box"
+        status = raw_status.strip() or "unknown"
+        return {"configured": True, "container": cname, "status": status}
+    except Exception:
+        return {"configured": True, "container": "box", "status": "unavailable"}
 
 
 def _collect_brief_topic_tasks(root: Path) -> list[dict[str, Any]]:
@@ -369,21 +400,49 @@ def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     return has_work and not has_handoff
 
 
+def _has_worktree_missing_env(root: Path) -> bool:
+    if not (root / ".git").is_file() or (root / ".env").is_file():
+        return False
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return False
+    if res.returncode != 0 or not res.stdout.strip():
+        return False
+    common_dir = (root / res.stdout.strip()).resolve()
+    main_root = common_dir.parent
+    return (main_root / ".env").is_file()
+
+
 def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     git_info = _collect_brief_git(root)
     topic_tasks = _collect_brief_topic_tasks(root)
+    completed_topic_tasks = [tt["file"] for tt in topic_tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
+    has_parallel = (AI_SRC_DIR / "task_ctl.py").is_file()
+    has_changelog = (AI_SRC_DIR / "log_tool.py").is_file() or (root / "ai_docs" / "events.jsonl").is_file()
+    worktree_env_reminder = _has_worktree_missing_env(root)
     payload = {
         "ok": True,
         "root": str(root),
         "b1": _extract_b1_items(agents_path),
         "tasks": _collect_brief_tasks(root),
         "topic_tasks": topic_tasks,
+        "completed_topic_tasks": completed_topic_tasks,
         "git": git_info,
         "recent_events": _collect_brief_events(root, limit=3),
         "container": _collect_brief_container(root),
         "handoff_reminder": handoff_hint,
+        "worktree_env_reminder": worktree_env_reminder,
     }
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -398,12 +457,13 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         print("  - （未找到 B1 条目）")
 
     tasks = payload["tasks"]
-    if tasks:
-        print(f"[并行任务卡 ({len(tasks)})]")
-        for t in tasks:
-            print(f"  - {t['track']} [{t.get('tool', '')}] files={t.get('files', [])}")
-    else:
-        print("[并行任务卡] 无活跃卡（串行模式）")
+    if has_parallel or tasks:
+        if tasks:
+            print(f"[并行任务卡 ({len(tasks)})]")
+            for t in tasks:
+                print(f"  - {t['track']} [{t.get('tool', '')}] files={t.get('files', [])}")
+        else:
+            print("[并行任务卡] 无活跃卡（串行模式）")
 
     if topic_tasks:
         print(f"[专题计划 ({len(topic_tasks)})]")
@@ -415,6 +475,11 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         print(f"[Git] 分支={g['branch']}, 未提交改动={g['dirty_count']}")
         for line in g["dirty_preview"]:
             print(f"  - {line}")
+        recent_commits = g.get("recent_commits") or []
+        if recent_commits:
+            print("  最近提交:")
+            for commit in recent_commits:
+                print(f"    - {commit}")
     else:
         print("[Git] 非 Git 仓库")
 
@@ -424,15 +489,23 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     else:
         print("[容器] 未配置")
 
-    evs = payload["recent_events"]
-    print(f"[最近事件 ({len(evs)})]")
-    if evs:
-        for ev in reversed(evs):
-            print(f"  - [{ev.get('level')}][{ev.get('action')}] {ev.get('ts')} · {ev.get('tool')} · {ev.get('summary')}")
-    else:
-        print("  - （暂无事件）")
+    if has_changelog:
+        evs = payload["recent_events"]
+        print(f"[最近事件 ({len(evs)})]")
+        if evs:
+            for ev in reversed(evs):
+                print(f"  - [{ev.get('level')}][{ev.get('action')}] {ev.get('ts')} · {ev.get('tool')} · {ev.get('summary')}")
+        else:
+            print("  - （暂无事件）")
     if handoff_hint:
-        print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md 与 events.jsonl 尚未更新（阶段收工时请记得同步）。")
+        if has_changelog:
+            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md 与 events.jsonl 尚未更新（阶段收工时请记得同步）。")
+        else:
+            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md B1 尚未更新（阶段收工时请记得刷新交接状态）。")
+    if worktree_env_reminder:
+        print("[提醒] 当前为 git worktree 且缺少本机 .env，可从主工作区复制 .env（或由 task_ctl.py new 自动同步）以继承宿主机字体/UID 配置。")
+    if completed_topic_tasks:
+        print(f"[提醒] 以下专题计划已全部完成，建议归档至 ai_docs/topics/archive/: {', '.join(completed_topic_tasks)}")
     return 0
 
 

@@ -23,7 +23,18 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+def _default_root() -> Path:
+    script_dir = Path(__file__).resolve().parent
+    parent = script_dir.parent
+    if script_dir.name == "ai_src" or (parent / "ai_docs").is_dir():
+        return parent
+    cwd = Path.cwd().resolve()
+    if (cwd / "ai_docs").is_dir():
+        return cwd
+    return parent
+
+
+ROOT = _default_root()
 
 TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$")
 TRACK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$")
@@ -216,11 +227,18 @@ def render_markdown(events: list[dict], schema: dict) -> str:
         (ev for ev in events if ev["level"] == "M" or ev["action"] == "breaking"),
         key=lambda e: e["ts"],
     )
-    changes = sorted(
-        (ev for ev in events if ev["level"] == "C" and ev["action"] != "breaking"),
-        key=lambda e: e["ts"],
-        reverse=True,
-    )[:recent_n]
+    changes = [
+        ev
+        for _, ev in sorted(
+            (
+                (idx, ev)
+                for idx, ev in enumerate(events)
+                if ev["level"] == "C" and ev["action"] != "breaking"
+            ),
+            key=lambda item: (item[1]["ts"], item[0]),
+            reverse=True,
+        )[:recent_n]
+    ]
 
     level_keys = list(schema.get("levels", {"M": "", "C": ""}).keys())
     counts = {lv: sum(1 for e in events if e.get("level") == lv) for lv in level_keys}
@@ -346,8 +364,14 @@ def _cmd_add(args: argparse.Namespace) -> int:
 
     with _file_lock(root):
         events_path.parent.mkdir(parents=True, exist_ok=True)
+        needs_leading_nl = False
+        if events_path.is_file() and events_path.stat().st_size > 0:
+            with events_path.open("rb") as rfh:
+                rfh.seek(-1, os.SEEK_END)
+                needs_leading_nl = rfh.read(1) != b"\n"
         with events_path.open("a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            prefix = "\n" if needs_leading_nl else ""
+            fh.write(prefix + json.dumps(ev, ensure_ascii=False) + "\n")
 
         should_render = not args.no_render and (bool(args.render) or not bool(args.track))
         rendered_ok = False

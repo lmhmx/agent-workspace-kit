@@ -3,18 +3,32 @@
   "name": "report-cn",
   "version": "1.0.0",
   "default": false,
-  "requires_kit": ">=0.4.0",
+  "requires_kit": ">=0.5.0",
   "description": "中文技术报告、论文与演示文稿（LaTeX/Word/PPT/PDF）交付与去 AI 化自检能力包",
   "docker": {
     "base_layer": {
-      "image": "common-ai-report:0.4",
+      "image": "common-ai-report:0.5",
       "dockerfile": "docker/Dockerfile.report",
       "extra_files": [
         "docker/requirements.report.txt",
         "docker/entrypoint-fonts.sh"
       ]
     },
-    "compose_fragment": "docker/compose.report-cn.yml",
+    "compose_services": [
+      "  report-base:",
+      "    profiles: [\"base\"]",
+      "    build:",
+      "      context: .docker/base",
+      "      dockerfile: Dockerfile.report",
+      "      args:",
+      "        PIP_INDEX_URL: ${PIP_INDEX_URL-https://pypi.tuna.tsinghua.edu.cn/simple}",
+      "      additional_contexts:",
+      "        common-ai-base:0.5: service:base-image",
+      "    image: common-ai-report:0.5"
+    ],
+    "compose_volumes": [
+      "      - ${HOST_FONTS_DIR:-./.docker/empty_fonts}:/usr/local/share/fonts/hostfonts:ro"
+    ],
     "copy_dirs": {
       "docker/empty_fonts": ".docker/empty_fonts"
     },
@@ -32,7 +46,8 @@
     "checks/check_markdown.py": "ai_src/lint_checks/check_markdown.py",
     "checks/check_tex.py": "ai_src/lint_checks/check_tex.py",
     "checks/check_docx.py": "ai_src/lint_checks/check_docx.py",
-    "checks/check_pptx.py": "ai_src/lint_checks/check_pptx.py"
+    "checks/check_pptx.py": "ai_src/lint_checks/check_pptx.py",
+    "skills/SKILL.md": ".agents/skills/report-cn/SKILL.md"
   },
   "seed_files": {
     "specs/specification-技术报告写作与自检规范.md": "ai_docs/topics/specification-技术报告写作与自检规范.md"
@@ -88,15 +103,12 @@
     "!docs/assets/**"
   ],
   "agents_b2_append": [
-    "- 中文报告与图表优先使用挂载的宿主机字体（`/usr/local/share/fonts/hostfonts`，XeLaTeX 用 `fontset=windows`）或回退 `Noto CJK`（{{INIT_DATE}}）。",
-    "- 撰写或润色正式报告、摘要、图表文案及 PPT 时，严格执行 `specification-技术报告写作与自检规范.md` 去 AI 化与格式红线（{{INIT_DATE}}）。",
-    "- 报告图与 PPT 图分轨同源（按纵版/16:9 分别脚本绘图，共享同一份基线数据）；研究局限性与待核验项集中单列维护，不散落正文各节末尾（{{INIT_DATE}}）。",
-    "- Word/PPT 交付与预览工具按 `ai_src/TOOLS.md` 索引按需调用（LaTeX->Word、OOXML 精修与审计、OMML 公式、逐页抽检）（{{INIT_DATE}}）。"
+    "- 中文报告优先用宿主机挂载字体（XeLaTeX 用 `fontset=windows` 或回退 `Noto CJK`），严守去 AI 化写作规范且图表分轨同源（{{INIT_DATE}}）。",
+    "- Word/PPT/PDF 工具链按 `.agents/skills/report-cn/SKILL.md` 与 `ai_src/TOOLS.md` 按需调用（{{INIT_DATE}}）。"
   ],
   "agents_b4_append": [
-    "- 容器内 `pymupdf` 2.x 导入 `fitz` 会触发 `FutureWarning` → 新脚本统一使用 `import pymupdf`（{{INIT_DATE}}）。",
-    "- Windows 宿主机若用 Word/PowerPoint 打开了 `deliverables/` 文件（存在 `~$` 锁文件），覆盖写入会报错 → 提醒用户先关闭再重试（{{INIT_DATE}}）。",
-    "- 复杂 Word/PPT/PDF 交付件不能仅看命令退出码为 0 → 须经 `render_preview.py` 导出逐页 PNG 抽检排版、公式与图表边界（{{INIT_DATE}}）。"
+    "- 容器内统一 `import pymupdf`（勿用 `fitz`）；Windows 存在 `~$` 锁文件时先提示关闭 Word/PPT 再覆写（{{INIT_DATE}}）。",
+    "- 复杂 Word/PPT/PDF 交付件不可仅看退出码 0，须用 `render_preview.py` 导出逐页 PNG 抽检排版与公式（{{INIT_DATE}}）。"
   ],
   "agents_b5_append": [
     "| 撰写或润色技术报告正文、摘要、图表与汇报 PPT 文案 | [specification-技术报告写作与自检规范](ai_docs/topics/specification-技术报告写作与自检规范.md) |"

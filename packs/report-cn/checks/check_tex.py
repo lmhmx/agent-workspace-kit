@@ -55,7 +55,7 @@ def _collect_graphics_paths(tex_files: list[Path], entry_parent: Path, root: Pat
     for fp in tex_files:
         if not fp.is_file():
             continue
-        for raw_line in fp.read_text(encoding="utf-8").splitlines():
+        for raw_line in fp.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             line = _strip_tex_comment(raw_line)
             if not line.strip():
                 continue
@@ -130,7 +130,7 @@ def _collect_tex_labels(tex_files: list[Path]) -> set[str]:
     for fp in tex_files:
         if not fp.is_file():
             continue
-        for raw_line in fp.read_text(encoding="utf-8").splitlines():
+        for raw_line in fp.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             line = _strip_tex_comment(raw_line)
             if not line.strip():
                 continue
@@ -280,8 +280,9 @@ def _scan_single_tex(
     if missing_imgs:
         issues.append(f"[TEX:{fp.name}] 缺失插图文件 {len(missing_imgs)} 处: {missing_imgs[:5]}")
 
-    tables = len(re.findall(r"\\begin\{(?:table|longtable)\}", txt))
-    figs = len(re.findall(r"\\begin\{figure\}", txt))
+    clean_txt = "\n".join(lines)
+    tables = len(re.findall(r"\\begin\{(?:table|longtable)\}", clean_txt))
+    figs = len(re.findall(r"\\begin\{figure\}", clean_txt))
     return issues, warnings, figs, tables
 
 

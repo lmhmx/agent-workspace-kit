@@ -91,3 +91,15 @@
 - **日期**：2026-12-11
 - **决策**：发布 `v0.4.0`（`docker_series="0.4"`）：门禁全面 fail-closed 与 pre-commit 钩子前置阻断、统一 UTF-8/BOM 编码、worktree 镜像标签与容器防碰撞隔离、`requirements.lock` 约束补装、`upgrade_project` 安全 `--adopt`/`--resolve`/未登记冲突保护，及 `report-cn` 预览/OOXML/TeX/PPTX 缺陷清零。
 - **原因**：封堵跨平台编码、静默放行与升级覆盖等结构性漏洞，使质检、并行协作与文档交付链路全量可信。
+
+## D016
+
+- **日期**：2026-12-11
+- **决策**：发布 `v0.5.0`（`docker_series="0.5"`）：移除 `docker_ctl.py`/`stack.json` 改用根目录原生 `compose.yml` + 根 `.env`、将 `parallel`/`changelog` 拆分为 `default: false` 可选能力包实现 `--packs none` 零开销底座、清单隐藏为 `ai_docs/.kit-manifest.json` 并支持 `--container` 可选及 v0.4.0 平滑迁移。
+- **原因**：消除自定义包装器与默认底座冗余脚本税，让用户直用标准 `docker compose` 工作流并按需装配并行与日志套件。
+
+## D017
+
+- **日期**：2026-12-12
+- **决策**：深化 `v0.5.0` 工程底座与全仓审计加固：Dockerfile 全面启用 BuildKit apt/pip 缓存挂载（移除 `PIP_NO_CACHE_DIR`/`--no-cache-dir`）；`report-cn` 引入 AAIF `.agents/skills/report-cn/SKILL.md` 及按需 `_lint_skills` 校验；新增可选 `--devcontainer`；升级引擎重构为声明式有序 `MIGRATIONS` 表并补齐 `--check`/`--diff`/回滚/空父目录清理；`task_ctl.py` 增补 `--verify` 展示、`ports:` 多轨道告警与跨 worktree 钩子修复。
+- **原因**：加速重复构建、按标准渐进式披露领域技能、支持 VS Code/Cursor 一键容器开发、消除跨版本迁移与并行协作边界盲区并清零全仓审计缺陷。

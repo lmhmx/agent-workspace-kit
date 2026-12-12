@@ -26,7 +26,6 @@ if _SCRIPT_DIR not in sys.path:
 from docx_ooxml import (  # noqa: E402
     CT_NS,
     OOXML_ORDER,
-    W_NS,
     audit_ooxml,
     check_template,
     normalize_children,

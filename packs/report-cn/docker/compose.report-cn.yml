@@ -1,4 +1,0 @@
-services:
-  toolbox:
-    volumes:
-      - ${HOST_FONTS_DIR:-./empty_fonts}:/usr/local/share/fonts/hostfonts:ro

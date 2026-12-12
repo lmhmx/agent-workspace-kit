@@ -2,7 +2,6 @@ FROM python:3.12-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
@@ -16,13 +15,16 @@ RUN if [ -n "${APT_MIRROR}" ]; then \
       fi; \
     fi
 
+# Preserve downloaded .deb packages for BuildKit apt cache mounts
+RUN rm -f /etc/apt/apt.conf.d/docker-clean && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+
 # Core CLI tools
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
     ca-certificates \
-    openssh-client \
-    && rm -rf /var/lib/apt/lists/*
+    openssh-client
 
 # Allow Git operations on bind-mounted /workspace without dubious ownership errors
 RUN git config --system safe.directory '*'
@@ -35,7 +37,8 @@ RUN mkdir -p /etc/kit-entrypoint.d && \
 # Lightweight common Python utilities (optional requirements.base.lock supported)
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 COPY requirements.base.* /tmp/
-RUN tr -d '\r' < /tmp/requirements.base.txt > /tmp/requirements.base.clean.txt && \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    tr -d '\r' < /tmp/requirements.base.txt > /tmp/requirements.base.clean.txt && \
     PIP_EXTRA_ARGS="" && \
     if [ -n "${PIP_INDEX_URL}" ]; then PIP_EXTRA_ARGS="-i ${PIP_INDEX_URL}"; fi && \
     pip install --upgrade pip ${PIP_EXTRA_ARGS} && \
@@ -51,4 +54,4 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/kit-entrypoint.sh"]
 CMD ["sleep", "infinity"]
 
-LABEL template.docker_series="0.4"
+LABEL template.docker_series="0.5"

@@ -119,8 +119,8 @@
 ### 6.2 自动化质量门禁（按项目配置启用）
 若项目配备文档体检脚本（如 `ai_src/lint.py`），在容器内执行自动化门禁（通用去 AI 词表由 `ai_src/lint_checks/terms/general.json` 加载，并结合 `ai_docs/lint_config.json` 中的 `options.banned_terms`、`options.allowed_terms`、`options.ai_terms_max_count` 与 `options.ai_terms_level`）：
 ```powershell
-# 通过统一入口在项目容器（默认 {{CONTAINER_NAME}}，linked worktree 自动隔离）内执行：
-python ai_src/docker_ctl.py exec -- python /workspace/ai_src/lint.py --docx /workspace/deliverables/<最新交付件>.docx
+# 在项目容器（项目 {{PROJECT_NAME}}）内执行：
+docker compose exec box python ai_src/lint.py --docx deliverables/<最新交付件>.docx
 ```
 
 ---

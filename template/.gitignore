@@ -2,6 +2,11 @@
 .ai-tmp/
 *.new
 
+# 个人本地 AI 规则与工具覆写（不入库）
+AGENTS.local.md
+CLAUDE.local.md
+.claude/settings.local.json
+
 # Python
 __pycache__/
 *.py[cod]
@@ -19,6 +24,9 @@ secrets/
 # 机器本地容器环境变量与局部编排覆写
 .docker/.env
 .docker/compose.local.yml
+compose.local.yml
+compose.override.yml
+docker-compose.override.yml
 
 # Office 临时锁文件 & 系统文件
 ~$*

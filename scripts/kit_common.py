@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
+import platform
 import re
 import subprocess
 from datetime import timedelta, timezone
 from pathlib import Path
+from typing import Callable, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = REPO_ROOT / "template"
@@ -21,27 +22,26 @@ STANDARD_DIRS = (
     "docs",
     "reference",
     "deliverables",
-    "ai_docs/reports",
-    "ai_docs/tasks",
     "ai_docs/topics",
     ".ai-tmp",
 )
 GITKEEP_DIRS = tuple(d for d in STANDARD_DIRS if d != ".ai-tmp")
 
+MANIFEST_REL = "ai_docs/.kit-manifest.json"
+LEGACY_MANIFEST_REL = "ai_docs/kit_manifest.json"
+DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
+
 BASE_MANAGED_FILES: tuple[str, ...] = (
     "ai_src/lint.py",
     "ai_src/lint_checks/__init__.py",
     "ai_src/lint_checks/check_governance.py",
-    "ai_src/log_tool.py",
-    "ai_src/task_ctl.py",
-    "ai_src/docker_ctl.py",
-    "ai_docs/.gitattributes",
-    ".docker/docker-compose.yml",
-    ".docker/base/stack.json",
+    "compose.yml",
     ".docker/base/Dockerfile.base",
     ".docker/base/requirements.base.txt",
 )
 
+# 现代 Cursor/Codex/Antigravity/Copilot/Claude Code(>=2.1.277) 均原生读取 AGENTS.md；
+# 工具桥接默认关闭：claude/gemini 供旧版客户端或串联 CLAUDE.local.md 使用，copilot 仅作旧版兼容。
 BRIDGE_SPECS: dict[str, tuple[str, str]] = {
     "claude": (
         "CLAUDE.md",
@@ -60,7 +60,7 @@ BRIDGE_SPECS: dict[str, tuple[str, str]] = {
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 CONTAINER_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 LEFTOVER_RE = re.compile(
-    r"\{\{(?:PROJECT_NAME|CONTAINER_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|BASE_IMAGE|PACKS)\}\}|<!--\s*PACK:[A-Z0-9_]+\s*-->"
+    r"\{\{(?:PROJECT_NAME|CONTAINER_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|BASE_IMAGE|PACKS)\}\}|<!--\s*PACK:[A-Z0-9_]+\s*-->|#\s*PACK:(?:SERVICES|VOLUMES)\b"
 )
 PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
 TOOLS_MANAGED_RE = re.compile(
@@ -73,13 +73,108 @@ def get_tz() -> timezone:
     return timezone(timedelta(hours=int(os.environ.get("KIT_TZ_OFFSET", "8"))))
 
 
-def load_docker_ctl():
-    spec = importlib.util.spec_from_file_location("docker_ctl", TEMPLATE_DIR / "ai_src" / "docker_ctl.py")
-    if spec is None or spec.loader is None:
-        raise RuntimeError("无法加载 template/ai_src/docker_ctl.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def parse_base_image(compose_path: Path | None = None) -> str:
+    """从 template/compose.yml 的 base-image 服务读取基础镜像名，找不到时回退 common-ai-base:0.5。"""
+    target = compose_path or (TEMPLATE_DIR / "compose.yml")
+    if not target.is_file():
+        return "common-ai-base:0.5"
+    lines = target.read_text(encoding="utf-8").splitlines()
+    in_base = False
+    base_indent = 0
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if not in_base:
+            if re.match(r"^\s*base-image:\s*(?:#.*)?$", line):
+                in_base = True
+                base_indent = indent
+            continue
+        if indent <= base_indent:
+            break
+        m_img = re.match(r"^\s*image:\s*(\S+)", line)
+        if m_img:
+            img = m_img.group(1).strip().strip("'\"")
+            if img:
+                return img
+    return "common-ai-base:0.5"
+
+
+def detect_host_fonts_dir(
+    system: str | None = None,
+    env: Mapping[str, str] | None = None,
+    exists_fn: Callable[[str], bool] | None = None,
+) -> str:
+    """自动探测宿主机字体目录；未命中时安全回退至 ./.docker/empty_fonts。"""
+    sys_name = system or platform.system()
+    env_map = env if env is not None else os.environ
+    exists = exists_fn or (lambda p: Path(p).is_dir())
+
+    candidates: list[str] = []
+    if sys_name == "Windows":
+        win_dir = env_map.get("WINDIR", "C:/Windows").replace("\\", "/").rstrip("/")
+        candidates.extend([f"{win_dir}/Fonts", "C:/Windows/Fonts"])
+    elif sys_name == "Darwin":
+        candidates.extend(["/Library/Fonts", "/System/Library/Fonts"])
+    elif sys_name == "Linux":
+        candidates.extend(["/mnt/c/Windows/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"])
+
+    seen: set[str] = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if exists(cand):
+            return cand
+    return "./.docker/empty_fonts"
+
+
+def detect_host_uid_gid(system: str | None = None) -> tuple[int, int]:
+    """在 Linux / macOS 宿主机探测当前 UID/GID，避免容器产物变成 root 属主；Windows 返回 (0, 0)。"""
+    sys_name = system or platform.system()
+    if sys_name in ("Linux", "Darwin") and hasattr(os, "getuid") and hasattr(os, "getgid"):
+        return int(os.getuid()), int(os.getgid())
+    return 0, 0
+
+
+def read_root_env(root: Path) -> dict[str, str]:
+    """读取项目根目录 .env 中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
+    env_path = root / ".env"
+    result: dict[str, str] = {}
+    if not env_path.is_file():
+        return result
+    for raw in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            v = v[1:-1]
+        result[k] = v
+    return result
+
+
+def write_root_env(
+    root: Path,
+    fonts_dir: str | None = None,
+    uid_gid: tuple[int, int] | None = None,
+) -> Path:
+    """将自动探测变量合并写入项目根目录 .env，保留用户手动配置的已有键。"""
+    env_path = root / ".env"
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    data = read_root_env(root)
+    if fonts_dir is not None:
+        data["HOST_FONTS_DIR"] = fonts_dir
+    if uid_gid is not None:
+        data["HOST_UID"] = str(uid_gid[0])
+        data["HOST_GID"] = str(uid_gid[1])
+    lines = ["# AUTO-GENERATED/UPDATED by create_project.py / upgrade_project.py (machine-local, gitignored)"]
+    for k, v in data.items():
+        lines.append(f"{k}={v}")
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return env_path
 
 
 def parse_kit_version() -> str:
@@ -250,9 +345,15 @@ def validate_pack_manifest(pdir: Path, pdata: dict) -> list[str]:
         if not (pdir / src_rel).is_file():
             errs.append(f"{pdir.name}/pack.json 引用了不存在的文件: {src_rel}")
     docker_cfg = pdata.get("docker", {})
+    # compose_fragment 为 v0.4.x 遗留兼容字段（v0.5+ 新能力包请使用 compose_services / compose_volumes 注入根 compose.yml）
     frag = docker_cfg.get("compose_fragment")
     if frag and not (pdir / frag).is_file():
         errs.append(f"{pdir.name}/pack.json compose_fragment 不存在: {frag}")
+    for field in ("compose_services", "compose_volumes"):
+        if field in docker_cfg:
+            val = docker_cfg[field]
+            if not isinstance(val, list) or not all(isinstance(item, str) for item in val):
+                errs.append(f"{pdir.name}/pack.json docker.{field} 必须为字符串列表")
     bl = docker_cfg.get("base_layer")
     if bl:
         df = bl.get("dockerfile")
@@ -264,11 +365,27 @@ def validate_pack_manifest(pdir: Path, pdata: dict) -> list[str]:
     return errs
 
 
+def _extract_compose_service_names(lines: list[str]) -> list[str]:
+    non_empty = [l for l in lines if l.strip() and not l.strip().startswith("#")]
+    if not non_empty:
+        return []
+    min_indent = min(len(l) - len(l.lstrip(" ")) for l in non_empty)
+    names: list[str] = []
+    for l in non_empty:
+        if len(l) - len(l.lstrip(" ")) != min_indent:
+            continue
+        m = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:", l)
+        if m:
+            names.append(m.group(1))
+    return names
+
+
 def check_pack_conflicts(selected_packs: list[tuple[str, Path, dict]]) -> list[str]:
     errs: list[str] = []
     heavy_layers: list[tuple[str, str]] = []
     seen_targets: dict[str, str] = {}
     seen_fragments: dict[str, str] = {}
+    seen_services: dict[str, str] = {}
     seen_lint_opts: dict[str, str] = {}
 
     for pname, _, pdata in selected_packs:
@@ -276,12 +393,20 @@ def check_pack_conflicts(selected_packs: list[tuple[str, Path, dict]]) -> list[s
         bl = docker_cfg.get("base_layer")
         if bl and bl.get("image"):
             heavy_layers.append((pname, bl["image"]))
+        # compose_fragment 为 v0.4.x 遗留兼容字段（保留冲突检测以兼容历史能力包及回归测试）
         frag = docker_cfg.get("compose_fragment")
         if frag:
             frag_name = Path(frag).name
             if frag_name in seen_fragments:
                 errs.append(f"能力包 compose_fragment 目标文件名冲突 ({frag_name}): {seen_fragments[frag_name]} vs {pname}")
             seen_fragments[frag_name] = pname
+
+        cs = docker_cfg.get("compose_services")
+        if isinstance(cs, list):
+            for svc_name in _extract_compose_service_names(cs):
+                if svc_name in seen_services:
+                    errs.append(f"能力包 compose_services 服务名冲突 ({svc_name}): {seen_services[svc_name]} vs {pname}")
+                seen_services[svc_name] = pname
 
         managed, seed = get_pack_file_maps(pdata)
         for dst in list(managed.values()) + list(seed.values()):
@@ -323,6 +448,25 @@ def write_bridge_files(dest: Path, bridges: list[str]) -> list[str]:
     return written
 
 
+def build_devcontainer_json(project_title: str) -> str:
+    payload = {
+        "name": project_title,
+        "dockerComposeFile": ["../compose.yml"],
+        "service": "box",
+        "workspaceFolder": "/workspace",
+        "overrideCommand": False,
+        "shutdownAction": "none",
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def write_devcontainer_file(dest: Path, project_title: str) -> Path:
+    fp = dest / DEVCONTAINER_REL
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(build_devcontainer_json(project_title), encoding="utf-8", newline="\n")
+    return fp
+
+
 def append_lines(path: Path, lines: list[str]) -> list[str]:
     if not lines:
         return []
@@ -333,6 +477,7 @@ def append_lines(path: Path, lines: list[str]) -> list[str]:
         return []
     sep = "\n" if old and not old.endswith("\n") else ""
     extra = ("\n" if old.strip() else "") + "\n".join(to_add) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(old + sep + extra, encoding="utf-8", newline="\n")
     return to_add
 
@@ -346,7 +491,7 @@ def collect_managed_rel_paths(selected_packs: list[tuple[str, Path, dict]]) -> l
             paths.append(f".docker/base/{Path(bl['dockerfile']).name}")
             for extra in bl.get("extra_files", []):
                 paths.append(f".docker/base/{Path(extra).name}")
-        if docker_cfg.get("compose_fragment"):
+        if docker_cfg.get("compose_fragment"):  # legacy (v0.4.x)
             paths.append(f".docker/{Path(docker_cfg['compose_fragment']).name}")
         managed, _ = get_pack_file_maps(pdata)
         paths.extend(managed.values())
@@ -368,6 +513,8 @@ def build_manifest(
     resolved_conflicts: dict[str, dict] | None = None,
     pack_added_requirements: dict[str, list[str]] | None = None,
     pack_added_apt_packages: dict[str, list[str]] | None = None,
+    devcontainer: bool = False,
+    applied_migrations: list[str] | None = None,
 ) -> dict:
     agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8")
     pa = extract_part_a(agents_txt)
@@ -393,6 +540,8 @@ def build_manifest(
         },
         "packs": {pname: pdata.get("version", "1.0.0") for pname, _, pdata in selected_packs},
         "bridges": list(bridges),
+        "devcontainer": bool(devcontainer),
+        "applied_migrations": list(dict.fromkeys(applied_migrations or [])),
         "part_a": {
             "sha256": part_a_hash,
             "sec0_sha256": sec0_hash,
@@ -407,8 +556,18 @@ def build_manifest(
     }
 
 
+def resolve_manifest_path(dest: Path) -> Path | None:
+    cur = dest / MANIFEST_REL
+    if cur.is_file():
+        return cur
+    legacy = dest / LEGACY_MANIFEST_REL
+    if legacy.is_file():
+        return legacy
+    return None
+
+
 def write_manifest(dest: Path, manifest: dict) -> Path:
-    mp = dest / "ai_docs" / "kit_manifest.json"
+    mp = dest / MANIFEST_REL
     mp.parent.mkdir(parents=True, exist_ok=True)
     mp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     return mp

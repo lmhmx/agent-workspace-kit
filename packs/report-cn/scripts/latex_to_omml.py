@@ -52,6 +52,7 @@ def build_omml_via_pandoc(eq_dict: dict[str, str], pandoc_exe: str | None = None
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if res.returncode != 0:
@@ -96,6 +97,35 @@ def strip_w_and_inject_arpr(
         for ch in list(parent):
             if ch.tag.startswith(f"{{{W_NS}}}"):
                 parent.remove(ch)
+
+    parent_map = {c: p for p in om.iter() for c in p}
+    empty_runs: list[ET.Element] = []
+    for mt in om.iter(f"{{{M_NS}}}t"):
+        if mt.text and "\u200b" in mt.text:
+            mt.text = mt.text.replace("\u200b", "")
+            mr = parent_map.get(mt)
+            if mr is not None and mr.tag == f"{{{M_NS}}}r" and mr not in empty_runs:
+                if not any((t.text or "") for t in mr.iter(f"{{{M_NS}}}t")):
+                    empty_runs.append(mr)
+    for mr in empty_runs:
+        par = parent_map.get(mr)
+        if par is None:
+            continue
+        if par.tag == f"{{{M_NS}}}sup":
+            gpar = parent_map.get(par)
+            if gpar is not None and gpar.tag == f"{{{M_NS}}}nary":
+                par.remove(mr)
+                npr = gpar.find(f"{{{M_NS}}}naryPr")
+                if npr is not None and npr.find(f"{{{M_NS}}}supHide") is None:
+                    sh = ET.Element(f"{{{M_NS}}}supHide")
+                    sh.set(f"{{{M_NS}}}val", "1")
+                    ctrl = npr.find(f"{{{M_NS}}}ctrlPr")
+                    if ctrl is not None:
+                        npr.insert(list(npr).index(ctrl), sh)
+                    else:
+                        npr.append(sh)
+        elif par.tag in (f"{{{M_NS}}}oMath", f"{{{M_NS}}}e") and len(par) > 1:
+            par.remove(mr)
 
     sz_val = str(int(sz_pt) * 100)
     for mr in om.iter(f"{{{M_NS}}}r"):

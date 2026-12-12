@@ -22,4 +22,4 @@ jobs:
       - name: Lint template baseline
         run: python template/ai_src/lint.py
       - name: Validate outer changelog
-        run: python template/ai_src/log_tool.py --root . validate
+        run: python packs/changelog/scripts/log_tool.py --root . validate

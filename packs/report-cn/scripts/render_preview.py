@@ -3,14 +3,13 @@
 """将 .docx / .pptx / .pdf 渲染为逐页 PNG 预览图，便于视觉核查排版。
 
 用法（在 Docker 容器内执行）：
-    python ai_src/docker_ctl.py exec -- python /workspace/ai_src/render_preview.py /workspace/deliverables/report.docx
-    python ai_src/docker_ctl.py exec -- python /workspace/ai_src/render_preview.py /workspace/deliverables/slides.pptx --dpi 150
+    docker compose exec box python ai_src/render_preview.py deliverables/report.docx
+    docker compose exec box python ai_src/render_preview.py deliverables/slides.pptx --dpi 150
 """
 from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile

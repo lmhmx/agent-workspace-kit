@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fnmatch
 import json
 import os
 import re
@@ -23,7 +22,18 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+def _default_root() -> Path:
+    script_dir = Path(__file__).resolve().parent
+    parent = script_dir.parent
+    if script_dir.name == "ai_src" or (parent / "ai_docs").is_dir():
+        return parent
+    cwd = Path.cwd().resolve()
+    if (cwd / "ai_docs").is_dir():
+        return cwd
+    return parent
+
+
+ROOT = _default_root()
 TRACK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$")
 BJ_TZ = timezone(timedelta(hours=int(os.environ.get("KIT_TZ_OFFSET", "8"))))
 
@@ -260,7 +270,14 @@ def _path_matches_patterns(rel_path: str, patterns: list[str]) -> bool:
 
 def _parse_task_card(card_path: Path) -> dict:
     txt = card_path.read_text(encoding="utf-8-sig")
-    meta: dict[str, object] = {"track": card_path.stem, "files": [], "tool": "", "status": "active", "started": ""}
+    meta: dict[str, object] = {
+        "track": card_path.stem,
+        "files": [],
+        "tool": "",
+        "status": "active",
+        "started": "",
+        "verify": "",
+    }
     lines = txt.splitlines()
     if lines and lines[0].strip() == "---":
         for line in lines[1:]:
@@ -317,10 +334,158 @@ def _collect_all_active(root: Path, state_dir: Path) -> dict[str, dict]:
                 "started": meta.get("started") or entry.get("started", ""),
                 "worktree": resolved_wt,
                 "force_overlap": bool(entry.get("force_overlap") or meta.get("force_overlap")),
+                "verify": str(meta.get("verify") or entry.get("verify") or ""),
                 "local_card": str(fp.relative_to(root)),
             })
             active[track] = entry
     return active
+
+
+def _is_within(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
+
+
+def _copy_local_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.name == ".env":
+        lines = src.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        kept = [ln for ln in lines if not ln.lstrip().startswith("COMPOSE_PROJECT_NAME=")]
+        env_text = "\n".join(kept) + ("\n" if kept else "")
+        dst.write_text(env_text, encoding="utf-8", newline="\n")
+    else:
+        shutil.copy2(str(src), str(dst))
+
+
+def _sync_worktree_local_files(root: Path) -> None:
+    """在 linked git worktree 开卡时自动同步 .env 及可选 .worktreeinclude 声明的本机文件。"""
+    if not (root / ".git").is_file():
+        return
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return
+    if res.returncode != 0 or not res.stdout.strip():
+        return
+    common_dir = Path(res.stdout.strip())
+    if not common_dir.is_absolute():
+        common_dir = (root / common_dir).resolve()
+    else:
+        common_dir = common_dir.resolve()
+    main_root = common_dir.parent.resolve()
+    root_res = root.resolve()
+    if main_root == root_res:
+        return
+
+    # 1. 自动同步根目录 .env（过滤 COMPOSE_PROJECT_NAME= 避免容器名碰撞）
+    root_env = root_res / ".env"
+    main_env = main_root / ".env"
+    if not root_env.is_file() and not root_env.exists() and not root_env.is_symlink() and main_env.is_file():
+        try:
+            _copy_local_file(main_env, root_env)
+            print("[INFO] 已从主工作区同步本机 .env 配置")
+        except OSError as exc:
+            print(f"[WARN] 同步主工作区 .env 失败: {exc}")
+
+    # 2. 按可选 .worktreeinclude 同步其余本机忽略文件（缺省零开销）
+    include_path = main_root / ".worktreeinclude"
+    if not include_path.is_file():
+        include_path = root_res / ".worktreeinclude"
+    if not include_path.is_file():
+        return
+
+    try:
+        include_lines = include_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError as exc:
+        print(f"[WARN] 读取 .worktreeinclude 失败: {exc}")
+        return
+
+    synced: list[str] = []
+    for raw_line in include_lines:
+        entry = raw_line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        norm_entry = entry.replace("\\", "/")
+        if (
+            "\x00" in norm_entry
+            or norm_entry.startswith("/")
+            or bool(re.match(r"^[A-Za-z]:", norm_entry))
+        ):
+            print(f"[WARN] .worktreeinclude 忽略非法路径（禁止绝对路径）: {entry}")
+            continue
+        raw_parts = [p for p in norm_entry.split("/") if p]
+        if not raw_parts or any(p == ".." for p in raw_parts):
+            print(f"[WARN] .worktreeinclude 忽略非法路径（禁止 .. 穿越）: {entry}")
+            continue
+        rel_parts = [p for p in raw_parts if p != "."]
+        if not rel_parts or rel_parts[0] == ".git":
+            print(f"[WARN] .worktreeinclude 忽略非法路径: {entry}")
+            continue
+        rel_path = Path(*rel_parts)
+        if rel_path.is_absolute() or rel_path.anchor or rel_path.drive:
+            print(f"[WARN] .worktreeinclude 忽略非法路径（禁止绝对路径）: {entry}")
+            continue
+
+        src = main_root / rel_path
+        dst = root_res / rel_path
+        try:
+            src_res = src.resolve()
+            dst_res = dst.resolve()
+        except OSError as exc:
+            print(f"[WARN] .worktreeinclude 路径解析失败: {entry} ({exc})")
+            continue
+
+        if not _is_within(src_res, main_root) or src_res == main_root:
+            print(f"[WARN] .worktreeinclude 忽略越界源路径: {entry}")
+            continue
+        if not _is_within(dst_res, root_res) or dst_res == root_res:
+            print(f"[WARN] .worktreeinclude 忽略越界目标路径: {entry}")
+            continue
+
+        if not src_res.is_file():
+            continue
+        if dst.exists() or dst.is_symlink():
+            continue
+
+        try:
+            _copy_local_file(src_res, dst)
+            synced.append("/".join(rel_parts))
+        except OSError as exc:
+            print(f"[WARN] .worktreeinclude 同步 {entry} 失败: {exc}")
+
+    if synced:
+        print(f"[INFO] 已按 .worktreeinclude 同步: {', '.join(synced)}")
+
+
+def _warn_parallel_ports(root: Path, active_count: int) -> None:
+    if active_count <= 1:
+        return
+    port_re = re.compile(r"^\s*ports\s*:")
+    for fname in ("compose.yml", "compose.override.yml"):
+        fp = root / fname
+        if not fp.is_file():
+            continue
+        try:
+            txt = fp.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        if any(port_re.match(line) for line in txt.splitlines()):
+            print(
+                "[WARN] 检测到 compose 配置声明了宿主机端口映射 (ports:)，多 worktree 并行启动容器可能发生端口冲突，"
+                "建议在各 worktree 的 compose.override.yml 中区分端口。"
+            )
+            return
 
 
 def _cmd_new(args: argparse.Namespace) -> int:
@@ -372,8 +537,15 @@ def _cmd_new(args: argparse.Namespace) -> int:
         force_overlap = bool(conflicts and args.force)
         now_ts = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M")
         tool_name = args.tool.strip() or "unspecified"
+        verify_cmd = re.sub(r"[\r\n]+", " ", getattr(args, "verify", "") or "").strip()
         card_path.parent.mkdir(parents=True, exist_ok=True)
-        extra_meta = "force_overlap: true\n" if force_overlap else ""
+        extra_meta_lines: list[str] = []
+        if force_overlap:
+            extra_meta_lines.append("force_overlap: true\n")
+        if verify_cmd:
+            extra_meta_lines.append(f"verify: {verify_cmd}\n")
+        extra_meta = "".join(extra_meta_lines)
+        verify_body = f"- **验收命令**：`{verify_cmd}`\n" if verify_cmd else ""
         content = (
             "---\n"
             f"track: {track}\n"
@@ -389,6 +561,7 @@ def _cmd_new(args: argparse.Namespace) -> int:
             f"- **目标**：{args.goal.strip()}\n"
             f"- **负责文件**：{', '.join(f'`{f}`' for f in files)}\n"
             f"- **临时目录**：`.ai-tmp/{track}/`\n"
+            f"{verify_body}"
             "- **预期交付与验收条件**：（待补充预期产物与验证命令）\n\n"
             "## 当前进度与有效产物\n"
             "- 初始化任务卡，待开展执行。\n\n"
@@ -408,10 +581,14 @@ def _cmd_new(args: argparse.Namespace) -> int:
             "files": files,
             "worktree": str(root),
             "force_overlap": force_overlap,
+            "verify": verify_cmd,
         }
         _save_registry(state_dir, reg)
+        active_count = len(set(active) | {track})
 
     print(f"[OK] 已创建并行任务卡: {card_path.relative_to(root)} (files={files})")
+    _sync_worktree_local_files(root)
+    _warn_parallel_ports(root, active_count)
     return 0
 
 
@@ -426,17 +603,10 @@ def _cmd_list(args: argparse.Namespace) -> int:
     for track, info in sorted(active.items()):
         wt = info.get("worktree", "")
         loc = "本目录" if wt == str(root) else f"worktree:{wt}"
-        print(f"  - {track} [{info.get('tool', '')}] ({loc}) files={info.get('files', [])}")
+        verify_cmd = str(info.get("verify") or "").strip()
+        verify_suffix = f" verify={verify_cmd}" if verify_cmd else ""
+        print(f"  - {track} [{info.get('tool', '')}] ({loc}) files={info.get('files', [])}{verify_suffix}")
     return 0
-
-
-def _parse_porcelain_path(line: str) -> str:
-    raw = line[3:].strip()
-    if " -> " in raw:
-        raw = raw.split(" -> ")[-1].strip()
-    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
-        raw = raw[1:-1]
-    return raw.replace("\\", "/")
 
 
 def _matching_worktree_tracks(root: Path, active: dict[str, dict]) -> list[str]:
@@ -452,11 +622,6 @@ def _matching_worktree_tracks(root: Path, active: dict[str, dict]) -> list[str]:
         except OSError:
             continue
     return sorted(matched)
-
-
-def _resolve_worktree_track(root: Path, active: dict[str, dict]) -> str:
-    matched = _matching_worktree_tracks(root, active)
-    return matched[0] if len(matched) == 1 else ""
 
 
 def _git_changed_paths(root: Path, staged: bool) -> tuple[list[str] | None, str]:
@@ -525,7 +690,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
                 issues.append(f"无法读取 Git 变更状态以校验任务边界: {git_err}")
             else:
                 for rel in changed_paths:
-                    if rel in ("AGENTS.md", "ai_docs/decisions.md"):
+                    if rel in ("AGENTS.md", "ai_docs/decisions.md", "ai_docs/.kit-manifest.json"):
                         issues.append(f"并行禁止直接改动治理文档: {rel}")
                         continue
                     for ot_trk, ot_info in active.items():
@@ -550,7 +715,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
                     ".ai-tmp/",
                 )
                 for rel in changed_paths:
-                    if rel in ("AGENTS.md", "ai_docs/decisions.md"):
+                    if rel in ("AGENTS.md", "ai_docs/decisions.md", "ai_docs/.kit-manifest.json"):
                         issues.append(f"并行禁止直接改动治理文档: {rel}")
                         continue
                     if rel == exempt[0] or rel == exempt[1] or rel.startswith(exempt[2]):
@@ -561,12 +726,66 @@ def _cmd_check(args: argparse.Namespace) -> int:
                             "（多 AI 独立写入请使用独立 git worktree）"
                         )
 
+    _warn_parallel_ports(root, len(active))
     if issues:
         for item in issues:
             print(f"[FAIL] {item}", file=sys.stderr)
         return 1
     print(f"[OK] 任务卡边界校验通过（活跃轨道={len(active)}）。")
     return 0
+
+
+_DECISION_EMPTY_VALUES = {"暂无", "暂无。", "无", "无。", "none", "n/a", "-", "—"}
+
+
+def _extract_pending_decisions(card_text: str) -> list[str]:
+    """提取任务卡 `## 待升格决策` 中的实质决策条目，过滤空行与默认占位提示。"""
+    lines = card_text.splitlines()
+    in_section = False
+    in_fence = False
+    decisions: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            if in_section:
+                decisions.append(f"  {line.rstrip()}")
+            continue
+        if not in_fence:
+            if not in_section:
+                if re.match(r"^##\s+待升格决策(?:\s|$)", stripped):
+                    in_section = True
+                continue
+            if re.match(r"^#{1,2}\s+", stripped):
+                break
+        if not in_section:
+            continue
+        if in_fence:
+            decisions.append(f"  {line.rstrip()}")
+            continue
+        if not stripped:
+            continue
+        if stripped.startswith("<!--") and stripped.endswith("-->"):
+            continue
+
+        body = re.sub(r"^(?:[-*+]|\d+[.)])\s*", "", stripped).strip()
+        if not body:
+            continue
+        if "若产生关键架构/口径决策" in body:
+            continue
+        if body.lower() in _DECISION_EMPTY_VALUES:
+            continue
+
+        if re.match(r"^(?:[-*+]|\d+[.)])\s+", stripped):
+            indent = len(line) - len(line.lstrip(" "))
+            decisions.append(f"  {' ' * indent}{stripped}")
+        elif stripped.startswith("###"):
+            decisions.append(f"  {stripped}")
+        else:
+            decisions.append(f"  - {stripped}")
+
+    return decisions
 
 
 def _cmd_close(args: argparse.Namespace) -> int:
@@ -577,7 +796,7 @@ def _cmd_close(args: argparse.Namespace) -> int:
         print(f"[FAIL] 未找到活跃任务卡: {card_path.relative_to(root)}", file=sys.stderr)
         return 1
 
-    txt = card_path.read_text(encoding="utf-8")
+    txt = card_path.read_text(encoding="utf-8-sig")
     meta = _parse_task_card(card_path)
     if (root / ".git").exists():
         changed_paths, _ = _git_changed_paths(root, staged=False)
@@ -607,6 +826,12 @@ def _cmd_close(args: argparse.Namespace) -> int:
             for ev in matched:
                 print(f"  - [{ev.get('level')}][{ev.get('action')}] {ev.get('ts')} · {ev.get('summary')}")
 
+    pending_decisions = _extract_pending_decisions(txt)
+    if pending_decisions:
+        print("\n=== ⚠️ 待升格决策（请主会话写入 ai_docs/decisions.md） ===")
+        for item in pending_decisions:
+            print(item)
+
     archive_dir = root / "ai_docs" / "tasks" / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(BJ_TZ).strftime("%Y%m%d")
@@ -615,17 +840,25 @@ def _cmd_close(args: argparse.Namespace) -> int:
         stamp_full = datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
         arch_path = archive_dir / f"{stamp_full}-{track}.md"
 
+    verify_cmd = str(meta.get("verify") or "").strip()
     state_dir = _shared_state_dir(root)
     with _state_lock(state_dir):
         shutil.move(str(card_path), str(arch_path))
         reg = _load_registry(state_dir)
         if track in reg:
+            if not verify_cmd:
+                verify_cmd = str(reg[track].get("verify") or "").strip()
             del reg[track]
             _save_registry(state_dir, reg)
 
     log_tool_path = root / "ai_src" / "log_tool.py"
     if log_tool_path.is_file() and events_path.is_file():
-        subprocess.run([sys.executable, str(log_tool_path), "--root", str(root), "render"], check=False)
+        res = subprocess.run([sys.executable, str(log_tool_path), "--root", str(root), "render"], check=False)
+        if res.returncode != 0:
+            print(f"[WARN] log_tool.py render 返回非零退出码 ({res.returncode})，请手动检查 ai_docs/events.jsonl 与 changelog.md。")
+
+    if verify_cmd:
+        print(f"\n[提示] 登记验收命令（请按需在容器或宿主机复核）: {verify_cmd}")
 
     print(f"\n[OK] 任务卡已归档至 {arch_path.relative_to(root)}，请主会话将待升格内容汇总至 AGENTS.md B1 / decisions.md。")
     return 0
@@ -709,6 +942,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_new.add_argument("--files", required=True, help="负责文件/目录 glob，逗号分隔（如 src/solver/**,tests/test_solver.py）")
     p_new.add_argument("--goal", required=True, help="一句话任务目标")
     p_new.add_argument("--tool", default=os.environ.get("AI_TOOL_NAME", ""), help="执行工具名")
+    p_new.add_argument("--verify", default="", help="可选：登记本轨道预期验收命令（仅作交接展示，不自动执行）")
     p_new.add_argument("--force", action="store_true", help="忽略边界重叠或已有卡强行创建")
     p_new.set_defaults(func=_cmd_new)
 

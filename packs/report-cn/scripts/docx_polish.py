@@ -686,10 +686,17 @@ def finalize_docx(inpath: Path, outpath: Path) -> dict[str, int]:
 
     outpath.parent.mkdir(parents=True, exist_ok=True)
     tmp = outpath.with_suffix(".docx.tmp")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        for n, b in data.items():
-            z.writestr(n, b)
-    os.replace(tmp, outpath)
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, b in data.items():
+                z.writestr(n, b)
+        os.replace(tmp, outpath)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return stats
 
 

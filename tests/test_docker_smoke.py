@@ -19,7 +19,17 @@ CREATE_SCRIPT = REPO_ROOT / "scripts" / "create_project.py"
 
 
 def _docker_available() -> bool:
-    res = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    try:
+        res = subprocess.run(
+            ["docker", "info"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return False
     return res.returncode == 0
 
 
@@ -33,33 +43,108 @@ class DockerSmokeTests(unittest.TestCase):
                 [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "smoke_proj", "--container", cname, "--packs", "none"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
-            dctl = dest / "ai_src" / "docker_ctl.py"
             try:
-                up_res = subprocess.run([sys.executable, str(dctl), "up", "--build"], capture_output=True, text=True, check=False)
+                base_res = subprocess.run(
+                    ["docker", "compose", "--profile", "base", "build", "base-image"],
+                    cwd=str(dest),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                self.assertEqual(base_res.returncode, 0, msg=base_res.stdout + base_res.stderr)
+
+                up_res = subprocess.run(
+                    ["docker", "compose", "up", "-d", "--build"],
+                    cwd=str(dest),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
                 self.assertEqual(up_res.returncode, 0, msg=up_res.stdout + up_res.stderr)
 
                 lint_res = subprocess.run(
-                    [sys.executable, str(dctl), "exec", "--no-tty", "--", "python", "/workspace/ai_src/lint.py", "--json"],
+                    ["docker", "compose", "exec", "-T", "box", "python", "/workspace/ai_src/lint.py", "--json"],
+                    cwd=str(dest),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=False,
                 )
                 self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
                 self.assertTrue(json.loads(lint_res.stdout)["ok"])
 
-                frz_base = subprocess.run([sys.executable, str(dctl), "freeze-base"], capture_output=True, text=True, check=False)
-                self.assertEqual(frz_base.returncode, 0, msg=frz_base.stdout + frz_base.stderr)
-                self.assertTrue((dest / ".docker" / "base" / "requirements.base.lock").is_file())
-
-                frz_proj = subprocess.run([sys.executable, str(dctl), "freeze"], capture_output=True, text=True, check=False)
+                frz_proj = subprocess.run(
+                    ["docker", "compose", "exec", "-T", "box", "pip", "freeze"],
+                    cwd=str(dest),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
                 self.assertEqual(frz_proj.returncode, 0, msg=frz_proj.stdout + frz_proj.stderr)
-                self.assertTrue((dest / ".docker" / "requirements.lock").is_file())
+                self.assertTrue(bool(frz_proj.stdout.strip()))
+
+                ro_res = subprocess.run(
+                    [
+                        "docker",
+                        "compose",
+                        "exec",
+                        "-T",
+                        "box",
+                        "python",
+                        "-c",
+                        "open('/workspace/reference/_ro_test','w')",
+                    ],
+                    cwd=str(dest),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                self.assertNotEqual(ro_res.returncode, 0, msg="/workspace/reference 应为只读挂载")
+
+                rw_res = subprocess.run(
+                    [
+                        "docker",
+                        "compose",
+                        "exec",
+                        "-T",
+                        "box",
+                        "python",
+                        "-c",
+                        "from pathlib import Path; p=Path('/workspace/.ai-tmp/_rw_test'); p.write_text('ok'); p.unlink()",
+                    ],
+                    cwd=str(dest),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                self.assertEqual(rw_res.returncode, 0, msg=rw_res.stdout + rw_res.stderr)
             finally:
-                subprocess.run([sys.executable, str(dctl), "down"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(
+                    ["docker", "compose", "down", "-v", "--remove-orphans", "--rmi", "local"],
+                    cwd=str(dest),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
 
 
 if __name__ == "__main__":

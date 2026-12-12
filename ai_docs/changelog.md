@@ -22,9 +22,13 @@
 - ⚠️ [M][#arch][#tools][breaking] 2026-12-11 19:55 · Antigravity · 发布 v0.2.0：通用轻量默认底座、worktree/级联哈希修复、--brief 快照、TOOLS 分区与词表去领域化（refs: D013）
 - [M][#arch][#tools][feat] 2026-12-11 20:51 · Antigravity · 发布 v0.3.0：修复质检/并行/升级误放行，新增 docker_ctl exec/freeze 并统一三类所有权与写作分层（refs: D014）
 - ⚠️ [M][#arch][#tools][breaking] 2026-12-11 22:57 · Antigravity · 发布 v0.4.0：门禁 fail-closed 与钩子修复、UTF-8/BOM 统一、安全接管与冲突收口、worktree 镜像隔离及 report-cn 修复（refs: D015）
+- [M][#arch][#docker][feat] 2026-12-11 23:52 · Antigravity · 发布 v0.5.0：原生根目录 compose.yml 去包装器、parallel/changelog 按需零开销化与 .kit-manifest.json（refs: D016）
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#arch][#tools][refine] 2026-12-12 01:38 · Antigravity · 完善 v0.5.0：BuildKit 缓存挂载、report-cn Skill、--devcontainer、有序迁移表与全仓审计修复（refs: D017）
+- [C][#arch][#rules][refine] 2026-12-12 00:55 · Antigravity · 吸收标杆实践：精简 AGENTS.md 至96行、--brief 近期提交与嵌套校验、compose 进程安全基线、upgrade --diff/--check 与 .worktreeinclude（refs: D016）
+- [C][#arch][#docker][refine] 2026-12-12 00:12 · Antigravity · 完善 v0.5.0：补齐镜像构建顺序与镜像源透传、compose.override.yml、worktree .env 同步及 v0.4 真实升级修复（refs: D016）
 - [C][#tools][#tests][fix] 2026-12-11 20:56 · Antigravity · 二轮架构加固：插件加载隔离、点路径与目录交集、升级冲突自愈及 docx 审计/幂等修复
 - [C][#tools][#docs][fix] 2026-12-11 20:03 · Antigravity · 修复 render_preview 并行锁、check_tex graphicspath/裸美元符过严与旧文案残留
 - [C][#tools][#docs][feat] 2026-12-11 17:44 · Antigravity · report-cn 新增 docx_template.py，一键生成可视化 Word 样式模板供 Pandoc 复用
@@ -37,8 +41,5 @@
 - [C][#arch][#tools][refine] 2026-12-10 23:38 · Antigravity · 拆分 Word 工具为低耦合三模块（docx_ooxml/docx_polish/tex_to_docx），新增渐进式工具索引 ai_src/TOOLS.md
 - [C][#tools][#rules][feat] 2026-12-10 23:32 · Antigravity · doc-cn 能力包新增通用 tex_to_docx.py、latex_to_omml.py 及 check_docx OOXML 元素顺序体检
 - [C][#arch][#docs][refine] 2026-12-10 23:19 · Antigravity · 将模板项目正式更名为 agent-project-kit
-- [C][#rules][#tools][refine] 2026-12-10 23:15 · Antigravity · 移除 banned_terms.txt 并合并至 lint_config.json，支持通用词频次阈值、白名单与上下文片段输出
-- [C][#arch][#docs][refine] 2026-12-10 23:02 · Antigravity · 扁平化 packs/doc-cn 目录为 docker/checks/scripts/specs，消除与业务 ai_src/ai_docs 撞名
-- [C][#arch][#docs][refine] 2026-12-10 22:53 · Antigravity · 移除 template_version.json，将模板基线版本标记内联至 AGENTS.md 文首只读区
 
-> 统计：总计 37 条（M=16, C=21）。
+> 统计：总计 41 条（M=17, C=24）。

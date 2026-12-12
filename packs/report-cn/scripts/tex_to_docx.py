@@ -100,10 +100,14 @@ end
 
 local function walk_block(b)
   if b.t == "Header" then
-    local text = pandoc.utils.stringify(b.content)
+    local text = pandoc.utils.stringify(b.content):gsub("^%s+", ""):gsub("%s+$", "")
+    local text_l = text:lower()
     local is_unnum = (b.classes and b.classes:includes("unnumbered"))
-      or text == "参考文献" or text == "References"
-      or text == "摘要" or text == "Abstract" or text == "致谢"
+      or text == "参考文献" or text == "References" or text_l == "references"
+      or text == "摘要" or text == "Abstract" or text_l == "abstract"
+      or text == "致谢" or text == "目录"
+      or text == "Acknowledgments" or text == "Acknowledgements"
+      or text_l == "acknowledgments" or text_l == "acknowledgements"
     if is_unnum then
       walk_inlines(b.content); return b
     end
@@ -223,6 +227,13 @@ def convert_tex_to_docx(
     track: str | None = None,
     project_root: Path | None = None,
 ) -> dict[str, int]:
+    if not tex_path.is_file():
+        raise FileNotFoundError(f"输入 TeX 文件不存在: {tex_path}")
+    if bib_path is not None and not bib_path.is_file():
+        raise FileNotFoundError(f"参考文献库 .bib 文件不存在: {bib_path}")
+    if csl_path is not None and not csl_path.is_file():
+        raise FileNotFoundError(f"引用样式 .csl 文件不存在: {csl_path}")
+
     pandoc = pandoc_exe or shutil.which("pandoc")
     if not pandoc:
         raise RuntimeError("未找到 pandoc 可执行文件（请在容器内运行或通过 --pandoc 指定）")
@@ -265,9 +276,9 @@ def convert_tex_to_docx(
         cmd = [pandoc, str(tex_path), "-f", "latex", "-t", "docx"]
         if toc:
             cmd.append("--toc")
-        if bib_path is not None and bib_path.is_file():
+        if bib_path is not None:
             cmd.extend(["--citeproc", "--bibliography", str(bib_path)])
-        if csl_path is not None and csl_path.is_file():
+        if csl_path is not None:
             cmd.extend(["--csl", str(csl_path)])
         if template_path is not None:
             cmd.extend(["--reference-doc", str(template_path)])
@@ -310,13 +321,25 @@ def main() -> int:
     args = ap.parse_args()
 
     tex_resolved = args.tex.resolve()
+    if not tex_resolved.is_file():
+        raise FileNotFoundError(f"输入 TeX 文件不存在: {tex_resolved}")
+    bib_resolved = args.bib.resolve() if args.bib else None
+    if bib_resolved is not None and not bib_resolved.is_file():
+        raise FileNotFoundError(f"参考文献库 .bib 文件不存在: {bib_resolved}")
+    csl_resolved = args.csl.resolve() if args.csl else None
+    if csl_resolved is not None and not csl_resolved.is_file():
+        raise FileNotFoundError(f"引用样式 .csl 文件不存在: {csl_resolved}")
+
     project_root = _resolve_project_root(tex_resolved)
     outdir = args.outdir if args.outdir.is_absolute() else (project_root / args.outdir)
     stamp = args.name or datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
     out_docx = (args.out.resolve() if args.out.is_absolute() else (project_root / args.out).resolve()) if args.out else (outdir / f"{stamp}_{args.tex.stem}.docx")
-    pdf_out = outdir / f"{stamp}_{args.tex.stem}.pdf"
+    pdf_out = out_docx.with_suffix(".pdf") if args.out else (outdir / f"{stamp}_{args.tex.stem}.pdf")
     if not args.overwrite and out_docx.exists():
         print(f"[FAIL] 输出文件已存在（传 --overwrite 允许覆盖）: {out_docx}", file=sys.stderr)
+        return 1
+    if args.with_pdf and not args.overwrite and pdf_out.exists():
+        print(f"[FAIL] 输出 PDF 文件已存在（传 --overwrite 允许覆盖）: {pdf_out}", file=sys.stderr)
         return 1
 
     tpl_path = args.template.resolve() if args.template else None
@@ -337,8 +360,8 @@ def main() -> int:
         tex_path=tex_resolved,
         out_docx=out_docx.resolve(),
         template_path=tpl_path,
-        bib_path=args.bib.resolve() if args.bib else None,
-        csl_path=args.csl.resolve() if args.csl else None,
+        bib_path=bib_resolved,
+        csl_path=csl_resolved,
         with_pdf=args.with_pdf,
         pdf_out=pdf_out.resolve() if args.with_pdf else None,
         cn_heading=not args.no_cn_heading,

@@ -1,9 +1,10 @@
-FROM common-ai-base:0.4
+FROM common-ai-base:0.5
 
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
 # Layer 1: Office conversion (LibreOffice + Poppler + Pandoc), CJK fonts, Cairo (for CairoSVG)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
     pandoc \
     libreoffice-writer \
     libreoffice-impress \
@@ -13,11 +14,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     fontconfig \
     libcairo2 \
-    && fc-cache -fv \
-    && rm -rf /var/lib/apt/lists/*
+    && fc-cache -fv
 
 # Layer 2: LaTeX (XeLaTeX + pdfLaTeX + Chinese ctex/xeCJK + common scientific/academic packages + latexmk + biber)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
     texlive-xetex \
     texlive-latex-recommended \
     texlive-latex-extra \
@@ -26,11 +27,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     texlive-lang-chinese \
     texlive-bibtex-extra \
     biber \
-    latexmk \
-    && rm -rf /var/lib/apt/lists/*
+    latexmk
 
 # Layer 2b: Extended academic LaTeX (publishers/IEEEtran, extra fonts, LuaLaTeX, utilities, diff/lint, Ghostscript)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
     texlive-publishers \
     texlive-fonts-extra \
     texlive-extra-utils \
@@ -44,19 +45,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     texlive-lang-english \
     latexdiff \
     chktex \
-    ghostscript \
-    && rm -rf /var/lib/apt/lists/*
+    ghostscript
 
 # Layer 3: Document, PDF, SVG & Parsing Python packages (optional requirements.report.lock supported)
 COPY requirements.report.* /tmp/
-RUN tr -d '\r' < /tmp/requirements.report.txt > /tmp/requirements.report.clean.txt && \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    tr -d '\r' < /tmp/requirements.report.txt > /tmp/requirements.report.clean.txt && \
     PIP_EXTRA_ARGS="" && \
     if [ -n "${PIP_INDEX_URL}" ]; then PIP_EXTRA_ARGS="-i ${PIP_INDEX_URL}"; fi && \
     if [ -f /tmp/requirements.report.lock ]; then \
       tr -d '\r' < /tmp/requirements.report.lock > /tmp/requirements.report.lock.clean && \
-      pip install --no-cache-dir -r /tmp/requirements.report.lock.clean ${PIP_EXTRA_ARGS}; \
+      pip install -r /tmp/requirements.report.lock.clean ${PIP_EXTRA_ARGS}; \
     else \
-      pip install --no-cache-dir -r /tmp/requirements.report.clean.txt ${PIP_EXTRA_ARGS}; \
+      pip install -r /tmp/requirements.report.clean.txt ${PIP_EXTRA_ARGS}; \
     fi && \
     rm -f /tmp/requirements.report.*
 
@@ -68,4 +69,4 @@ RUN tr -d '\r' < /tmp/10-fonts.sh > /etc/kit-entrypoint.d/10-fonts.sh && \
 
 WORKDIR /workspace
 
-LABEL template.docker_series="0.4"
+LABEL template.docker_series="0.5"
