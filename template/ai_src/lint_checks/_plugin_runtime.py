@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v1.0.0 自包含插件契约 v1 单一真源运行时（纯标准库，无相对导入，供 template 与 scripts/kit 共用）。"""
+"""自包含插件契约 v1 单一真源运行时（纯标准库，无相对导入，供 template 与 scripts/kit 共用）。"""
 from __future__ import annotations
 
 import ast
@@ -381,7 +381,7 @@ def validate_plugin_dir(
     plugin_dir: Path,
     kit_version: str | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """按 v1.0.0 Plugin Contract v1 校验插件目录与 plugin.json。"""
+    """按 Plugin Contract v1 校验插件目录与 plugin.json。"""
     errs: list[str] = []
     if not plugin_dir.is_dir():
         return None, [f"插件目录不存在: {plugin_dir}"]

@@ -2,8 +2,7 @@
 
 本仓库采用**“外层维护项目 + 内层通用底座 `template/` + VS Code 风格自包含插件 `plugins/`”**的分层架构，向各类 AI 协作项目一键派生零冗余的项目骨架，并通过零依赖统一 CLI `awkit` 管理项目派生、Plan-Apply 升级、内置/第三方即插即用插件、跨项目扫描与健康诊断。
 
-- **版本基线**：当前模板语义化基线 **`v1.0.0`**，独立基础镜像大版本 **`:1`**。
-- **三层解耦**：镜像标签与模板版本号及项目文档彻底解耦，以 `.docker/compose.yml` 与插件 `compose.plugin.yml` 为唯一真源。
+- **四层独立版本（单一真源）**：模板整体版本号唯一定义于 [pyproject.toml](pyproject.toml)（可用 `awkit --version` 查询）；各插件独立版本维护在 `plugins/<id>/plugin.json`；插件契约/清单使用独立 `schema_version`；Docker 基础镜像采用独立大版本标签 **`:1`**（以 `.docker/compose.yml` 与插件 `compose.plugin.yml` 为真源）。
 
 > **AI 操作规范入口**
 > - 维护本模板仓库的任何 AI 工具开始任务前，必须先完整阅读 [AGENTS.md](AGENTS.md)（含权限边界与架构联动矩阵）。
@@ -79,8 +78,8 @@
 .
 ├── AGENTS.md                     # 管理项目协作规范（自举 Part A 🔒 + Part B ✏️，联动矩阵下沉至专题）
 ├── README.md                     # 体系总览、插件体系、CLI 与维护流程
-├── PLUGIN_CONTRACT.md            # v1.0.0 Plugin Contract v1 契约与第三方插件开发指南
-├── pyproject.toml                # 零依赖包元数据（v1.0.0，暴露 awkit / agent-workspace-kit CLI）
+├── PLUGIN_CONTRACT.md            # Plugin Contract v1 契约与第三方插件开发指南
+├── pyproject.toml                # 零依赖包元数据与模板版本号唯一真源（暴露 awkit / agent-workspace-kit CLI）
 ├── ai_docs/                      # 管理项目演进记忆（decisions.md / topics/ / lint_config.json / .kit-manifest.json / 日志）
 ├── ai_src/                       # 管理项目本机自举治理脚本副本（由 awkit upgrade --dest . 同步）
 ├── ai_plugins/                   # 管理项目本机自举已装插件（agent-hooks / changelog）
@@ -89,7 +88,7 @@
 │   ├── kit/                      # 纯标准库模板核心引擎包
 │   │   ├── common.py             # 清单 (schema v2)、目录摘要 sha256_dir、compose 归一哈希、环境与桥接辅助
 │   │   ├── plugins.py            # 插件目录管理、启停与脚手架引擎（单源复用 template _plugin_runtime.py）
-│   │   ├── migrations.py         # 声明式有序版本迁移框架（面向 1.0.0+ 演进）
+│   │   ├── migrations.py         # 声明式有序版本迁移框架（按需增量扩展）
 │   │   ├── creator.py            # 从 template/ + plugins/ 派生新业务项目的核心实现
 │   │   ├── upgrade_support.py    # 升级数据结构、存量反推、Unified Diff 渲染与异常自动回滚守卫
 │   │   ├── upgrader.py           # Plan-Apply 单一真源升级、内置插件更新、本地插件保留引擎
@@ -112,7 +111,7 @@
 │   ├── agent-hooks/              # plugin.json / SKILL.md / scripts/hook_guard.py / seed/
 │   └── remote-docker/            # plugin.json / SKILL.md / scripts/remote_docker.py / scripts/hook_remote_guard.py
 └── template/                     # 通用轻量项目底座（干净 3 文件根目录，零插件槽位侵入）
-    ├── AGENTS.md                 # 业务版通用协作规范（v1.0.0；Part A 🔒 + Part B ✏️，含 ai_plugins/ 懒读规则）
+    ├── AGENTS.md                 # 业务版通用协作规范（Part A 🔒 + Part B ✏️，派生时自动注入版本号，含 ai_plugins/ 懒读规则）
     ├── README.md                 # 业务项目快速上手指南
     ├── .gitignore                # 人类维护的统一忽略规则（忽略 .ai-tmp/、deliverables/* 与常见缓存，保护 reference/，跟踪 handover/ 与 reports/）
     ├── .docker/                  # compose.yml（顶层 name: + 插件受管区块）/ Dockerfile.dockerignore / Dockerfile / base/Dockerfile.base

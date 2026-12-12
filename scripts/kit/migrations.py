@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""声明式模板版本迁移表框架（v1.0.0 正式基线，供后续版本增量扩展）。"""
+"""声明式模板版本迁移表框架（按需增量扩展）。"""
 from __future__ import annotations
 
 from typing import Callable

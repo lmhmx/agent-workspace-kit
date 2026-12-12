@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v1.0.0 VS Code 风格自包含插件契约、内置 5 插件、第三方 Drop-in 插件与钩子总线回归测试。"""
+"""VS Code 风格自包含插件契约、内置 5 插件、第三方 Drop-in 插件与钩子总线回归测试。"""
 from __future__ import annotations
 
 import contextlib

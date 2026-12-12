@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模板派生与升级共用的公共引擎（v1.0.0，纯标准库，单源复用 _plugin_runtime.py）。"""
+"""模板派生与升级共用的公共引擎（纯标准库，单源复用 _plugin_runtime.py）。"""
 from __future__ import annotations
 
 import hashlib
@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 import urllib.parse
 from datetime import timedelta, timezone
 from pathlib import Path
@@ -78,7 +79,7 @@ BRIDGE_SPECS: dict[str, tuple[str, str]] = {
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DIR_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
-LEFTOVER_RE = re.compile(r"\{\{(?:PROJECT_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE)\}\}")
+LEFTOVER_RE = re.compile(r"\{\{(?:PROJECT_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|KIT_VERSION)\}\}")
 PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
 TOOLS_MANAGED_RE = re.compile(
     r"(<!--\s*KIT:TOOLS-MANAGED BEGIN\s*-->.*?<!--\s*KIT:TOOLS-MANAGED END\s*-->)",
@@ -155,11 +156,15 @@ def parse_base_image(compose_path: Path | None = None) -> str:
 
 
 def parse_kit_version() -> str:
-    txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8-sig")
-    m = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", txt)
-    if not m:
-        raise RuntimeError("无法从 template/AGENTS.md 文首解析模板基线版本号")
-    return m.group(1)
+    """从唯一真源 pyproject.toml 读取当前模板语义化版本号（project.version）。"""
+    pp_path = REPO_ROOT / "pyproject.toml"
+    if not pp_path.is_file():
+        raise RuntimeError(f"未找到版本号唯一真源 pyproject.toml: {pp_path}")
+    data = tomllib.loads(pp_path.read_text(encoding="utf-8-sig"))
+    raw = str((data.get("project") or {}).get("version") or "").strip()
+    if not raw or _parse_semver(raw) is None:
+        raise RuntimeError(f"pyproject.toml 中 project.version 缺失或非合法语义化版本: {raw!r}")
+    return raw
 
 
 def get_kit_commit() -> str:

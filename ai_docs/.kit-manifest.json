@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "kit_version": "1.0.0",
-  "kit_commit": "a604e8d",
+  "kit_version": "1.0.1",
+  "kit_commit": "242d0ca",
   "kit_source": "https://github.com/lmhmx/agent-workspace-kit.git",
   "docker": false,
   "project": {
@@ -26,7 +26,7 @@
   "devcontainer": false,
   "applied_migrations": [],
   "part_a": {
-    "sha256": "77d0335333da6afd4ea3b767c139491df6a4bc1ea4bc74dcf057b67dfa8579b6",
+    "sha256": "dcb73c4a68ca5a9025147d0427815cc2949f5b3572205fb9dc96c8b668013901",
     "sec0_sha256": "bd735156f0fa96025943111ad9256610331e993d729948a6690af93eff538a34",
     "override": null
   },
@@ -34,8 +34,8 @@
     "ai_src/lint.py": "621f46b3bf941d0f0108268209cc645bcffdba50c3ca320a888895fbdb2a7a29",
     "ai_src/hook_bus.py": "10bd147724e2d53fde447222d2f7113c9fd64cbb6814b824dac3be26fc68a356",
     "ai_src/hook_utils.py": "e84edab90e41ba4f6788f1a06574a1ed320f277ee224aa694bada23ae27efeea",
-    "ai_src/lint_checks/__init__.py": "0bca5d24b5306e2c8b3082a26178e6aa7d967122c7b52c0afeea6941833abebb",
-    "ai_src/lint_checks/_plugin_runtime.py": "1b60f70b0cb4806b7a3829cd435e9599446ba256d4036b4d3c944794ae718a46",
+    "ai_src/lint_checks/__init__.py": "3aa17c20798ae408a7e81f892372b7ee508db5bdce8b5c1ceac3a96ce4c87b8c",
+    "ai_src/lint_checks/_plugin_runtime.py": "a7fb1dceb7dd608a95ef3089f9a20b8dba037e0e0d185b4813e189ec5f5f423b",
     "ai_src/lint_checks/check_governance.py": "60040cee002d1a1e07d2def51dffdfe1f6a4a5181a8fffc0ecca0457229870cc"
   },
   "upgrade_status": "complete",

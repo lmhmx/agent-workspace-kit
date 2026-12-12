@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v1.0.0 项目派生、Plan-Apply 升级/回滚、内置/第三方插件升级保留、--adopt 与 awkit CLI 回归测试。"""
+"""项目派生、Plan-Apply 升级/回滚、内置/第三方插件升级保留、--adopt 与 awkit CLI 回归测试。"""
 from __future__ import annotations
 
 import contextlib
@@ -497,7 +497,8 @@ class ProjectLifecycleTests(unittest.TestCase):
                 _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(old_proj), "--name", "old_kit_proj", "--plugins", "none"]).returncode,
                 0,
             )
-            old_agents = (old_proj / "AGENTS.md").read_text(encoding="utf-8").replace("`v1.0.0`", "`v0.9.0`", 1)
+            tpl_ver_cur, _ = _tpl_version_and_series()
+            old_agents = (old_proj / "AGENTS.md").read_text(encoding="utf-8").replace(f"`v{tpl_ver_cur}`", "`v0.9.0`", 1)
             (old_proj / "AGENTS.md").write_text(old_agents, encoding="utf-8")
             old_m = json.loads((old_proj / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
             old_m["kit_version"] = "0.9.0"
@@ -650,7 +651,7 @@ class ProjectLifecycleTests(unittest.TestCase):
     def test_awkit_cli_and_pyproject(self) -> None:
         tpl_ver, _ = _tpl_version_and_series()
 
-        # 1) pyproject.toml 1.0.0 与零依赖校验
+        # 1) pyproject.toml 唯一版本真源与零依赖校验
         pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(pp["project"]["name"], "agent-workspace-kit")
         self.assertEqual(pp["project"]["version"], tpl_ver)

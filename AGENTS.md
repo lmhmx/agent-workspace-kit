@@ -1,6 +1,6 @@
 # 0. 阅读须知
 
-> **模板基线** 🔒：`v1.0.0`
+> **模板基线** 🔒：`v1.0.1`
 
 1. **新会话或切换任务阶段**开始前完整阅读本文档，重点看 [B1 项目概览与当前交接](#b1-项目概览与当前交接) 与 [B2 项目约定](#b2-项目约定按主题分组)。
 2. **优先级**：用户当次明确指令 > A3 安全红线（不可被 Part B 覆盖） > Part B 中带 `[U]` 的用户条目 > Part A 通用规则 > Part B 其他条目 > 工具默认行为；冲突时按优先级执行并在回复中指出。
@@ -8,7 +8,7 @@
 4. **开工必检（高优先级）**：新会话或切换任务阶段时在宿主机运行 `python ai_src/lint.py --brief`；若当前执行者是由父 AI 派发的子 Agent，严禁改写治理文档。
 
 ---
-<!-- KIT:PART-A BEGIN v1.0.0 -->
+<!-- KIT:PART-A BEGIN -->
 # Part A · 通用规则 🔒
 ## A1. 修改边界、验证契约与文风门禁
 
@@ -91,10 +91,10 @@
 ## B1. 项目概览与当前交接
 - **项目名称**：`agent-workspace-kit`（AI 项目管理规范与容器化模板）
 - **项目介绍**：面向多 AI 协作的“外层维护 + 通用底座 `template/` + 自包含插件 `plugins/`”模板产品与零依赖 `awkit` CLI。
-- **当前阶段与非目标**：`v1.0.0` 正式首版定版发布就绪（模板项目与管理项目同步升至 `v1.0.0`）；本仓库不存放具体业务代码或业务数据。
+- **当前阶段与非目标**：正式版持续演进中（版本号以 `pyproject.toml` 为唯一真源）；本仓库不存放具体业务代码或业务数据。
 - **预期交付与验收条件**：`tests/test_template.py -v` 全绿、`ai_src/lint.py` 与 `template/ai_src/lint.py` 零问题零警告、`awkit check --dest .` 与 `log_tool.py validate` 全部通过。
 - **当前有效交付件**（覆盖写）：`template/` 底座、`plugins/` 5 个内置插件、`scripts/kit/` 核心引擎与 `awkit` CLI。
-- **最近完成与验证结论**：完成 D024–D030（统一 `box`、统一 `.gitignore`、镜像 `:1` 解耦、`--no-docker` 模式、管理项目自举、`agent-hooks` 按需接线与 `v1.0.0` 正式首版定版）。
+- **最近完成与验证结论**：完成 D024–D031（统一 `box`、统一 `.gitignore`、镜像 `:1` 解耦、`--no-docker`、管理项目自举、`agent-hooks` 按需接线与 `pyproject.toml` 单点版本真源）。
 - **阻塞 / 待决 / 暂缓**：无阻塞；`tests/test_docker_smoke.py` 待在本机 Docker Daemon 开启后执行一次实机冒烟。
 - **下一步**：投入首个实际业务项目试用，按实测反馈迭代优化模板与插件。
 
@@ -102,7 +102,7 @@
 - [U] 专名区分：本仓库自身（外层维护体系、`scripts/`、`tests/`、`ai_docs/` 及根自举副本）统一称**管理项目**；内层被维护与派生的 `template/` 与 `plugins/` 体系统一称**模板项目**，对话与文档中须严格区分，避免混淆。
 - [U] 维护者视角：本仓库允许 AI 按指令修改 `template/`（含 `template/AGENTS.md` Part A）与 `plugins/`；根目录 `ai_src/`、`ai_plugins/` 与根 `AGENTS.md` Part A 为自举受管副本，改源后经 `awkit upgrade --dest . --allow-dirty` 同步。
 - [U] 不污染载荷与保护目录：外层说明、决策、日志与测试严禁写入 `template/` 或 `plugins/`；不要修改或删除 `.github/modernize/`。
-- [U] 架构联动与三层解耦：修改核心组件前必核查专题 [specification-模板维护与联动矩阵.md](ai_docs/topics/specification-模板维护与联动矩阵.md)；模板版本、镜像大版本 `:1` 与项目文档保持三层解耦。
+- [U] 架构联动与四层独立版本：修改核心组件前必核查专题 [specification-模板维护与联动矩阵.md](ai_docs/topics/specification-模板维护与联动矩阵.md)；模板版本唯一真源在 `pyproject.toml`，插件/契约/镜像 `:1` 各自独立演进。
 
 ## B3. 运行环境与常用命令
 - **执行环境**：纯 Python 3.11+ 本机模式（`--no-docker`，无 `.docker/`），核心引擎与全部回归测试零第三方依赖；已安装自举插件 `changelog` 与 `agent-hooks`。

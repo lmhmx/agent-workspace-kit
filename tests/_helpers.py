@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模板回归测试共享常量与纯标准库辅助函数（v1.0.0 自包含插件架构）。"""
+"""模板回归测试共享常量与纯标准库辅助函数（自包含插件架构）。"""
 from __future__ import annotations
 
 import importlib.util
@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 from types import ModuleType
@@ -23,7 +24,7 @@ LINT_TOOL = TEMPLATE_DIR / "ai_src" / "lint.py"
 
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
 PLACEHOLDER_RE = re.compile(
-    r"\{\{(?:PROJECT_NAME|CONTAINER_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|BASE_IMAGE|PACKS)\}\}|<!--\s*PACK:[A-Z0-9_]+\s*-->|#\s*PACK:(?:SERVICES|VOLUMES)\b"
+    r"\{\{(?:PROJECT_NAME|CONTAINER_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|KIT_VERSION|BASE_IMAGE|PACKS)\}\}|<!--\s*PACK:[A-Z0-9_]+\s*-->|#\s*PACK:(?:SERVICES|VOLUMES)\b"
 )
 
 
@@ -44,10 +45,10 @@ def _tpl_image_major() -> str:
 
 
 def _tpl_version_and_series() -> tuple[str, str]:
-    txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
-    m = re.search(r"> \*\*模板基线\*\* 🔒：`v(\d+\.\d+\.\d+)`", txt)
-    assert m is not None, "无法解析 template/AGENTS.md 版本号"
-    return m.group(1), _tpl_image_major()
+    pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
+    ver = str((pp.get("project") or {}).get("version") or "").strip()
+    assert re.match(r"^\d+\.\d+\.\d+$", ver), f"无法从 pyproject.toml 解析合法语义化版本号: {ver!r}"
+    return ver, _tpl_image_major()
 
 
 def _run(

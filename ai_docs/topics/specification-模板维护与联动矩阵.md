@@ -33,16 +33,17 @@
 | `template/.docker/compose.yml`、`template/.docker/Dockerfile.dockerignore`、`template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/` 或 `--devcontainer` | `template/README.md`、`template/AGENTS.md`、`scripts/kit/common.py`、`scripts/kit/plugins.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
 | `template/ai_src/hook_bus.py`、`template/ai_src/hook_utils.py`、`plugins/agent-hooks/` 或 `plugins/remote-docker/` 运行时护栏与钩子协议 | `PLUGIN_CONTRACT.md`、`plugins/agent-hooks/`、`plugins/remote-docker/`、`tests/test_plugins.py`、外层自举 `awkit upgrade --dest .` |
 | `plugins/report-cn/checks/terms/general.json` 或写作规范 | `plugins/report-cn/specs/specification-*.md`、`plugins/report-cn/checks/_doc_common.py`、`tests/test_report_cn.py` |
-| `template/AGENTS.md` 文首模板基线版本号 | `pyproject.toml`、`tests/test_governance.py`、`tests/test_project_lifecycle.py` |
+| `pyproject.toml` 模板版本号（唯一真源） | 无需手改源码注释、文档或测试；直接运行 `awkit upgrade --dest . --allow-dirty` 同步管理项目自举清单与 `AGENTS.md` 文首即可 |
 | Docker 基础镜像大版本标签（如 `:1` → `:2`） | `template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/`、`plugins/*/plugin.json`、`scripts/kit/common.py`、`template/ai_src/lint_checks/_plugin_runtime.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
 | `scripts/kit/`、`pyproject.toml` 或兼容垫片 | `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`.github/workflows/ci.yml`、外层 `AGENTS.md` / `README.md`、`tests/test_project_lifecycle.py` |
 | `template/ai_src/` 或 `plugins/*/scripts/` 工具增删或 CLI 变更 | `template/ai_src/TOOLS.md`、`plugins/*/plugin.json`、外层 `AGENTS.md` / `README.md`、`template/README.md`、`tests/` 对应测试模块 |
 
-## 3. 版本粒度约定（三层解耦）
+## 3. 版本粒度约定（四层独立单一真源）
 
-- 模板语义化版本（如 `v1.0.0` → `v1.0.1`/`v1.1.0`）与 Docker 基础镜像大版本标签（`:1`，如 `common-ai-base:1` / `common-ai-report:1`）及项目文档完全解耦。
-- 常规基础镜像依赖增补与维护在 `:1` 上原地重建，仅底层 Python/OS 发生破坏性换代时递增镜像大版本号（`:1` → `:2`）。
-- 早期高频迭代依托 `awkit upgrade` 的受管文件 SHA-256 摘要按内容增量同步，无需为小改动频繁升版。
+- **模板整体版本**：唯一定义于 `pyproject.toml` 的 `project.version`（`template/AGENTS.md` 使用 `{{KIT_VERSION}}` 在派生/升级时自动注入）；源码 docstring、说明文档与测试不得硬编码当前模板版本号。
+- **插件独立版本**：各插件独立维护于 `plugins/<id>/plugin.json`（`version` 与最低兼容 `requires_kit`），模板升版时未改动插件保持原版本号。
+- **协议与清单结构版本**：各自维护于 `schema_version`（Plugin Contract `1`、清单 `2`），仅破坏性结构变更时递增。
+- **Docker 镜像大版本**：独立大版本标签（`:1`，如 `common-ai-base:1` / `common-ai-report:1`），仅底层 Python/OS 破坏性换代时递增；单文件增量更新由清单 `SHA-256` 摘要驱动，未改动文件自动跳过。
 
 ## 4. 验收门禁与日志记账流程
 

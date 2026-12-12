@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""外层治理、通用底座基线、lint.py 与 check_governance.py（v1.0.0 插件架构）回归测试。"""
+"""外层治理、通用底座基线、lint.py 与 check_governance.py 回归测试。"""
 from __future__ import annotations
 
 import json
@@ -138,8 +138,8 @@ class GovernanceTests(unittest.TestCase):
         self.assertNotIn("<!-- PACK:TOOLS -->", tools_txt)
 
         tpl_agents_txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("KIT:PART-A BEGIN v1.0.0", tpl_agents_txt)
-        self.assertIn("KIT:PART-A END", tpl_agents_txt)
+        self.assertIn("<!-- KIT:PART-A BEGIN -->", tpl_agents_txt)
+        self.assertIn("<!-- KIT:PART-A END -->", tpl_agents_txt)
         self.assertIn("人类定制规则入口", tpl_agents_txt)
         self.assertIn("### 常规开工、收工与文档自维护", tpl_agents_txt)
         self.assertIn("子 Agent", tpl_agents_txt)
@@ -151,7 +151,7 @@ class GovernanceTests(unittest.TestCase):
         self.assertIn('sh -c "pip freeze > /workspace/.docker/requirements.lock"', (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
         self.assertNotIn("pip freeze > .docker/requirements.lock", (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
         for removed_slot in ("<!-- PACK:B2 -->", "<!-- PACK:B4 -->", "<!-- PACK:B5 -->", "{{PACKS}}", "{{BASE_IMAGE}}"):
-            self.assertNotIn(removed_slot, tpl_agents_txt, f"v1.0.0 AGENTS.md 不应残留槽位: {removed_slot}")
+            self.assertNotIn(removed_slot, tpl_agents_txt, f"template/AGENTS.md 不应残留槽位: {removed_slot}")
 
         # 底座及插件文档与 Docker 镜像标签彻底解耦：template/AGENTS.md 全文、template/README.md 与 report-cn/SKILL.md 均禁硬编码 common-ai-*；Part B 与 README 禁硬编码模板版本号
         tpl_ver, img_major = _tpl_version_and_series()
@@ -160,7 +160,7 @@ class GovernanceTests(unittest.TestCase):
         report_skill_txt = (PLUGINS_DIR / "report-cn" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("本机私有配置", tpl_readme_txt)
         self.assertIn("docker image prune -f", tpl_readme_txt)
-        self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", tpl_agents_txt)
+        self.assertIn("> **模板基线** 🔒：`v{{KIT_VERSION}}`\n", tpl_agents_txt)
         self.assertNotIn("common-ai-", tpl_agents_txt, "template/AGENTS.md 全文（含文首）不应硬编码 Docker 镜像标签")
         self.assertNotIn("common-ai-", tpl_readme_txt, "template/README.md 不应硬编码 Docker 镜像标签")
         self.assertNotIn("common-ai-", report_skill_txt, "plugins/report-cn/SKILL.md 不应硬编码 Docker 镜像标签")
@@ -319,7 +319,11 @@ class GovernanceTests(unittest.TestCase):
 
     def test_version_and_docker_stack_alignment(self) -> None:
         tpl_ver, img_major = _tpl_version_and_series()
-        self.assertEqual(tpl_ver, "1.0.0")
+        self.assertRegex(tpl_ver, r"^\d+\.\d+\.\d+$")
+        _ensure_scripts_on_path()
+        from scripts.kit import common as kit_common
+
+        self.assertEqual(kit_common.parse_kit_version(), tpl_ver)
         self.assertEqual(img_major, "1")
         self.assertEqual(_tpl_image_major(), "1")
 

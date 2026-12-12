@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""可选的真实 Docker 容器冒烟测试（v1.0.0 .docker/ 干净根目录、统一单容器 box 与分层基础镜像 :1，Docker 不可用时自动跳过）。
+"""可选的真实 Docker 容器冒烟测试（.docker/ 干净根目录、统一单容器 box 与分层基础镜像 :1，Docker 不可用时自动跳过）。
 
 用法：
     python tests/test_docker_smoke.py -v

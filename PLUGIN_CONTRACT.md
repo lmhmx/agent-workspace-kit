@@ -1,6 +1,6 @@
-# Plugin Contract v1（`v1.0.0` 插件开发与接入规范）
+# Plugin Contract v1（插件开发与接入规范）
 
-> 本规范定义 `agent-workspace-kit`（正式基线 `v1.0.0`）采用的 **VS Code 风格自包含插件契约（Plugin Contract v1）**，同时适用于仓库内置插件（`plugins/<id>/`）与任意第三方即插即用插件（Drop-in Plugins）。
+> 本规范定义 `agent-workspace-kit` 采用的 **VS Code 风格自包含插件契约（Plugin Contract v1，`schema_version: 1`）**，同时适用于仓库内置插件（`plugins/<id>/`）与任意第三方即插即用插件（Drop-in Plugins）。
 
 ---
 
