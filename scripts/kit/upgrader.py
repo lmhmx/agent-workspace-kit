@@ -113,7 +113,6 @@ def _compute_planned_agents(
     new_pa: tuple[str, int, int],
     part_a_mode: str,
     header_ver: str,
-    target_base_image: str,
     pending_migrations: list[tuple[str, dict, Callable[..., str]]],
 ) -> str:
     planned = cur_agents
@@ -126,7 +125,7 @@ def _compute_planned_agents(
         assert m_legacy is not None
         planned = new_agents[: new_pa[2]] + planned[m_legacy.end(1) :]
 
-    new_header_line = f"> **模板基线** 🔒：`v{header_ver}`｜基础镜像：`{target_base_image}`"
+    new_header_line = f"> **模板基线** 🔒：`v{header_ver}`"
     if re.search(r"^> \*\*模板基线\*\*.*$", planned, re.MULTILINE):
         planned = re.sub(r"^> \*\*模板基线\*\*.*$", new_header_line, planned, count=1, flags=re.MULTILINE)
 
@@ -591,7 +590,6 @@ def plan_upgrade(
             new_pa=new_pa,
             part_a_mode=part_a_mode,
             header_ver=header_ver,
-            target_base_image=target_base_image,
             pending_migrations=pending_migrations,
         )
         if planned_agents != cur_agents and not any("AGENTS.md" in a for a in actions):
@@ -862,10 +860,9 @@ def apply_upgrade(plan: UpgradePlan) -> int:
                 remove_fonts_dir=plan.env_plan.remove_fonts_dir,
             )
 
-        # 10. 重新同步插件宿主资产（技能存根 + .docker/compose.yml # KIT:PLUGINS-INCLUDE/# KIT:BOX-BASE-IMAGE/# KIT:BOX-VOLUMES + .gitignore 区块 + 缺失种子/log_tags + .docker/.env）
+        # 10. 重新同步插件宿主资产（技能存根 + .docker/compose.yml # KIT:PLUGINS-INCLUDE/# KIT:BOX-BASE-IMAGE/# KIT:BOX-VOLUMES + 缺失种子/log_tags + .docker/.env）
         guard.snapshot_tree(dest / ".agents")
         guard.snapshot(dest / COMPOSE_REL)
-        guard.snapshot(dest / ".gitignore")
         guard.snapshot(dest / DOCKER_ENV_REL)
         guard.snapshot(dest / "ai_docs" / "log_schema.json")
         rt = common.get_plugin_runtime()

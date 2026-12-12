@@ -850,8 +850,6 @@ def _cmd_plugin_add(argv: list[str]) -> int:
             f"  - 已更新 {COMPOSE_REL} 插件编排区块"
             f" (box_base_image={sync.get('box_base_image') or '-'}, include={sync['compose_includes']})"
         )
-    if sync.get("gitignore_updated"):
-        print("  - 已更新 .gitignore 插件忽略规则区块")
     if sync["copied_seeds"]:
         print(f"  - 已生成种子文件: {', '.join(sync['copied_seeds'])}")
     if sync["log_tags_added"]:
@@ -935,8 +933,6 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
             f"  - 已更新 {COMPOSE_REL} 插件编排区块"
             f" (box_base_image={sync.get('box_base_image') or '-'}, include={sync['compose_includes']})"
         )
-    if sync.get("gitignore_updated"):
-        print("  - 已更新 .gitignore 插件忽略规则区块")
     if res["preserved_seeds"]:
         print(f"  - [INFO] 已保留项目种子文件（如需清理请手动移除）: {', '.join(res['preserved_seeds'])}")
     if sync.get("env_updated"):
@@ -1057,8 +1053,6 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
             f"  - 更新 {COMPOSE_REL} 插件编排区块"
             f" (box_base_image={res.get('box_base_image') or '-'}, include={res['compose_includes']})"
         )
-    if res.get("gitignore_updated"):
-        print("  - 更新 .gitignore 插件忽略规则区块")
     if res["copied_seeds"]:
         print(f"  - 补齐缺失种子文件: {', '.join(res['copied_seeds'])}")
     if res["log_tags_added"]:

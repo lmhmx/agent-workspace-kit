@@ -45,8 +45,6 @@ apply_compose_plugin_blocks = _plugin_runtime.apply_compose_plugin_blocks
 expected_plugin_compose_includes = _plugin_runtime.expected_plugin_compose_includes
 expected_box_base_image = _plugin_runtime.expected_box_base_image
 expected_box_volumes = _plugin_runtime.expected_box_volumes
-render_gitignore_plugins_block = _plugin_runtime.render_gitignore_plugins_block
-apply_gitignore_plugins_block = _plugin_runtime.apply_gitignore_plugins_block
 sync_plugins = _plugin_runtime.sync_plugins
 check_plugins_sync_status = _plugin_runtime.check_plugins_sync_status
 
@@ -365,7 +363,6 @@ class _PluginTxGuard:
 
     def snapshot_host_state(self, seed_rels: list[str] | None = None) -> None:
         for rel in (
-            ".gitignore",
             COMPOSE_REL,
             DOCKER_ENV_REL,
             "ai_docs/log_schema.json",
@@ -467,7 +464,7 @@ def inspect_plugins_health(dest: Path, *, kit_version: str | None = None) -> dic
 
 
 def sync_project_plugins(dest: Path, *, kit_version: str | None = None) -> dict[str, Any]:
-    """委托单源 _plugin_runtime.sync_plugins 一次完成技能存根/.docker/compose.yml/.gitignore/种子/log_tags 与 .docker/.env 同步。"""
+    """委托单源 _plugin_runtime.sync_plugins 一次完成技能存根/.docker/compose.yml/种子/log_tags 与 .docker/.env 同步。"""
     dest = dest.resolve()
     rt = _rt()
     kit_ver = kit_version or _resolve_project_kit_version(dest)
@@ -487,7 +484,6 @@ def sync_project_plugins(dest: Path, *, kit_version: str | None = None) -> dict[
         "compose_updated": bool(rt_res.get("compose_updated", False)),
         "compose_includes": list(rt_res.get("compose_includes", [])),
         "box_base_image": str(rt_res.get("box_base_image", "")),
-        "gitignore_updated": bool(rt_res.get("gitignore_updated", False)),
         "copied_seeds": list(rt_res.get("seeds_copied", [])),
         "log_tags_added": list(rt_res.get("log_tags_added", [])),
         "env_updated": env_updated,

@@ -54,4 +54,4 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/kit-entrypoint.sh"]
 CMD ["sleep", "infinity"]
 
-LABEL template.docker_series="0.6"
+LABEL template.image_major="1"

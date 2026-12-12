@@ -134,7 +134,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             ok_res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "base_proj", "--plugins", "none"])
             self.assertEqual(ok_res.returncode, 0, msg=ok_res.stdout + ok_res.stderr)
 
-            tpl_ver, series = _tpl_version_and_series()
+            tpl_ver, img_major = _tpl_version_and_series()
             # 干净的 3 文件项目根目录：无 compose.yml / .dockerignore / .env 污染
             root_files = {p.name for p in dest.iterdir() if p.is_file()}
             self.assertEqual(root_files, {".gitignore", "AGENTS.md", "README.md"}, f"派生项目根目录存在多余文件: {root_files}")
@@ -171,14 +171,15 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertNotIn("container", manifest["project"])
 
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn(f"`v{tpl_ver}`｜基础镜像：`common-ai-base:{series}`", dest_agents)
+            self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", dest_agents)
+            self.assertNotIn("common-ai-", dest_agents)
             dest_df = (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8")
-            self.assertIn(f"ARG BASE_IMAGE=common-ai-base:{series}", dest_df)
+            self.assertIn(f"ARG BASE_IMAGE=common-ai-base:{img_major}", dest_df)
             self.assertIn("FROM ${BASE_IMAGE}", dest_df)
 
             compose_txt = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
             self.assertIn("name: ${COMPOSE_PROJECT_NAME:-base_proj}", compose_txt)
-            self.assertIn(f"BASE_IMAGE: common-ai-base:{series}", compose_txt)
+            self.assertIn(f"BASE_IMAGE: common-ai-base:{img_major}", compose_txt)
             self.assertNotIn("HOST_FONTS_DIR", compose_txt)
             box_sec = compose_txt.split("\n  box:\n", 1)[1]
             self.assertIsNone(re.search(r"^\s*image\s*:", box_sec, re.MULTILINE))
@@ -874,8 +875,8 @@ class ProjectLifecycleTests(unittest.TestCase):
         _ensure_scripts_on_path()
         from scripts.kit import creator as kit_creator
 
-        tpl_ver, series = _tpl_version_and_series()
-        base_img = f"common-ai-base:{series}"
+        tpl_ver, img_major = _tpl_version_and_series()
+        base_img = f"common-ai-base:{img_major}"
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -916,6 +917,26 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(_awkit(["upgrade", "--dest", str(leg_proj)]).returncode, 0)
             self.assertIn(f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}", df_p.read_text(encoding="utf-8"))
 
+            # 1b) 旧版 AGENTS.md 文首含 `｜基础镜像：`common-ai-base:0.6`` 时，升级须平滑剥离镜像后缀且不触发 Part A / sec0 冲突
+            leg_agents_p = leg_proj / "AGENTS.md"
+            leg_agents_orig = leg_agents_p.read_text(encoding="utf-8")
+            leg_agents_old_hdr = leg_agents_orig.replace(
+                f"> **模板基线** 🔒：`v{tpl_ver}`",
+                f"> **模板基线** 🔒：`v{tpl_ver}`｜基础镜像：`common-ai-base:0.6`",
+                1,
+            )
+            self.assertIn("common-ai-base:0.6", leg_agents_old_hdr)
+            leg_agents_p.write_text(leg_agents_old_hdr, encoding="utf-8", newline="\n")
+            self.assertEqual(_awkit(["upgrade", "--dest", str(leg_proj), "--check"]).returncode, 1)
+            up_hdr = _awkit(["upgrade", "--dest", str(leg_proj)])
+            self.assertEqual(up_hdr.returncode, 0, msg=up_hdr.stdout + up_hdr.stderr)
+            self.assertFalse((leg_proj / "AGENTS.md.part-a.new").exists())
+            migrated_agents = leg_agents_p.read_text(encoding="utf-8")
+            self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", migrated_agents)
+            self.assertNotIn("common-ai-", migrated_agents)
+            self.assertEqual(_run([sys.executable, str(leg_proj / "ai_src" / "lint.py"), "--only", "governance"], cwd=leg_proj).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(leg_proj), "--check"]).returncode, 0)
+
             # 2) creator.py 通用支持第三方插件 base_image + compose_file（不硬编码 report-cn / report-base）
             creator_src = (REPO_ROOT / "scripts" / "kit" / "creator.py").read_text(encoding="utf-8")
             self.assertNotIn("report-base", creator_src)
@@ -927,7 +948,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             (cuda_plug / "compose.plugin.yml").write_text(
                 "services:\n"
                 "  cuda-base:\n"
-                "    image: common-ai-cuda:0.6\n"
+                f"    image: common-ai-cuda:{img_major}\n"
                 '    profiles: ["base"]\n'
                 "    build:\n"
                 "      context: ./docker\n"
@@ -946,7 +967,7 @@ class ProjectLifecycleTests(unittest.TestCase):
                         "activation": {"when": "运行 CUDA 算子时激活。", "skill": "SKILL.md"},
                         "contributions": {
                             "docker": {
-                                "base_image": "common-ai-cuda:0.6",
+                                "base_image": f"common-ai-cuda:{img_major}",
                                 "compose_file": "compose.plugin.yml",
                                 "needs_host_fonts": False,
                             }
@@ -967,7 +988,7 @@ class ProjectLifecycleTests(unittest.TestCase):
                 )
             self.assertEqual(dry_rc, 0)
             self.assertFalse(dry_cuda.exists())
-            self.assertIn("box 镜像 common-ai-cuda:0.6", dry_buf.getvalue())
+            self.assertIn(f"box 镜像 common-ai-cuda:{img_major}", dry_buf.getvalue())
 
             cuda_proj = tmp_dir / "cuda_proj"
             out_both_miss = io.StringIO()
@@ -987,9 +1008,11 @@ class ProjectLifecycleTests(unittest.TestCase):
             )
             cuda_compose = (cuda_proj / ".docker" / "compose.yml").read_text(encoding="utf-8")
             self.assertIn("../ai_plugins/cuda-ml/compose.plugin.yml", cuda_compose)
-            self.assertIn("BASE_IMAGE: common-ai-cuda:0.6", cuda_compose)
-            self.assertIn("common-ai-cuda:0.6", (cuda_proj / "ai_docs" / "decisions.md").read_text(encoding="utf-8"))
-            self.assertIn(f"`v{tpl_ver}`｜基础镜像：`{base_img}`", (cuda_proj / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn(f"BASE_IMAGE: common-ai-cuda:{img_major}", cuda_compose)
+            self.assertIn(f"common-ai-cuda:{img_major}", (cuda_proj / "ai_docs" / "decisions.md").read_text(encoding="utf-8"))
+            cuda_agents = (cuda_proj / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", cuda_agents)
+            self.assertNotIn("common-ai-", cuda_agents)
             gov_cuda = json.loads(_run([sys.executable, str(cuda_proj / "ai_src" / "lint.py"), "--only", "governance", "--json"], cwd=cuda_proj).stdout)
             self.assertTrue(gov_cuda["ok"], msg=gov_cuda)
             self.assertEqual(gov_cuda["warnings"], [], msg=gov_cuda)

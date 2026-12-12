@@ -36,12 +36,18 @@ def _ensure_scripts_on_path() -> None:
         sys.path.insert(0, r_dir)
 
 
+def _tpl_image_major() -> str:
+    txt = (TEMPLATE_DIR / ".docker" / "compose.yml").read_text(encoding="utf-8")
+    m = re.search(r"^\s*image:\s*common-ai-base:([A-Za-z0-9._-]+)\s*$", txt, re.MULTILINE)
+    assert m is not None, "无法从 template/.docker/compose.yml 解析 common-ai-base 镜像标签"
+    return m.group(1)
+
+
 def _tpl_version_and_series() -> tuple[str, str]:
     txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
     m = re.search(r"> \*\*模板基线\*\* 🔒：`v(\d+\.\d+\.\d+)`", txt)
     assert m is not None, "无法解析 template/AGENTS.md 版本号"
-    ver = m.group(1)
-    return ver, ".".join(ver.split(".")[:2])
+    return m.group(1), _tpl_image_major()
 
 
 def _run(

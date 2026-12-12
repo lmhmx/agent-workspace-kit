@@ -1,25 +1,14 @@
-# AI 临时目录与升级冲突文件
+# AI 临时目录、升级冲突与内部迭代交付物
+# （deliverables/ 保留空目录框架；正式对外交付放 handover/，留档报告放 ai_docs/reports/，均正常入库跟踪）
 .ai-tmp/
 *.new
+deliverables/*
+!deliverables/.gitkeep
 
 # 个人本地 AI 规则与工具覆写（不入库）
 AGENTS.local.md
 CLAUDE.local.md
 .claude/settings.local.json
-
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-
-# 敏感配置与密钥兜底
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-secrets/
 
 # 机器本地容器环境变量与局部编排覆写
 .docker/.env
@@ -29,10 +18,60 @@ compose.local.yml
 compose.override.yml
 docker-compose.override.yml
 
-# Office 临时锁文件 & 系统文件
+# Python、测试、质检、构建、日志与 IDE 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo
+.idea/
+
+# 科学计算中间数据与 Notebook 缓存
+*.npy
+*.npz
+*.h5
+*.mat
+*.parquet
+*.pkl
+.ipynb_checkpoints/
+
+# LaTeX 编译中间产物
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc
+*.bbl
+*.blg
+
+# 保护只读原始参考资料不被上方数据/日志/编译缓存规则误忽略
+!reference/
+!reference/**
+
+# 敏感配置与密钥兜底（置于 reference/ 保护规则之后，防止密钥误入库）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Office 临时锁文件 & 操作系统杂项文件
 ~$*
 .DS_Store
 Thumbs.db
 
-# KIT:PLUGINS-GITIGNORE BEGIN
-# KIT:PLUGINS-GITIGNORE END
+# === 项目自定义忽略规则（人类维护，脚本永不改写） ===

@@ -30,6 +30,9 @@ docker compose -f .docker/compose.yml exec -T box sh -c "pip freeze > /workspace
 
 # 5. 关闭容器（项目文件完整保留）
 docker compose -f .docker/compose.yml down
+
+# 6. 定期清理重建后残留的悬空旧镜像（安全，不影响任何在用项目）
+docker image prune -f
 ```
 
 ## 自包含插件体系与容器边界
@@ -44,10 +47,11 @@ docker compose -f .docker/compose.yml down
   awkit plugin sync                    # 或宿主机直接运行 python ai_src/lint.py --sync-plugins
   ```
 - **按需延迟加载与底座钩子总线**：
-  - `python ai_src/lint.py --sync-plugins` 自动在 `.agents/skills/<id>/SKILL.md` 生成薄路由存根、更新 `.docker/compose.yml` 插件编排区块（`include:`、`box` 基础镜像与只读卷挂载）与 `.gitignore` 插件忽略区块、补齐缺失的工作区种子、合并日志标签并维护 `.docker/.env`；AI 仅在任务命中触发条件时按需阅读对应 `ai_plugins/<id>/SKILL.md`。
+  - `python ai_src/lint.py --sync-plugins` 自动在 `.agents/skills/<id>/SKILL.md` 生成薄路由存根、更新 `.docker/compose.yml` 插件编排区块（`include:`、`box` 基础镜像与只读卷挂载）、补齐缺失的工作区种子、合并日志标签并维护 `.docker/.env`；AI 仅在任务命中触发条件时按需阅读对应 `ai_plugins/<id>/SKILL.md`。
   - 底座内置 `ai_src/hook_bus.py`（共享 `ai_src/hook_utils.py`）统一分发 `session-start` / `pre-edit` / `pre-bash` / `stop` 事件并注入归一化 `_awkit` 负载至已安装插件的 `contributions.hooks`；无钩子插件时安全放行（退出码 0），确保卸载插件不会锁死 IDE。
 - **统一单容器 `box` 与只读边界**：所有项目始终仅运行一个工作容器 `box`（由 `.docker/compose.yml` 与 `.docker/Dockerfile.dockerignore` 驱动，自动汇总 `.docker/` 与 `ai_plugins/*/{requirements.txt,apt-packages.txt}`，并由顶级 `name:` 按项目名隔离命名）；安装需专用底座或宿主机字体的插件时自动切换 `box` 基础镜像并补充只读卷挂载，无需记忆多套容器命令；`reference/` 以 `:ro` 只读挂载至 `/workspace/reference`；临时编排覆写可放 `.docker/compose.override.yml`（通过 `-f .docker/compose.yml -f .docker/compose.override.yml` 加载，已 `.gitignore`）。
 - **本地与远程服务器执行模式**：`.docker/.env`（已 `.gitignore`，顶部自带完整格式说明，新克隆后运行 `python ai_src/lint.py --sync-plugins` 可自动生成）通过 `DOCKER_TARGET=local|remote-ssh` 区分执行目标；默认 `local`（亦为远程服务器首选，直接连接服务器工作区即可零副本原位工作）；无法直连远程工作区时再启用 `DOCKER_TARGET=remote-ssh` 作为本地控制桩跨机桥接，由人类补全 `REMOTE_SSH_HOST` 与 `REMOTE_PROJECT_DIR`（以服务器文件为唯一真源，禁整仓复制同步，禁全局 `docker context use`，可按需通过 `awkit plugin list` 选用远程协作插件）。
+- **人类维护的统一 `.gitignore`**：项目根目录 `.gitignore` 由人类自主维护（模板升级与插件同步脚本永不改写），默认忽略 `.ai-tmp/`、`deliverables/*`、本机私有配置及常见构建/测试/科研/LaTeX 缓存，并保持 `reference/`、`handover/` 与 `ai_docs/reports/` 入库跟踪；自定义忽略规则直接追加至文件末尾即可。
 
 如需进一步加固容器（零外网出站或按需降权），可在 `.docker/` 新建 `.docker/compose.override.yml`：
 
@@ -67,7 +71,7 @@ networks:
 | 所有权类别 | 典型文件 | 谁来维护 | 升级行为 |
 |---|---|---|---|
 | **模板受管 🔒** | `AGENTS.md` Part A、`lint.py`、`hook_bus.py`、`hook_utils.py`、`check_governance.py`、`.docker/compose.yml`、内置 `ai_plugins/` | 模板上游（通过 `lint_config.json` 调参） | 升级自动更新；本地修改冲突生成 `.new` |
-| **项目自有 ✏️** | `src/`、`docs/`、`AGENTS.md` Part B（含 `[U]`）、`decisions.md`、自建 `check_*.py`、`TOOLS.md` 自定义区、本地第三方 `ai_plugins/` | 人类与项目 AI | 模板升级永久保留 |
+| **项目自有 ✏️** | `src/`、`docs/`、`.gitignore`、`AGENTS.md` Part B（含 `[U]`）、`decisions.md`、自建 `check_*.py`、`TOOLS.md` 自定义区、本地第三方 `ai_plugins/` | 人类与项目 AI | 模板升级永久保留 |
 | **种子文件** | `lint_config.json`、插件工作区种子（如 `topics/specification-*.md`） | 初始化后移交项目 | 升级不覆盖，按项目需要自由演进 |
 | **机器生成区** | `ai_docs/.kit-manifest.json`、自动同步的 `.agents/skills/<id>/SKILL.md` 存根 | 脚本自动生成 | 禁止手工编辑；由 `lint.py --sync-plugins` / `awkit` 维护 |
 | **本机私有配置** | `.docker/.env`、`.docker/compose.override.yml`、`AGENTS.local.md` | 人类维护模式与连接变量（脚本仅就地合并宿主机探测项，完整保留注释与自定义键）；AI 禁直接读写 `.docker/.env` | 已 `.gitignore` 不入库；升级与插件同步保留本机内容 |

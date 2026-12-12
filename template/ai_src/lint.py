@@ -715,8 +715,6 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
             f"[SYNC] 已更新 {COMPOSE_REL} 插件编排区块 "
             f"(box_base_image={result.get('box_base_image', '')}, include={result['compose_includes']})"
         )
-    if result.get("gitignore_updated"):
-        print("[SYNC] 已更新 .gitignore 插件忽略规则区块")
     if result["seeds_copied"]:
         print(f"[SYNC] 已补齐缺失工作区种子: {result['seeds_copied']}")
     if result["log_tags_added"]:

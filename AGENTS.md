@@ -23,11 +23,12 @@
 | `template/.docker/compose.yml`、`template/.docker/Dockerfile.dockerignore`、`template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/` 或 `--devcontainer` | `template/README.md`、`template/AGENTS.md`、`scripts/kit/common.py`、`scripts/kit/plugins.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
 | `template/ai_src/hook_bus.py`、`template/ai_src/hook_utils.py`、`plugins/agent-hooks/` 或 `plugins/remote-docker/` 运行时护栏与钩子协议 | `PLUGIN_CONTRACT.md`、`plugins/agent-hooks/`、`plugins/remote-docker/`、`tests/test_plugins.py` |
 | `plugins/report-cn/checks/terms/general.json` 或写作规范 | `plugins/report-cn/specs/specification-*.md`、`plugins/report-cn/checks/_doc_common.py`、`tests/test_report_cn.py` |
-| `template/AGENTS.md` 文首模板基线版本号 | `pyproject.toml`、`template/.docker/compose.yml`、`template/.docker/*`、`plugins/*/docker/*`、`plugins/*/plugin.json`、`tests/test_governance.py`、`tests/test_project_lifecycle.py` |
+| `template/AGENTS.md` 文首模板基线版本号 | `pyproject.toml`、`tests/test_governance.py`、`tests/test_project_lifecycle.py` |
+| Docker 基础镜像大版本标签（如 `:1` → `:2`） | `template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/`、`plugins/*/plugin.json`、`scripts/kit/common.py`、`template/ai_src/lint_checks/_plugin_runtime.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
 | `scripts/kit/`、`pyproject.toml` 或兼容垫片 | `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`.github/workflows/ci.yml`、外层 `AGENTS.md` / `README.md`、`tests/test_project_lifecycle.py` |
 | `template/ai_src/` 或 `plugins/*/scripts/` 工具增删或 CLI 变更 | `template/ai_src/TOOLS.md`、`plugins/*/plugin.json`、外层 `AGENTS.md` / `README.md`、`template/README.md`、`tests/` 对应测试模块 |
 
-> **版本粒度约定**：修订号 `PATCH`（如 `0.6.0` → `0.6.1`）仅改文档或脚本时复用 `0.6` 系列共用镜像并同步 `pyproject.toml` 版本号；修改 `.docker/base/` 或 `plugins/*/docker/` 时递增 `MINOR`（如 `0.7.0`）并同步 `docker_series`（`0.7`）。
+> **版本粒度约定（三层解耦）**：模板语义化版本（如 `v0.6.0` → `v0.6.1`/`v0.7.0`）与 Docker 基础镜像大版本标签（`:1`，如 `common-ai-base:1` / `common-ai-report:1`）及项目文档完全解耦；常规基础镜像依赖增补/维护在 `:1` 上原地重建，仅底层 Python/OS 发生破坏性换代时递增镜像大版本号（`:1` → `:2`）；早期高频迭代依托 `awkit upgrade` 的受管文件 SHA-256 摘要按内容增量同步，无需为小改动频繁升版。
 
 ## 3. 验收与交接规范
 

@@ -106,8 +106,6 @@ DOCKER_ENV_AUTO_MARKER: str = _plugin_runtime.DOCKER_ENV_AUTO_MARKER
 DOCKER_ENV_TEMPLATE: str = _plugin_runtime.DOCKER_ENV_TEMPLATE
 PLUGINS_INCLUDE_BEGIN: str = _plugin_runtime.PLUGINS_INCLUDE_BEGIN
 PLUGINS_INCLUDE_END: str = _plugin_runtime.PLUGINS_INCLUDE_END
-GITIGNORE_PLUGINS_BEGIN: str = _plugin_runtime.GITIGNORE_PLUGINS_BEGIN
-GITIGNORE_PLUGINS_END: str = _plugin_runtime.GITIGNORE_PLUGINS_END
 
 detect_host_fonts_dir = _plugin_runtime.detect_host_fonts_dir
 detect_host_uid_gid = _plugin_runtime.detect_host_uid_gid
@@ -115,8 +113,6 @@ parse_env_text = _plugin_runtime.parse_env_text
 read_docker_env = _plugin_runtime.read_docker_env
 render_docker_env_text = _plugin_runtime.render_docker_env_text
 write_docker_env = _plugin_runtime.write_docker_env
-render_gitignore_plugins_block = _plugin_runtime.render_gitignore_plugins_block
-apply_gitignore_plugins_block = _plugin_runtime.apply_gitignore_plugins_block
 
 read_root_env = read_docker_env
 write_root_env = write_docker_env
@@ -138,10 +134,10 @@ def get_tz() -> timezone:
 
 
 def parse_base_image(compose_path: Path | None = None) -> str:
-    """从 template/.docker/compose.yml 的 base-image 服务读取基础镜像名，找不到时回退 common-ai-base:0.6。"""
+    """从 template/.docker/compose.yml 的 base-image 服务读取基础镜像名，找不到时回退 common-ai-base:1。"""
     target = compose_path or (TEMPLATE_DIR / COMPOSE_REL)
     if not target.is_file():
-        return "common-ai-base:0.6"
+        return "common-ai-base:1"
     return str(get_plugin_runtime().parse_default_base_image_from_compose(target.read_text(encoding="utf-8-sig")))
 
 

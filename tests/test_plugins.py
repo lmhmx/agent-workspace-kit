@@ -267,7 +267,7 @@ class PluginsTests(unittest.TestCase):
                 "contributions": {
                     "checks": {"dir": "checks", "enable": ["dup_chk"]},
                     "workspace_seeds": {"seed.txt": "ai_docs/shared.txt"},
-                    "docker": {"compose_file": "compose.plugin.yml", "base_image": "common-ai-report:0.6"},
+                    "docker": {"compose_file": "compose.plugin.yml", "base_image": "common-ai-report:1"},
                 },
             }
             meta2 = {
@@ -275,7 +275,7 @@ class PluginsTests(unittest.TestCase):
                 "contributions": {
                     "checks": {"dir": "checks", "enable": ["dup_chk"]},
                     "workspace_seeds": {"seed.txt": "ai_docs/shared.txt"},
-                    "docker": {"compose_file": "compose.plugin.yml", "base_image": "common-ai-cuda:0.6"},
+                    "docker": {"compose_file": "compose.plugin.yml", "base_image": "common-ai-cuda:1"},
                 },
             }
             conflicts = kit_plugins.check_plugin_conflicts([("plug-one", p1, meta1), ("plug-two", p2, meta2)])
@@ -327,12 +327,14 @@ class PluginsTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
-            # 1) sci-compute 自包含依赖清单 + gitignore + log_tags 合并
+            # 1) sci-compute 自包含依赖清单 + log_tags 合并（.gitignore 由通用底座统一提供 *.npy 与 deliverables/*）
             sci_req = dest / "ai_plugins" / "sci-compute" / "requirements.txt"
             self.assertTrue(sci_req.is_file())
             self.assertIn("numpy", sci_req.read_text(encoding="utf-8"))
             self.assertIn("matplotlib", sci_req.read_text(encoding="utf-8"))
-            self.assertIn("*.npy", (dest / ".gitignore").read_text(encoding="utf-8"))
+            gi_txt = (dest / ".gitignore").read_text(encoding="utf-8")
+            self.assertIn("*.npy", gi_txt)
+            self.assertIn("deliverables/*", gi_txt)
 
             schema = json.loads((dest / "ai_docs" / "log_schema.json").read_text(encoding="utf-8"))
             self.assertIn("calc", schema["tags"])
@@ -771,6 +773,7 @@ class PluginsTests(unittest.TestCase):
             orig_agents = (proj / "AGENTS.md").read_text(encoding="utf-8")
             orig_tools = (proj / "ai_src" / "TOOLS.md").read_text(encoding="utf-8")
             orig_lint_cfg = (proj / "ai_docs" / "lint_config.json").read_text(encoding="utf-8")
+            orig_gitignore_bytes = (proj / ".gitignore").read_bytes()
 
             # 构造外部第三方插件目录 secret-guard
             ext_src = tmp_dir / "secret-guard"
@@ -822,7 +825,6 @@ class PluginsTests(unittest.TestCase):
                                 }
                             ],
                             "workspace_seeds": {"seed/secret_rules.json": "ai_docs/secret_rules.json"},
-                            "gitignore": ["*.secret_tmp"],
                             "log_tags": {"sec": "安全与凭证检查"},
                         },
                     },
@@ -843,9 +845,7 @@ class PluginsTests(unittest.TestCase):
             self.assertTrue((proj / ".agents" / "skills" / "secret-guard" / "SKILL.md").is_file())
             self.assertTrue((proj / "ai_docs" / "secret_rules.json").is_file())
             self.assertIn("sec", json.loads((proj / "ai_docs" / "log_schema.json").read_text(encoding="utf-8"))["tags"])
-            gi_after_dropin = (proj / ".gitignore").read_text(encoding="utf-8")
-            self.assertIn("*.secret_tmp", gi_after_dropin)
-            self.assertIn("# [plugin: secret-guard]", gi_after_dropin)
+            self.assertEqual((proj / ".gitignore").read_bytes(), orig_gitignore_bytes)
 
             brief_out = _run([sys.executable, str(lint_tool), "--brief"], cwd=proj).stdout
             self.assertIn("secret-guard", brief_out)
@@ -867,15 +867,16 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(_run([sys.executable, str(lint_tool)], cwd=proj).returncode, 0)
             (proj / "src" / "cert.p12").unlink()
 
-            # 2) 方式 B：通过 awkit plugin remove / add / list / sync 管理本地第三方插件（卸载须清理托管 .gitignore 区块）
+            # 2) 方式 B：通过 awkit plugin remove / add / list / sync 管理本地第三方插件（全程零侵入 .gitignore）
             self.assertEqual(_awkit(["plugin", "remove", "secret-guard", "--dest", str(proj)]).returncode, 0)
             self.assertFalse((proj / "ai_plugins" / "secret-guard").exists())
             self.assertFalse((proj / ".agents" / "skills" / "secret-guard").exists())
-            self.assertNotIn("*.secret_tmp", (proj / ".gitignore").read_text(encoding="utf-8"))
+            self.assertEqual((proj / ".gitignore").read_bytes(), orig_gitignore_bytes)
             self.assertIn(".docker/.env", (proj / ".gitignore").read_text(encoding="utf-8"))
 
             add_res = _awkit(["plugin", "add", str(ext_src), "--dest", str(proj)])
             self.assertEqual(add_res.returncode, 0, msg=add_res.stdout + add_res.stderr)
+            self.assertEqual((proj / ".gitignore").read_bytes(), orig_gitignore_bytes)
             plist = json.loads(_awkit(["plugin", "list", "--dest", str(proj), "--json"]).stdout)
             installed_by_id = {p["id"]: p for p in plist["installed"]}
             self.assertIn("secret-guard", installed_by_id)

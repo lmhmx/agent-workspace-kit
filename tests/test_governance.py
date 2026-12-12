@@ -29,6 +29,7 @@ from _helpers import (
     _ensure_scripts_on_path,
     _load_module,
     _run,
+    _tpl_image_major,
     _tpl_version_and_series,
 )
 
@@ -96,8 +97,21 @@ class GovernanceTests(unittest.TestCase):
         self.assertTrue((TEMPLATE_DIR / "ai_src" / "hook_bus.py").is_file())
         self.assertTrue((TEMPLATE_DIR / "ai_src" / "hook_utils.py").is_file())
         self.assertTrue((TEMPLATE_DIR / "ai_src" / "lint_checks" / "_plugin_runtime.py").is_file())
-        self.assertIn("# KIT:PLUGINS-GITIGNORE BEGIN", (TEMPLATE_DIR / ".gitignore").read_text(encoding="utf-8"))
-        self.assertIn("# KIT:PLUGINS-GITIGNORE END", (TEMPLATE_DIR / ".gitignore").read_text(encoding="utf-8"))
+        tpl_gi_txt = (TEMPLATE_DIR / ".gitignore").read_text(encoding="utf-8")
+        self.assertNotIn("# KIT:PLUGINS-GITIGNORE", tpl_gi_txt)
+        tpl_gi_entries = {ln.strip() for ln in tpl_gi_txt.splitlines() if ln.strip() and not ln.strip().startswith("#")}
+        for expected_pat in (
+            "deliverables/*",
+            "!deliverables/.gitkeep",
+            "!reference/",
+            "!reference/**",
+            ".pytest_cache/",
+            "*.log",
+            "*.npy",
+            "*.aux",
+        ):
+            self.assertIn(expected_pat, tpl_gi_entries, f"template/.gitignore 缺少预期忽略规则: {expected_pat}")
+        self.assertIn("# === 项目自定义忽略规则（人类维护，脚本永不改写） ===", tpl_gi_txt)
         self.assertFalse((TEMPLATE_DIR / "ai_docs" / "template_version.json").exists())
         self.assertFalse((TEMPLATE_DIR / ".docker" / "empty_fonts").exists())
         self.assertFalse((TEMPLATE_DIR / "CLAUDE.md").exists())
@@ -128,14 +142,21 @@ class GovernanceTests(unittest.TestCase):
         for removed_slot in ("<!-- PACK:B2 -->", "<!-- PACK:B4 -->", "<!-- PACK:B5 -->", "{{PACKS}}", "{{BASE_IMAGE}}"):
             self.assertNotIn(removed_slot, tpl_agents_txt, f"v0.6.0 AGENTS.md 不应残留槽位: {removed_slot}")
 
-        # 底座与版本/特定插件/特定 IDE 特性解耦：Part B 与 template/README.md 禁硬编码 v0.6.0 / common-ai-base:0.6
-        tpl_ver, series = _tpl_version_and_series()
+        # 底座及插件文档与 Docker 镜像标签彻底解耦：template/AGENTS.md 全文、template/README.md 与 report-cn/SKILL.md 均禁硬编码 common-ai-*；Part B 与 README 禁硬编码模板版本号
+        tpl_ver, img_major = _tpl_version_and_series()
         part_b_txt = tpl_agents_txt.split("<!-- KIT:PART-A END -->", 1)[1]
         tpl_readme_txt = (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8")
+        report_skill_txt = (PLUGINS_DIR / "report-cn" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("本机私有配置", tpl_readme_txt)
+        self.assertIn("docker image prune -f", tpl_readme_txt)
+        self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", tpl_agents_txt)
+        self.assertNotIn("common-ai-", tpl_agents_txt, "template/AGENTS.md 全文（含文首）不应硬编码 Docker 镜像标签")
+        self.assertNotIn("common-ai-", tpl_readme_txt, "template/README.md 不应硬编码 Docker 镜像标签")
+        self.assertNotIn("common-ai-", report_skill_txt, "plugins/report-cn/SKILL.md 不应硬编码 Docker 镜像标签")
+        self.assertNotIn("0.6", report_skill_txt, "plugins/report-cn/SKILL.md 不应硬编码旧模板/镜像系列号 0.6")
         for doc_label, doc_txt in (("template/AGENTS.md Part B", part_b_txt), ("template/README.md", tpl_readme_txt)):
             self.assertNotIn(f"v{tpl_ver}", doc_txt, f"{doc_label} 不应硬编码模板版本号 v{tpl_ver}")
-            self.assertNotIn(f"common-ai-base:{series}", doc_txt, f"{doc_label} 不应硬编码基础镜像 common-ai-base:{series}")
+            self.assertNotIn(f"common-ai-base:{img_major}", doc_txt, f"{doc_label} 不应硬编码基础镜像 common-ai-base:{img_major}")
 
         json_res = _run([sys.executable, str(LINT_TOOL), "--json"])
         self.assertEqual(json_res.returncode, 0, msg=json_res.stdout + json_res.stderr)
@@ -283,11 +304,12 @@ class GovernanceTests(unittest.TestCase):
         self.assertLess(base_df_txt.index("keep-cache"), base_df_txt.index("apt-get update"))
 
     def test_version_and_docker_stack_alignment(self) -> None:
-        tpl_ver, series = _tpl_version_and_series()
+        tpl_ver, img_major = _tpl_version_and_series()
         self.assertEqual(tpl_ver, "0.6.0")
-        self.assertEqual(series, "0.6")
+        self.assertEqual(img_major, "1")
+        self.assertEqual(_tpl_image_major(), "1")
 
-        base_img = f"common-ai-base:{series}"
+        base_img = f"common-ai-base:{img_major}"
         tpl_compose = (TEMPLATE_DIR / ".docker" / "compose.yml").read_text(encoding="utf-8")
         self.assertIn(f"image: {base_img}", tpl_compose)
         self.assertIn(f"BASE_IMAGE: {base_img}", tpl_compose)
@@ -296,26 +318,33 @@ class GovernanceTests(unittest.TestCase):
         self.assertIn("FROM ${BASE_IMAGE}", tpl_df)
 
         base_df = (TEMPLATE_DIR / ".docker" / "base" / "Dockerfile.base").read_text(encoding="utf-8")
-        self.assertIn(f'LABEL template.docker_series="{series}"', base_df)
-        self.assertGreater(base_df.index("LABEL template.docker_series="), base_df.index("WORKDIR /workspace"))
+        self.assertIn(f'LABEL template.image_major="{img_major}"', base_df)
+        self.assertNotIn("template.docker_series", base_df)
+        self.assertGreater(base_df.index("LABEL template.image_major="), base_df.index("WORKDIR /workspace"))
 
         base_req = (TEMPLATE_DIR / ".docker" / "base" / "requirements.base.txt").read_text(encoding="utf-8")
         self.assertIn(f"# Docker Image: {base_img}", base_req)
 
-        doc_img = f"common-ai-report:{series}"
+        doc_img = f"common-ai-report:{img_major}"
         rep_compose = (PLUGINS_DIR / "report-cn" / "compose.plugin.yml").read_text(encoding="utf-8")
+        self.assertIn(f"BASE_IMAGE: {base_img}", rep_compose)
         self.assertIn(f"image: {doc_img}", rep_compose)
         self.assertIn("report-base:", rep_compose)
         self.assertNotIn("\n  report:", rep_compose)
         self.assertNotIn("HOST_FONTS_DIR", rep_compose)
 
         doc_df = (PLUGINS_DIR / "report-cn" / "docker" / "Dockerfile.report").read_text(encoding="utf-8")
-        self.assertIn(f"FROM {base_img}", doc_df)
-        self.assertIn(f'LABEL template.docker_series="{series}"', doc_df)
-        self.assertGreater(doc_df.index("LABEL template.docker_series="), doc_df.index("WORKDIR /workspace"))
+        self.assertIn(f"ARG BASE_IMAGE={base_img}", doc_df)
+        self.assertIn("FROM ${BASE_IMAGE}", doc_df)
+        self.assertIn(f'LABEL template.image_major="{img_major}"', doc_df)
+        self.assertNotIn("template.docker_series", doc_df)
+        self.assertGreater(doc_df.index("LABEL template.image_major="), doc_df.index("WORKDIR /workspace"))
 
         doc_req = (PLUGINS_DIR / "report-cn" / "docker" / "requirements.report.txt").read_text(encoding="utf-8")
         self.assertIn(f"# Docker Image: {doc_img}", doc_req)
+
+        rep_manifest = json.loads((PLUGINS_DIR / "report-cn" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(rep_manifest["contributions"]["docker"]["base_image"], doc_img)
 
         self.assertIn("kit-entrypoint.sh", base_df)
         self.assertIn("ENTRYPOINT", base_df)
@@ -348,12 +377,12 @@ class GovernanceTests(unittest.TestCase):
             no_base_compose = Path(tmp) / "no_base.yml"
             no_base_txt = "services:\n  box:\n    build: .\n"
             no_base_compose.write_text(no_base_txt, encoding="utf-8")
-            self.assertEqual(kit_common.parse_base_image(no_base_compose), "common-ai-base:0.6")
+            self.assertEqual(kit_common.parse_base_image(no_base_compose), "common-ai-base:1")
             self.assertEqual(
                 rt.parse_default_base_image_from_compose(no_base_txt),
                 kit_common.parse_base_image(no_base_compose),
             )
-            self.assertEqual(kit_common.parse_base_image(Path(tmp) / "missing.yml"), "common-ai-base:0.6")
+            self.assertEqual(kit_common.parse_base_image(Path(tmp) / "missing.yml"), "common-ai-base:1")
 
     def test_governance_gates_bridges_and_anti_bypass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -909,8 +938,8 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("../../../ai_plugins/report-cn/SKILL.md", stub_txt)
             rc_compose = (rc_proj / ".docker" / "compose.yml").read_text(encoding="utf-8")
             self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", rc_compose)
-            _, series = _tpl_version_and_series()
-            self.assertIn(f"BASE_IMAGE: common-ai-report:{series}", rc_compose)
+            _, img_major = _tpl_version_and_series()
+            self.assertIn(f"BASE_IMAGE: common-ai-report:{img_major}", rc_compose)
             self.assertIn(
                 "${HOST_FONTS_DIR:-../ai_plugins/report-cn/docker/empty_fonts}:/usr/local/share/fonts/hostfonts:ro",
                 rc_compose,
@@ -1012,7 +1041,7 @@ class GovernanceTests(unittest.TestCase):
             (conf_plug_dir / "checks").mkdir(parents=True)
             (conf_plug_dir / "SKILL.md").write_text("---\nname: conflict-cuda\ndescription: conflict test\n---\n# conflict\n", encoding="utf-8")
             (conf_plug_dir / "compose.plugin.yml").write_text(
-                "services:\n  cuda-base:\n    image: common-ai-cuda:0.6\n    profiles: ['base']\n",
+                f"services:\n  cuda-base:\n    image: common-ai-cuda:{img_major}\n    profiles: ['base']\n",
                 encoding="utf-8",
             )
             (conf_plug_dir / "checks" / "check_markdown.py").write_text(
@@ -1031,8 +1060,7 @@ class GovernanceTests(unittest.TestCase):
                         "activation": {"when": "test conflict", "skill": "SKILL.md"},
                         "contributions": {
                             "checks": {"dir": "checks", "enable": ["markdown"]},
-                            "docker": {"base_image": "common-ai-cuda:0.6", "compose_file": "compose.plugin.yml"},
-                            "gitignore": ["*.conflict_tmp"],
+                            "docker": {"base_image": f"common-ai-cuda:{img_major}", "compose_file": "compose.plugin.yml"},
                         },
                     },
                     ensure_ascii=False,
@@ -1048,7 +1076,7 @@ class GovernanceTests(unittest.TestCase):
                 conf_data = json.loads(conf_sync_json.stdout)
                 self.assertFalse(conf_data["ok"])
                 self.assertFalse(conf_data["compose_updated"])
-                self.assertFalse(conf_data["gitignore_updated"])
+                self.assertNotIn("gitignore_updated", conf_data)
                 self.assertEqual(conf_data["skills_written"], [])
                 conf_errs = conf_data["errors"].get("_conflicts", [])
                 self.assertTrue(any("base_image" in e for e in conf_errs), msg=conf_data["errors"])
@@ -1074,8 +1102,8 @@ class GovernanceTests(unittest.TestCase):
             compose_bytes_h5 = compose_p.read_bytes()
             gi_bytes_h5 = (rc_proj / ".gitignore").read_bytes()
             env_bytes_h5 = env_p.read_bytes()
-            self.assertIn(f"BASE_IMAGE: common-ai-report:{series}", compose_bytes_h5.decode("utf-8"))
-            self.assertIn("# [plugin: report-cn]", gi_bytes_h5.decode("utf-8"))
+            self.assertIn(f"BASE_IMAGE: common-ai-report:{img_major}", compose_bytes_h5.decode("utf-8"))
+            self.assertNotIn("# [plugin:", gi_bytes_h5.decode("utf-8"))
             self.assertIn("HOST_FONTS_DIR=", env_bytes_h5.decode("utf-8"))
             try:
                 rc_pj.write_text("{transient syntax error", encoding="utf-8")
@@ -1083,7 +1111,7 @@ class GovernanceTests(unittest.TestCase):
                 self.assertFalse(h5_rt["ok"])
                 self.assertIn("report-cn", h5_rt["errors"])
                 self.assertFalse(h5_rt["compose_updated"])
-                self.assertFalse(h5_rt["gitignore_updated"])
+                self.assertNotIn("gitignore_updated", h5_rt)
                 self.assertFalse(h5_rt["docker_env_updated"])
                 self.assertEqual(compose_p.read_bytes(), compose_bytes_h5)
                 self.assertEqual((rc_proj / ".gitignore").read_bytes(), gi_bytes_h5)
@@ -1175,7 +1203,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertNotIn("compose.plugin.yml", after_rm_compose)
             self.assertNotIn("common-ai-report", after_rm_compose)
             self.assertNotIn("HOST_FONTS_DIR", after_rm_compose)
-            self.assertIn(f"BASE_IMAGE: common-ai-base:{series}", after_rm_compose)
+            self.assertIn(f"BASE_IMAGE: common-ai-base:{img_major}", after_rm_compose)
 
             # 破坏 drop-in 插件契约 -> check_governance fail-closed 阻断
             bad_pdir = rc_proj / "ai_plugins" / "broken-plug"

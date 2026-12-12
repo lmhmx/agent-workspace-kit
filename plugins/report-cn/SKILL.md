@@ -12,8 +12,8 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 - 严守事实诚实、去 AI 化文风、术语唯一口径、图表与基线数据（如 `results/*.json`）同源，以及“报告图（纵版）与 PPT 图（16:9）分轨同源”原则。
 - 研究局限性与待核验项集中单列维护，不散落正文各节末尾。
 
-## 2. 排版基础镜像准备（首次构建或升级 `0.6` 系列时）
-- 安装本插件后，`python ai_src/lint.py --sync-plugins` 会自动将项目唯一主容器 `box` 的基础镜像切为 `common-ai-report:0.6`（内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖），并挂载宿主机字体：
+## 2. 排版基础镜像准备（本机首次构建时）
+- 安装本插件后，`python ai_src/lint.py --sync-plugins` 会自动将项目唯一主容器 `box` 切换至排版基础镜像（由 `ai_plugins/report-cn/compose.plugin.yml` 定义，内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖），并挂载宿主机字体：
   ```bash
   docker compose -f .docker/compose.yml --profile base build base-image && docker compose -f .docker/compose.yml --profile base build report-base
   docker compose -f .docker/compose.yml up -d --build

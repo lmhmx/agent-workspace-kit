@@ -69,7 +69,7 @@ def _compose_down(dest: Path, env: dict[str, str] | None = None) -> None:
 @unittest.skipUnless(_docker_available(), "Docker daemon 不可用，跳过容器冒烟测试")
 class DockerSmokeTests(unittest.TestCase):
     def test_base_container_and_plugin_requirements_autocollect(self) -> None:
-        """验证 common-ai-base:0.6 构建、.docker/Dockerfile.dockerignore 白名单与 ai_plugins/*/requirements.txt 自动汇总安装。"""
+        """验证 common-ai-base:1 构建、.docker/Dockerfile.dockerignore 白名单与 ai_plugins/*/requirements.txt 自动汇总安装。"""
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "smoke_proj"
             res = _run_cmd(
@@ -238,10 +238,10 @@ class DockerSmokeTests(unittest.TestCase):
             for svc in ("base-image", "box", "report-base"):
                 self.assertIn(svc, services, msg=f"compose config 缺少服务: {svc}")
             self.assertNotIn("report", services, msg="已收敛为统一单容器 box，不应存在独立 report 服务")
-            self.assertEqual(services["base-image"].get("image"), "common-ai-base:0.6")
-            self.assertEqual(services["report-base"].get("image"), "common-ai-report:0.6")
+            self.assertEqual(services["base-image"].get("image"), "common-ai-base:1")
+            self.assertEqual(services["report-base"].get("image"), "common-ai-report:1")
             box_args = (services["box"].get("build") or {}).get("args") or {}
-            self.assertEqual(box_args.get("BASE_IMAGE"), "common-ai-report:0.6")
+            self.assertEqual(box_args.get("BASE_IMAGE"), "common-ai-report:1")
             # 确认 .docker/.env 中的 HOST_FONTS_DIR 透传至统一 box 服务只读字体挂载
             box_vols = services["box"].get("volumes") or []
             self.assertTrue(

@@ -102,7 +102,8 @@ class ReportCnTests(unittest.TestCase):
 
             # 零侵入验证：AGENTS.md 与 TOOLS.md 不注入插件内容，由 --tools 动态汇总
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn(f"`v{tpl_ver}`｜基础镜像：`common-ai-base:{series}`", dest_agents)
+            self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", dest_agents)
+            self.assertNotIn("common-ai-", dest_agents)
             self.assertNotIn("docx_polish.py", (dest / "ai_src" / "TOOLS.md").read_text(encoding="utf-8"))
             self.assertTrue((dest / "ai_docs" / "topics" / "specification-技术报告写作与自检规范.md").is_file())
             self.assertTrue((dest / ".agents" / "skills" / "report-cn" / "SKILL.md").is_file())

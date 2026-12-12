@@ -48,3 +48,5 @@
 {"ts": "2026-12-12 20:38", "level": "C", "action": "refine", "tags": ["arch", "docker"], "tool": "Antigravity", "summary": "取消 report 侧车服务，收敛为统一单容器 box（按插件自动切换 BASE_IMAGE 与字体挂载）", "refs": ["D024"]}
 {"ts": "2026-12-12 21:08", "level": "C", "action": "fix", "tags": ["tools", "docker"], "tool": "Antigravity", "summary": "修复旧版 Dockerfile 迁移、单容器标记校验、同步冲突拦截、插件回滚与护栏绕过", "refs": ["D024"]}
 {"ts": "2026-12-12 21:55", "level": "C", "action": "fix", "tags": ["tools", "tests"], "tool": "Antigravity", "summary": "加固护栏词法解析、插件容错回滚、OOXML/OMML 命名空间、文档质检与日志锁边界", "refs": ["D024"]}
+{"ts": "2026-12-12 22:23", "level": "C", "action": "refine", "tags": ["arch", "rules"], "tool": "Antigravity", "summary": "取消插件自动改写 .gitignore，收敛为统一人类维护模板（忽略 deliverables 与通用缓存，保护 reference/handover）", "refs": ["D025"]}
+{"ts": "2026-12-12 22:53", "level": "C", "action": "refine", "tags": ["arch", "docker"], "tool": "Antigravity", "summary": "Docker 镜像切至独立大版本 :1 并与模板版本号及文档彻底解耦", "refs": ["D026"]}

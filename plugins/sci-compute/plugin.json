@@ -14,16 +14,6 @@
       "requirements_file": "requirements.txt",
       "needs_host_fonts": false
     },
-    "gitignore": [
-      "# 科研中间数据与缓存",
-      "*.npy",
-      "*.npz",
-      "*.h5",
-      "*.mat",
-      "*.parquet",
-      "*.pkl",
-      ".ipynb_checkpoints/"
-    ],
     "log_tags": {
       "calc": "数值计算、仿真模型与基准数据（src/、results/）",
       "plot": "科研图表绘制、可视化脚本与图像产出"

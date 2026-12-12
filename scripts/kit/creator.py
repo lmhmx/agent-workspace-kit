@@ -332,7 +332,7 @@ def main(
         if not gk.exists():
             gk.write_text("", encoding="utf-8")
 
-    # 原子拷贝已选插件至 ai_plugins/<id>/，零侵入 AGENTS.md / TOOLS.md（.gitignore 区块由 sync_project_plugins 统一同步）
+    # 原子拷贝已选插件至 ai_plugins/<id>/，零侵入 AGENTS.md / TOOLS.md / .gitignore
     for pid, pdir, _pdata, _ in selected_entries:
         dst_pdir = dest_resolved / PROJECT_PLUGINS_REL / pid
         if dst_pdir.exists():

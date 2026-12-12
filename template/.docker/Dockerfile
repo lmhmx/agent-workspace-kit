@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=common-ai-base:0.6
+ARG BASE_IMAGE=common-ai-base:1
 FROM ${BASE_IMAGE}
 
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple

@@ -9,7 +9,7 @@
 1. **目录即边界与洁净项目根**：
    - 每个插件全部文件完整收敛在派生项目的 `ai_plugins/<id>/` 目录下，移除该目录即可彻底卸载，不污染 `ai_src/` 或其他业务目录。
    - 派生项目根目录仅保留 3 个核心文件（`AGENTS.md`、`README.md`、`.gitignore`）；容器编排、忽略白名单与本机容器变量统一收敛至 `.docker/compose.yml`、`.docker/Dockerfile.dockerignore` 与 `.docker/.env`。
-2. **对 `AGENTS.md` 与 `TOOLS.md` 零侵入**：插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落或占位槽位（`v0.6.0` 已彻底移除 `<!-- PACK:... -->` 槽位）。
+2. **对 `AGENTS.md`、`TOOLS.md` 与 `.gitignore` 零侵入**：插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落或占位槽位（`v0.6.0` 已彻底移除 `<!-- PACK:... -->` 槽位）；项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略及 `reference/` 保护），插件与同步脚本永不自动改写 `.gitignore`。
 3. **懒加载按需激活（Lazy Activation）**：
    - 宿主同步命令（`python ai_src/lint.py --sync-plugins` 或 `awkit plugin sync`）为每个已安装插件在 `.agents/skills/<id>/SKILL.md` 生成极薄 AAIF 触发桩（仅含 `activation.when` 与指向 `ai_plugins/<id>/<skill>` 的相对链接）。
    - `python ai_src/lint.py --brief` 动态输出 `[已安装插件 (N)]` 单行触发索引（`- <id>: <when> -> ai_plugins/<id>/<skill>`）。
@@ -56,7 +56,7 @@
       "stop": "scripts/my_hook.py"
     },
     "docker": {
-      "base_image": "common-ai-custom:0.6",
+      "base_image": "common-ai-custom:1",
       "requirements_file": "requirements.txt",
       "apt_packages_file": "apt-packages.txt",
       "compose_file": "compose.plugin.yml",
@@ -66,10 +66,6 @@
     "workspace_seeds": {
       "seed/config.json": "ai_docs/my_config.json"
     },
-    "gitignore": [
-      "# my-plugin 中间产物",
-      "*.mycache"
-    ],
     "log_tags": {
       "mytag": "本插件关联的变更日志领域标签说明"
     }
@@ -90,7 +86,7 @@
 | `activation.when` | `str` | 非空单句触发条件（写入 `.agents/skills/<id>/SKILL.md` 与 `lint.py --brief`） |
 | `activation.skill` | `str` | 指向插件内工作流文档的相对路径（如 `"SKILL.md"`），文件必须存在 |
 
-### 2.2 七项可选扩展点（`contributions`）
+### 2.2 六项可选扩展点（`contributions`）
 
 `contributions` 及其全部子键均可选，按需声明：
 
@@ -116,14 +112,12 @@
      - 若声明 `apt_packages_file`，其规范化相对路径**必须严格为 `"apt-packages.txt"`**（且文件位于插件根目录 `ai_plugins/<id>/apt-packages.txt`）。
      - 此约束与 `.docker/Dockerfile.dockerignore` 白名单及 `.docker/Dockerfile` 自动收集规则精确对齐，杜绝因自定义子路径导致依赖被静默漏装。
    - **专用基础镜像与字体挂载（统一单容器 `box`）**：
-     - 若插件需要专用重型系统工具链（如 `report-cn` 的 TeX Live / LibreOffice / Pandoc），可声明 `base_image`（如 `"common-ai-report:0.6"`）与 `compose_file`（如 `"compose.plugin.yml"`，仅定义 `--profile base` 构建服务）。
+     - 若插件需要专用重型系统工具链（如 `report-cn` 的 TeX Live / LibreOffice / Pandoc），可声明 `base_image`（如 `"common-ai-report:1"`）与 `compose_file`（如 `"compose.plugin.yml"`，仅定义 `--profile base` 构建服务）。
      - 插件同步会自动更新 `.docker/compose.yml` 中的 `# KIT:PLUGINS-INCLUDE`、`# KIT:BOX-BASE-IMAGE` 与 `# KIT:BOX-VOLUMES` 三个受管区块：将项目唯一主容器 `box` 的 `BASE_IMAGE` 切换为插件声明的基础镜像，并在 `needs_host_fonts: true` 时自动为 `box` 追加 `${HOST_FONTS_DIR:-../ai_plugins/<id>/<empty_fonts_dir>}:/usr/local/share/fonts/hostfonts:ro` 只读字体挂载（卸载插件时自动回退为默认基础镜像并清空挂载）。
      - 所有日常执行命令统一使用 `docker compose -f .docker/compose.yml exec box ...`，无需引入多套容器服务名或侧车命令；多插件声明不同 `base_image` 时冲突检测器自动拦截。
 5. **`workspace_seeds`**（项目工作区种子文件）
    - 映射 `{"<插件内相对源路径>": "<项目根相对目标路径>"}`。初始化或执行同步时**仅在目标文件不存在时复制**，绝不覆盖用户已定制的文件。
-6. **`gitignore`**（托管忽略规则区块）
-   - 字符串数组，由 `lint.py --sync-plugins` / `awkit` 幂等同步写入项目根 `.gitignore` 的 `# KIT:PLUGINS-GITIGNORE BEGIN ... END` 区块，天然覆盖初始化、Drop-in 接入、插件升级更新与卸载自动清理，且绝不触碰区块外的用户自定义规则。
-7. **`log_tags`**（变更日志领域标签）
+6. **`log_tags`**（变更日志领域标签）
    - 映射 `{"<tag>": "<中文说明>"}`，若项目存在 `ai_docs/log_schema.json`（如安装了 `changelog` 插件），同步时自动合并注册。
 
 ---

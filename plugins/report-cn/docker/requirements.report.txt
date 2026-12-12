@@ -1,5 +1,5 @@
-# Docker Image: common-ai-report:0.6 (aligned with template 0.6.x)
-# 仅改规范/脚本（PATCH）复用当前镜像；新增或升级此公共层依赖时须递增 MINOR（如 0.6.0 / common-ai-report:0.6）。
+# Docker Image: common-ai-report:1
+# 镜像大版本与模板版本号解耦；常规增补/维护在 :1 上原地重建，仅底层 Python/OS 破坏性换代时递增镜像大版本号（如 :2）。
 
 # Office & Document Processing
 python-docx

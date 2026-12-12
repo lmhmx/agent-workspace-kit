@@ -65,7 +65,7 @@
       }
     ],
     "docker": {
-      "base_image": "common-ai-report:0.6",
+      "base_image": "common-ai-report:1",
       "compose_file": "compose.plugin.yml",
       "needs_host_fonts": true,
       "empty_fonts_dir": "docker/empty_fonts"
@@ -73,37 +73,6 @@
     "workspace_seeds": {
       "specs/specification-技术报告写作与自检规范.md": "ai_docs/topics/specification-技术报告写作与自检规范.md"
     },
-    "gitignore": [
-      "# LaTeX 中间产物",
-      "*.aux",
-      "*.fdb_latexmk",
-      "*.fls",
-      "*.log",
-      "*.out",
-      "*.synctex.gz",
-      "*.toc",
-      "*.bbl",
-      "*.blg",
-      "",
-      "# Office 与图片交付产物",
-      "*.docx",
-      "*.xlsx",
-      "*.pptx",
-      "*.doc",
-      "*.ppt",
-      "*.pdf",
-      "*.jpg",
-      "*.jpeg",
-      "*.png",
-      "",
-      "# 保留手工维护的模板、原始参考资料与非代码生成底图（白名单）",
-      "!reference/",
-      "!reference/**",
-      "!docs/templates/",
-      "!docs/templates/**",
-      "!docs/assets/",
-      "!docs/assets/**"
-    ],
     "log_tags": {
       "report": "技术报告、论文与排版文档（docs/）",
       "ppt": "汇报演示文稿与专用图表"
