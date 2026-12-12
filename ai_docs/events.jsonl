@@ -52,3 +52,4 @@
 {"ts": "2026-12-12 22:53", "level": "C", "action": "refine", "tags": ["arch", "docker"], "tool": "Antigravity", "summary": "Docker 镜像切至独立大版本 :1 并与模板版本号及文档彻底解耦", "refs": ["D026"]}
 {"ts": "2026-12-12 23:26", "level": "C", "action": "feat", "tags": ["arch", "docker"], "tool": "Antigravity", "summary": "新增 --no-docker 纯本机模式（默认启用 Docker）与 upgrade --docker 切换，护栏与插件双栖自适应", "refs": ["D027"]}
 {"ts": "2026-12-12 23:46", "level": "C", "action": "refine", "tags": ["docs", "tools"], "tool": "Antigravity", "summary": "拆分全仓过长单行文档为多级列表，并修复 --no-docker B1 与缺 .docker/.env 诊断", "refs": ["D027"]}
+{"ts": "2026-12-12 23:53", "level": "M", "action": "feat", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "将本模板以 --no-docker 本机模式自举套用于仓库自身，装配 changelog 与 agent-hooks", "refs": ["D028"]}

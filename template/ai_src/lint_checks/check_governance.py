@@ -180,9 +180,15 @@ def _lint_agents(
     return issues, warnings, txt
 
 
-def _lint_nested_agents(root: Path, root_agents_path: Path, max_lines: int) -> tuple[list[str], list[str]]:
+def _lint_nested_agents(
+    root: Path,
+    root_agents_path: Path,
+    max_lines: int,
+    extra_skip_dirs: set[str] | None = None,
+) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
+    skip_dirs = NESTED_SKIP_DIRS | (extra_skip_dirs or set())
     root_resolved = root.resolve()
     root_agents_resolved = root_agents_path.resolve()
     nested_files: list[Path] = []
@@ -191,7 +197,7 @@ def _lint_nested_agents(root: Path, root_agents_path: Path, max_lines: int) -> t
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in NESTED_SKIP_DIRS and not (is_root and re.match(r"^legacy_\d{8}-\d{6}$", d))
+            if d not in skip_dirs and not (is_root and re.match(r"^legacy_\d{8}-\d{6}$", d))
         )
         if "AGENTS.md" in filenames:
             fp = Path(dirpath) / "AGENTS.md"
@@ -757,6 +763,12 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     warn_total_chars = int(opts.get("agents_warn_chars", 10000))
     max_part_b_chars = int(opts.get("part_b_max_chars", 7500))
     nested_max_lines = int(opts.get("nested_agents_max_lines", 80))
+    raw_nested_skips = opts.get("nested_agents_skip_dirs") or []
+    extra_nested_skips = (
+        {str(x).strip() for x in raw_nested_skips if isinstance(x, str) and str(x).strip()}
+        if isinstance(raw_nested_skips, list)
+        else set()
+    )
     b4_max_items = int(opts.get("b4_max_items", 8))
     b5_max_rows = int(opts.get("b5_max_rows", 12))
     bullet_max_chars = int(opts.get("bullet_max_chars", 120))
@@ -778,7 +790,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         warn_part_b_lines=warn_part_b_lines,
         warn_total_chars=warn_total_chars,
     )
-    n_iss, n_warn = _lint_nested_agents(ctx.root, agents_path, nested_max_lines)
+    n_iss, n_warn = _lint_nested_agents(ctx.root, agents_path, nested_max_lines, extra_nested_skips)
     issues.extend(n_iss)
     warnings.extend(n_warn)
 

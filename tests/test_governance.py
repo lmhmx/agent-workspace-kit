@@ -62,6 +62,17 @@ class GovernanceTests(unittest.TestCase):
         dec_issues = gov_mod._lint_decisions(REPO_ROOT / "ai_docs" / "decisions.md", 5)
         self.assertEqual(dec_issues, [], f"外层 ai_docs/decisions.md 不合规: {dec_issues}")
 
+        # 外层自举（--no-docker 本机模式）治理自检必须零问题零告警
+        outer_lint = REPO_ROOT / "ai_src" / "lint.py"
+        self.assertTrue(outer_lint.is_file(), "外层自举缺少 ai_src/lint.py")
+        self.assertFalse((REPO_ROOT / ".docker").exists(), "外层本机自举模式不应创建根目录 .docker/")
+        outer_lint_res = _run([sys.executable, str(outer_lint), "--json"], cwd=REPO_ROOT)
+        self.assertEqual(outer_lint_res.returncode, 0, msg=outer_lint_res.stdout + outer_lint_res.stderr)
+        outer_lint_data = json.loads(outer_lint_res.stdout)
+        self.assertTrue(outer_lint_data["ok"], msg=outer_lint_data)
+        self.assertEqual(outer_lint_data["issues"], [], msg=outer_lint_data)
+        self.assertEqual(outer_lint_data["warnings"], [], msg=outer_lint_data)
+
     def test_template_base_baseline(self) -> None:
         res = _run([sys.executable, str(LINT_TOOL)])
         self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)

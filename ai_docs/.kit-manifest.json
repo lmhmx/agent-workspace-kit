@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "kit_version": "0.6.0",
+  "kit_commit": "9868f1c",
+  "kit_source": "https://github.com/lmhmx/agent-workspace-kit.git",
+  "docker": false,
+  "project": {
+    "name": "agent-workspace-kit",
+    "title": "AI 项目管理规范与容器化模板",
+    "desc": "面向多 AI 协作的“外层维护 + 通用底座 `template/` + 自包含插件 `plugins/`”模板产品与零依赖 `awkit` CLI。",
+    "base_image": ""
+  },
+  "plugins": {
+    "changelog": {
+      "version": "1.0.0",
+      "source": "builtin",
+      "digest": "7fbf6eb2884591e97df40480b183a824fb688c0f13441d55f2aa27aaa33e7ebf"
+    },
+    "agent-hooks": {
+      "version": "1.0.0",
+      "source": "builtin",
+      "digest": "b088c38fba534c73fbe5b375b99a020da0008add10195d2a781fcb80a0e674fe"
+    }
+  },
+  "bridges": [],
+  "devcontainer": false,
+  "applied_migrations": [],
+  "part_a": {
+    "sha256": "65d3c0ceae6fe329ea6b8bc4826efdcca0093f4f3f250771ab613550655bcb4e",
+    "sec0_sha256": "bd735156f0fa96025943111ad9256610331e993d729948a6690af93eff538a34",
+    "override": null
+  },
+  "managed": {
+    "ai_src/lint.py": "621f46b3bf941d0f0108268209cc645bcffdba50c3ca320a888895fbdb2a7a29",
+    "ai_src/hook_bus.py": "10bd147724e2d53fde447222d2f7113c9fd64cbb6814b824dac3be26fc68a356",
+    "ai_src/hook_utils.py": "e84edab90e41ba4f6788f1a06574a1ed320f277ee224aa694bada23ae27efeea",
+    "ai_src/lint_checks/__init__.py": "cdcd0a1e12b521d0586b2462ef819120169be8cf36d308135145f76b6d954768",
+    "ai_src/lint_checks/_plugin_runtime.py": "51afc24fec5f5277b9e47cc22c3cff17312a117e934ac46399c737536a385833",
+    "ai_src/lint_checks/check_governance.py": "60040cee002d1a1e07d2def51dffdfe1f6a4a5181a8fffc0ecca0457229870cc"
+  },
+  "upgrade_status": "complete",
+  "pending_conflicts": [],
+  "resolved_conflicts": {}
+}

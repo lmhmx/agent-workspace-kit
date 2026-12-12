@@ -25,6 +25,7 @@
 - [M][#arch][#docker][feat] 2026-12-11 23:52 · Antigravity · 发布 v0.5.0：原生根目录 compose.yml 去包装器、parallel/changelog 按需零开销化与 .kit-manifest.json（refs: D016）
 - [M][#arch][#tools][feat] 2026-12-12 16:21 · Antigravity · 发布 v0.5.1：worktree 隔离、fail-closed 治理、parallel 技能、agent-hooks 护栏、Plan-Apply 引擎、awkit CLI 与测试拆分（refs: D018）
 - ⚠️ [M][#arch][#tools][breaking] 2026-12-12 17:07 · Antigravity · 发布 v0.6.0：VS Code 风格自包含插件体系、零侵入核心与移除 parallel、Docker 分层与 sidecar、插件钩子总线及 awkit plugin CLI（refs: D019）
+- [M][#arch][#tools][feat] 2026-12-12 23:53 · Antigravity · 将本模板以 --no-docker 本机模式自举套用于仓库自身，装配 changelog 与 agent-hooks（refs: D028）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -44,4 +45,4 @@
 - [C][#arch][#docker][refine] 2026-12-12 00:12 · Antigravity · 完善 v0.5.0：补齐镜像构建顺序与镜像源透传、compose.override.yml、worktree .env 同步及 v0.4 真实升级修复（refs: D016）
 - [C][#tools][#tests][fix] 2026-12-11 20:56 · Antigravity · 二轮架构加固：插件加载隔离、点路径与目录交集、升级冲突自愈及 docx 审计/幂等修复
 
-> 统计：总计 54 条（M=19, C=35）。
+> 统计：总计 55 条（M=20, C=35）。

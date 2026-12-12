@@ -1,15 +1,37 @@
-# 临时目录
+# AI 临时目录与升级冲突文件
 .ai-tmp/
+*.new
 
-# Python
+# 个人本地 AI 规则与工具覆写（不入库）
+AGENTS.local.md
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Python、测试、质检与构建缓存
 __pycache__/
 *.py[cod]
 *$py.class
 .venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
 
-# 外部工具运行时钩子
+# 外部工具运行时钩子（严禁删除目录本身）
 .github/modernize/
 
-# 系统文件
+# 敏感配置与密钥兜底
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# 操作系统杂项文件
 .DS_Store
 Thumbs.db

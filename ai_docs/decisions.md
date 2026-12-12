@@ -163,3 +163,9 @@
 - **日期**：2026-12-12
 - **决策**：引入可选 Docker 运行模式（默认开启，零隐式插件绑定）：`awkit init` 默认生成 `.docker/` 容器沙箱，追加 `--no-docker` 可派生纯本机独立虚拟环境项目（不生成 `.docker/`，仅与 `--devcontainer` 互斥；`sci-compute`/`report-cn` 等全部业务插件均无隐式 Docker 绑定，可在双模式下独立工作）；本机项目可随时经 `awkit upgrade --docker` 补装容器编排，且 `hook_guard.py`、`lint.py --brief` 与 `awkit doctor` 按 `.docker/compose.yml` 存在与否自动适配。
 - **原因**：兼顾强容器隔离与轻量本机虚拟环境场景，避免按插件名隐式切换运行架构带来的认知黑箱。
+
+## D028
+
+- **日期**：2026-12-12
+- **决策**：将本模板以 `--no-docker` 本机模式自举套用于 `agent-workspace-kit` 自身：在 `template/ai_src/lint_checks/check_governance.py` 增加通用配置项 `nested_agents_skip_dirs`（外层 `ai_docs/lint_config.json` 排除 `template`），通过 `awkit upgrade --dest . --adopt` 与 `awkit plugin add changelog`/`agent-hooks` 装配外层 `ai_src/`、`ai_plugins/`、`.agents/skills/` 与 `ai_docs/.kit-manifest.json`（不创建空业务目录与 `.docker/`），外层 `AGENTS.md` 采用标准 Part A 🔒 + Part B ✏️ 并将联动矩阵下沉至 `ai_docs/topics/specification-模板维护与联动矩阵.md`。
+- **原因**：以实战方式持续狗粮验证本机无容器治理链路与 `awkit upgrade` 自同步闭环，同时保护根自举副本并放行对 `template/` 与 `plugins/` 的维护修改。

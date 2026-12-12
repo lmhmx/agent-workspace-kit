@@ -1,0 +1,65 @@
+# 模板仓库维护规范与架构联动修改矩阵
+
+本专题为 `agent-workspace-kit` 模板产品自身（外层维护仓库）的详细维护细则与联动核查表，由根目录 [AGENTS.md](../../AGENTS.md) B5 单跳索引。
+
+## 1. 维护者权限与职责边界
+
+- **专名口径（严禁混淆）**
+  - **管理项目**：指本仓库自身（外层维护体系、`scripts/`、`tests/`、`ai_docs/` 与根目录自举副本 `ai_src/`、`ai_plugins/`）。
+  - **模板项目**：指被维护与用于派生业务项目的内层体系（`template/` 与 `plugins/`）。
+- **维护者视角**
+  - 与派生后的业务项目不同，在本仓库中 **AI 被允许**按用户指令修改 `template/`（含 `template/AGENTS.md` 的 `Part A 🔒`）与 `plugins/` 下的全部文件。
+  - 外层根目录的 `ai_src/`、`ai_plugins/`、`.agents/skills/`、`ai_docs/.kit-manifest.json` 及外层 `AGENTS.md` Part A 为本模板自举（`--no-docker` 本机模式）的部署副本，修改 `template/` 或 `plugins/` 后应通过 `python -m scripts.kit.cli upgrade --dest . --allow-dirty` 同步，不手工修改副本。
+- **职责隔离与底座边界**
+  - 外层维护工作与业务项目运行容器完全解耦；不存放具体业务代码或业务数据，也不在仓库根目录创建空的 `src/`、`docs/`、`reference/`、`deliverables/`。
+  - 纯标准库回归测试拆分为 `tests/test_governance.py`、`tests/test_plugins.py`、`tests/test_report_cn.py`、`tests/test_project_lifecycle.py`（由 `tests/test_template.py` 聚合兼容运行，不耦合 Docker），另提供可选真实容器冒烟 `tests/test_docker_smoke.py`。
+  - 派生项目根目录保持极简 3 文件（`AGENTS.md`、`README.md`、`.gitignore`），受管状态记录在 `ai_docs/.kit-manifest.json`（`schema_version: 2`）。
+- **不污染载荷与低耦合**
+  - 任何面向模板自身的架构说明、决策记录、演进日志与测试脚本，一律放在外层目录，禁止写入 `template/` 或 `plugins/`。
+  - `template/ai_src/` 与 `plugins/*/scripts/` 坚持单职责低耦合拆分；AI 默认不预读插件内容，按 `lint.py --brief`、`--tools` 与 `.agents/skills/` 薄桩按需进入对应 `ai_plugins/<id>/SKILL.md`。
+- **默认闭合（fail-closed）与编码一致**
+  - 受管门禁在关键文件缺失、插件契约违背、配置损坏、非法 hook JSON 或 Git 异常时必须显式阻断或告警，严禁静默放行。
+  - 子进程与 JSON/IO 统一显式使用 `utf-8` / `utf-8-sig`。
+
+## 2. 架构联动修改矩阵
+
+修改模板任一核心组件时，必须同步核查并更新下表中的关联文件：
+
+| 修改位置 | 必须同步核查的联动点 |
+|---|---|
+| `template/AGENTS.md`（B1 字段、Part A 标记块或占位符） | `scripts/kit/common.py`、`scripts/kit/creator.py`、`scripts/kit/upgrader.py`、`template/ai_src/lint_checks/check_governance.py`、外层自举 `awkit upgrade --dest .` |
+| `PLUGIN_CONTRACT.md` 或 `plugins/*/plugin.json` 契约 | `template/ai_src/lint_checks/_plugin_runtime.py`、`scripts/kit/plugins.py`、`template/ai_src/lint.py`、`template/ai_src/lint_checks/check_governance.py`、`tests/test_plugins.py` |
+| `plugins/changelog/seed/log_schema.json` 或日志格式 | `plugins/changelog/scripts/log_tool.py`、`scripts/kit/creator.py`、`scripts/kit/plugins.py`、`plugins/*/plugin.json` |
+| `template/.docker/compose.yml`、`template/.docker/Dockerfile.dockerignore`、`template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/` 或 `--devcontainer` | `template/README.md`、`template/AGENTS.md`、`scripts/kit/common.py`、`scripts/kit/plugins.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
+| `template/ai_src/hook_bus.py`、`template/ai_src/hook_utils.py`、`plugins/agent-hooks/` 或 `plugins/remote-docker/` 运行时护栏与钩子协议 | `PLUGIN_CONTRACT.md`、`plugins/agent-hooks/`、`plugins/remote-docker/`、`tests/test_plugins.py`、外层自举 `awkit upgrade --dest .` |
+| `plugins/report-cn/checks/terms/general.json` 或写作规范 | `plugins/report-cn/specs/specification-*.md`、`plugins/report-cn/checks/_doc_common.py`、`tests/test_report_cn.py` |
+| `template/AGENTS.md` 文首模板基线版本号 | `pyproject.toml`、`tests/test_governance.py`、`tests/test_project_lifecycle.py` |
+| Docker 基础镜像大版本标签（如 `:1` → `:2`） | `template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/`、`plugins/*/plugin.json`、`scripts/kit/common.py`、`template/ai_src/lint_checks/_plugin_runtime.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
+| `scripts/kit/`、`pyproject.toml` 或兼容垫片 | `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`.github/workflows/ci.yml`、外层 `AGENTS.md` / `README.md`、`tests/test_project_lifecycle.py` |
+| `template/ai_src/` 或 `plugins/*/scripts/` 工具增删或 CLI 变更 | `template/ai_src/TOOLS.md`、`plugins/*/plugin.json`、外层 `AGENTS.md` / `README.md`、`template/README.md`、`tests/` 对应测试模块 |
+
+## 3. 版本粒度约定（三层解耦）
+
+- 模板语义化版本（如 `v0.6.0` → `v0.6.1`/`v0.7.0`）与 Docker 基础镜像大版本标签（`:1`，如 `common-ai-base:1` / `common-ai-report:1`）及项目文档完全解耦。
+- 常规基础镜像依赖增补与维护在 `:1` 上原地重建，仅底层 Python/OS 发生破坏性换代时递增镜像大版本号（`:1` → `:2`）。
+- 早期高频迭代依托 `awkit upgrade` 的受管文件 SHA-256 摘要按内容增量同步，无需为小改动频繁升版。
+
+## 4. 验收门禁与日志记账流程
+
+1. 同步自举副本（若改动了 `template/` 或 `plugins/agent-hooks` / `plugins/changelog`）：
+   ```powershell
+   python -m scripts.kit.cli upgrade --dest . --allow-dirty
+   python -m scripts.kit.cli check --dest .
+   ```
+2. 运行全套纯标准库回归测试与双基线体检：
+   ```powershell
+   python tests/test_template.py -v
+   python ai_src/lint.py
+   python template/ai_src/lint.py
+   python -m scripts.kit.cli plugin list
+   ```
+3. 实质性架构调整或功能变更记入 `ai_docs/decisions.md`（每条 ≤ 5 行），并记入外层变更日志：
+   ```powershell
+   python ai_plugins/changelog/scripts/log_tool.py add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"
+   python ai_plugins/changelog/scripts/log_tool.py validate
+   ```
