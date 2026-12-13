@@ -34,6 +34,7 @@
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#docs][#tests][refine] 2026-12-13 16:52 · Antigravity · 完成 v0.1.0 公开前打磨：修复插件契约版本示例、统一 pip/awkit 文档并新增 CI wheel 安装冒烟
 - [C][#docs][#tools][refine] 2026-12-12 23:46 · Antigravity · 拆分全仓过长单行文档为多级列表，并修复 --no-docker B1 与缺 .docker/.env 诊断（refs: D027）
 - [C][#arch][#docker][feat] 2026-12-12 23:26 · Antigravity · 新增 --no-docker 纯本机模式（默认启用 Docker）与 upgrade --docker 切换，护栏与插件双栖自适应（refs: D027）
 - [C][#arch][#docker][refine] 2026-12-12 22:53 · Antigravity · Docker 镜像切至独立大版本 :1 并与模板版本号及文档彻底解耦（refs: D026）
@@ -48,6 +49,5 @@
 - [C][#arch][#tools][refine] 2026-12-12 01:38 · Antigravity · 完善 v0.5.0：BuildKit 缓存挂载、report-cn Skill、--devcontainer、有序迁移表与全仓审计修复（refs: D017）
 - [C][#arch][#rules][refine] 2026-12-12 00:55 · Antigravity · 吸收标杆实践：精简 AGENTS.md 至96行、--brief 近期提交与嵌套校验、compose 进程安全基线、upgrade --diff/--check 与 .worktreeinclude（refs: D016）
 - [C][#arch][#docker][refine] 2026-12-12 00:12 · Antigravity · 完善 v0.5.0：补齐镜像构建顺序与镜像源透传、compose.override.yml、worktree .env 同步及 v0.4 真实升级修复（refs: D016）
-- [C][#tools][#tests][fix] 2026-12-11 20:56 · Antigravity · 二轮架构加固：插件加载隔离、点路径与目录交集、升级冲突自愈及 docx 审计/幂等修复
 
-> 统计：总计 60 条（M=25, C=35）。
+> 统计：总计 61 条（M=25, C=36）。

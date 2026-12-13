@@ -72,7 +72,7 @@ awkit plugin sync                    # 或宿主机直接运行 python ai_src/li
 ### 执行模式（Docker 本地 / 远程 / 本机无容器）
 
 - **Docker 模式（默认）**：
-  - 本机私有配置位于 `.docker/.env`（已 `.gitignore`，顶部自带完整格式说明；新克隆后运行 `python ai_src/lint.py --sync-plugins` 可自动生成），通过 `DOCKER_TARGET=local|remote-ssh` 区分执行目标。
+  - 本机私有配置位于 `.docker/.env`（已 `.gitignore`，顶部自带完整格式说明；新克隆后运行 `python ai_src/lint.py --sync-plugins` 可自动生成），通过 `DOCKER_TARGET=local|remote-ssh` 区分执行目标；默认使用清华 TUNA APT/PyPI 镜像源，海外网络或需直连官方源时可在 `.docker/.env` 中将 `APT_MIRROR=` 与 `PIP_INDEX_URL=` 置空回退。
   - 默认 `local`（亦为远程服务器首选，直接连接服务器工作区即可零副本原位工作）。
   - 无法直连远程工作区时再启用 `DOCKER_TARGET=remote-ssh` 作为本地控制桩跨机桥接，由人类补全 `REMOTE_SSH_HOST` 与 `REMOTE_PROJECT_DIR`（以服务器文件为唯一真源，禁整仓复制同步，禁全局 `docker context use`，可按需通过 `awkit plugin list` 选用远程协作插件）。
 - **本机无容器模式（`--no-docker`）**：

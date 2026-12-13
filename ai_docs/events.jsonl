@@ -58,3 +58,4 @@
 {"ts": "2026-12-13 01:03", "level": "M", "action": "refine", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "确立 pyproject.toml 唯一版本真源并清除文档/代码/测试版本硬编码，发布 v1.0.1", "refs": ["D031"]}
 {"ts": "2026-12-13 16:08", "level": "M", "action": "feat", "tags": ["tools", "docs"], "tool": "Antigravity", "summary": "改造为标准 wheel/sdist 可安装包（awkit 顶层包 + 内置 template/plugins，支持 git+https/ssh 直接安装）", "refs": ["D032"]}
 {"ts": "2026-12-13 16:24", "level": "M", "action": "refine", "tags": ["arch", "tools"], "tool": "Antigravity", "summary": "将 agent-workspace-kit 与 5 个内置插件版本号统一回调至 0.1.0 并同步管理项目自举基线", "refs": ["D033"]}
+{"ts": "2026-12-13 16:52", "level": "C", "action": "refine", "tags": ["docs", "tests"], "tool": "Antigravity", "summary": "完成 v0.1.0 公开前打磨：修复插件契约版本示例、统一 pip/awkit 文档并新增 CI wheel 安装冒烟"}

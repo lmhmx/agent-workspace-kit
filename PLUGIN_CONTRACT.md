@@ -29,8 +29,8 @@
   "schema_version": 1,
   "id": "my-plugin",
   "name": "示例插件展示名",
-  "version": "1.0.0",
-  "requires_kit": ">=1.0.0",
+  "version": "0.1.0",
+  "requires_kit": ">=0.1.0",
   "description": "一句话说明本插件的职责与能力边界",
   "activation": {
     "when": "一句话触发条件，说明 AI 何时应激活并阅读本插件 SKILL.md。",
@@ -82,8 +82,8 @@
 | `schema_version` | `int` | 必须为 `1` |
 | `id` | `str` | 匹配 `^[a-z0-9][a-z0-9_-]{0,39}$`，且**必须与所在目录名完全一致** |
 | `name` | `str` | 非空展示名称 |
-| `version` | `str` | 语义化版本号（如 `"1.0.0"`） |
-| `requires_kit` | `str` | 兼容模板基线约束（如 `">=1.0.0"`、`"==1.0.0"`） |
+| `version` | `str` | 语义化版本号（如 `"0.1.0"`） |
+| `requires_kit` | `str` | 兼容模板基线约束（如 `">=0.1.0"`、`"==0.1.0"`） |
 | `description` | `str` | 非空一句话功能简介 |
 | `activation.when` | `str` | 非空单句触发条件（写入 `.agents/skills/<id>/SKILL.md` 与 `lint.py --brief`） |
 | `activation.skill` | `str` | 指向插件内工作流文档的相对路径（如 `"SKILL.md"`），文件必须存在 |
@@ -174,8 +174,8 @@ secret-guard/
   "schema_version": 1,
   "id": "secret-guard",
   "name": "敏感文件扩展守卫",
-  "version": "1.0.0",
-  "requires_kit": ">=1.0.0",
+  "version": "0.1.0",
+  "requires_kit": ">=0.1.0",
   "description": "检测业务目录中遗留的明文凭证文件",
   "activation": {
     "when": "排查仓库敏感文件或调整安全守卫规则时激活。",

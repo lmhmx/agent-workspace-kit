@@ -95,8 +95,8 @@
 - **预期交付与验收条件**：`tests/test_template.py -v` 全绿、`ai_src/lint.py` 与 `template/ai_src/lint.py` 零问题零警告、`awkit check --dest .` 与 `log_tool.py validate` 全部通过。
 - **当前有效交付件**（覆盖写）：`template/` 底座、`plugins/` 5 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
 - **最近完成与验证结论**：完成 D024–D033（统一 `box`、统一 `.gitignore`、镜像 `:1` 解耦、`--no-docker`、管理项目自举、`agent-hooks` 按需接线、`pyproject.toml` 单点版本真源、`awkit/` 标准 wheel 打包及版本回调至 `0.1.0`）。
-- **阻塞 / 待决 / 暂缓**：无阻塞；暂不公开发布至 PyPI，优先通过 Git 仓库（`pipx/pip install git+...`）与本机开发模式分发使用。
-- **下一步**：提交本次打包改造并结合实际业务项目试用反馈持续迭代模板与插件。
+- **阻塞 / 待决 / 暂缓**：无阻塞；暂不公开发布至 PyPI，优先通过 Git 仓库（`pip install git+...`）与本机开发模式分发使用。
+- **下一步**：完成 GitHub 首个 `v0.1.0` 发布准备（清理旧标签、补齐 wheel 安装 CI 冒烟）并结合试用反馈持续迭代。
 
 ## B2. 项目约定（按主题分组）
 - [U] 专名区分：本仓库自身（外层维护体系、`scripts/`、`tests/`、`ai_docs/` 及根自举副本）统一称**管理项目**；内层被维护与派生的 `template/` 与 `plugins/` 体系统一称**模板项目**，对话与文档中须严格区分，避免混淆。
@@ -108,8 +108,8 @@
 - **执行环境**：纯 Python 3.11+ 本机模式（`--no-docker`，无 `.docker/`），核心引擎与全部回归测试零第三方依赖；已安装自举插件 `changelog` 与 `agent-hooks`。
 - **常用命令**：
   - 开工快照与双基线体检：`python ai_src/lint.py --brief` | `python ai_src/lint.py` | `python template/ai_src/lint.py`
-  - 回归测试与插件列表：`python tests/test_template.py -v` | `python -m scripts.kit.cli plugin list`
-  - 自举同步与健康诊断：`python -m scripts.kit.cli check --dest .` | `python -m scripts.kit.cli upgrade --dest . --allow-dirty` | `python -m scripts.kit.cli doctor --dest .`
+  - 回归测试与插件列表：`python tests/test_template.py -v` | `python -m awkit plugin list`
+  - 自举同步与健康诊断：`python -m awkit check --dest .` | `python -m awkit upgrade --dest . --allow-dirty` | `python -m awkit doctor --dest .`
   - 外层日志记账与校验：`python ai_plugins/changelog/scripts/log_tool.py add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"` | `python ai_plugins/changelog/scripts/log_tool.py validate`
 
 ## B4. 注意事项与已知坑（≤ 8 条，根治了即删）

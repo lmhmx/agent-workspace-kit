@@ -21,8 +21,8 @@ jobs:
         run: python tests/test_template.py -v
       - name: Sanity-check awkit CLI and management-project sync
         run: |
-          python -m scripts.kit.cli plugin list
-          python -m scripts.kit.cli check --dest .
+          python -m awkit plugin list
+          python -m awkit check --dest .
       - name: Lint management and template baselines
         run: |
           python ai_src/lint.py
@@ -30,8 +30,81 @@ jobs:
       - name: Validate management changelog
         run: python ai_plugins/changelog/scripts/log_tool.py validate
 
+  package-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install built wheel into isolated venv and verify awkit end-to-end
+        shell: python
+        run: |
+          import json, os, subprocess, sys, tempfile, tomllib, venv
+          from pathlib import Path
+
+          repo = Path.cwd().resolve()
+          expected_ver = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_path = Path(tmp)
+              venv_dir = tmp_path / "venv"
+              venv.create(venv_dir, with_pip=True)
+              bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+              vpy = bin_dir / ("python.exe" if os.name == "nt" else "python")
+              awkit = bin_dir / ("awkit.exe" if os.name == "nt" else "awkit")
+
+              subprocess.run([str(vpy), "-m", "pip", "install", str(repo)], check=True)
+
+              ver_out = subprocess.run([str(awkit), "--version"], cwd=tmp, capture_output=True, text=True, check=True).stdout.strip()
+              assert expected_ver in ver_out, f"unexpected version: {ver_out!r} vs {expected_ver!r}"
+
+              plist = json.loads(
+                  subprocess.run([str(awkit), "plugin", "list", "--json"], cwd=tmp, capture_output=True, text=True, check=True).stdout
+              )
+              builtin_ids = sorted(p["id"] for p in plist["builtin"])
+              assert builtin_ids == ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"], builtin_ids
+
+              # Docker 模式 + 全部内置插件：验证 wheel 正确打包所有点文件与插件
+              demo_docker = tmp_path / "demo_docker"
+              subprocess.run(
+                  [str(awkit), "init", "--dest", str(demo_docker), "--name", "demo_docker", "--plugins", "all"],
+                  cwd=tmp,
+                  check=True,
+              )
+              for rel in (
+                  ".gitignore",
+                  "AGENTS.md",
+                  "README.md",
+                  ".docker/compose.yml",
+                  ".docker/Dockerfile",
+                  ".docker/Dockerfile.dockerignore",
+                  ".docker/base/Dockerfile.base",
+                  "ai_plugins/report-cn/docker/empty_fonts/.gitkeep",
+              ):
+                  assert (demo_docker / rel).is_file(), f"missing bundled file: {rel}"
+              subprocess.run([str(awkit), "check", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(vpy), str(demo_docker / "ai_src" / "lint.py"), "--only", "governance"], cwd=demo_docker, check=True)
+
+              # 本机无容器模式：验证 doctor 全绿
+              demo_host = tmp_path / "demo_host"
+              subprocess.run(
+                  [str(awkit), "init", "--dest", str(demo_host), "--name", "demo_host", "--no-docker", "--plugins", "changelog,agent-hooks"],
+                  cwd=tmp,
+                  check=True,
+              )
+              subprocess.run([str(awkit), "doctor", "--dest", str(demo_host)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "check", "--dest", str(demo_host)], cwd=tmp, check=True)
+
   docker-smoke:
     runs-on: ubuntu-latest
+    env:
+      APT_MIRROR: ""
+      PIP_INDEX_URL: ""
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
