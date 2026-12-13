@@ -60,11 +60,15 @@ jobs:
 
               subprocess.run([str(vpy), "-m", "pip", "install", str(repo)], check=True)
 
-              ver_out = subprocess.run([str(awkit), "--version"], cwd=tmp, capture_output=True, text=True, check=True).stdout.strip()
+              ver_out = subprocess.run(
+                  [str(awkit), "--version"], cwd=tmp, capture_output=True, text=True, encoding="utf-8", check=True
+              ).stdout.strip()
               assert expected_ver in ver_out, f"unexpected version: {ver_out!r} vs {expected_ver!r}"
 
               plist = json.loads(
-                  subprocess.run([str(awkit), "plugin", "list", "--json"], cwd=tmp, capture_output=True, text=True, check=True).stdout
+                  subprocess.run(
+                      [str(awkit), "plugin", "list", "--json"], cwd=tmp, capture_output=True, text=True, encoding="utf-8", check=True
+                  ).stdout
               )
               builtin_ids = sorted(p["id"] for p in plist["builtin"])
               assert builtin_ids == ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"], builtin_ids
