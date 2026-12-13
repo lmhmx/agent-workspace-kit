@@ -63,6 +63,7 @@ from .plugins import (
     apply_compose_plugin_blocks,
     apply_compose_plugins_include,
     inspect_plugins_health,
+    sync_plugin_dir_in_place,
     sync_project_plugins,
     validate_plugin_dir,
 )
@@ -786,13 +787,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
 
             if pp.mode == "update" and pp.upstream_dir is not None:
                 guard.snapshot_tree(dst_pdir)
-                if dst_pdir.exists():
-                    shutil.rmtree(dst_pdir)
-                shutil.copytree(
-                    pp.upstream_dir,
-                    dst_pdir,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-                )
+                sync_plugin_dir_in_place(pp.upstream_dir, dst_pdir)
                 if new_pdir.exists():
                     guard.snapshot_tree(new_pdir)
                     shutil.rmtree(new_pdir)

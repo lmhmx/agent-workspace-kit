@@ -490,12 +490,80 @@ def sync_project_plugins(dest: Path, *, kit_version: str | None = None) -> dict[
     }
 
 
-def _copy_plugin_dir(src_dir: Path, dst_dir: Path) -> None:
-    shutil.copytree(
-        src_dir,
-        dst_dir,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+def _iter_plugin_files(root: Path) -> dict[str, Path]:
+    """收集插件目录内所有有效文件（排除 __pycache__/pyc/pyo），返回 {rel_posix: abs_path}。"""
+    files: dict[str, Path] = {}
+    if not root.is_dir():
+        return files
+    for fp in root.rglob("*"):
+        if not fp.is_file() and not fp.is_symlink():
+            continue
+        rel_parts = fp.relative_to(root).parts
+        if "__pycache__" in rel_parts or fp.suffix.lower() in (".pyc", ".pyo"):
+            continue
+        files[fp.relative_to(root).as_posix()] = fp
+    return files
+
+
+def sync_plugin_dir_in_place(src_dir: Path, dst_dir: Path) -> None:
+    """按文件级增量同步插件目录：未改动文件原样保留（避免 Windows CRLF->LF 产生 Git 假改动），仅更新变更/新增文件并清理废弃项。"""
+    if not dst_dir.exists() or dst_dir.is_symlink() or not dst_dir.is_dir():
+        if dst_dir.is_symlink() or dst_dir.is_file():
+            dst_dir.unlink()
+        shutil.copytree(
+            src_dir,
+            dst_dir,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        )
+        return
+
+    src_files = _iter_plugin_files(src_dir)
+    dst_files = _iter_plugin_files(dst_dir)
+
+    # 1. 清理上游已删除的废弃文件（含已失效符号链接）
+    for rel, dst_fp in sorted(dst_files.items()):
+        if rel not in src_files:
+            dst_fp.unlink(missing_ok=True)
+
+    # 2. 清理上游不再存在的空目录（从深到浅，忽略 __pycache__ 后裁剪）
+    src_dirs: set[Path] = {dst_dir}
+    for rel in src_files:
+        cur = (dst_dir / Path(*rel.split("/"))).parent
+        while cur != dst_dir and dst_dir in cur.parents:
+            src_dirs.add(cur)
+            cur = cur.parent
+    existing_dirs = sorted(
+        (d for d in dst_dir.rglob("*") if d.is_dir() and not d.is_symlink()),
+        key=lambda p: len(p.parts),
+        reverse=True,
     )
+    for d in existing_dirs:
+        if d.name == "__pycache__":
+            shutil.rmtree(d, ignore_errors=True)
+            continue
+        if d not in src_dirs:
+            try:
+                if not any(d.iterdir()):
+                    d.rmdir()
+            except OSError:
+                pass
+
+    # 3. 按归一内容摘要比对：内容一致则跳过不触碰磁盘文件；否则原地写入
+    for rel, src_fp in sorted(src_files.items()):
+        dst_fp = dst_dir / Path(*rel.split("/"))
+        if dst_fp.exists() and not dst_fp.is_symlink() and dst_fp.is_file():
+            if common.sha256_file(src_fp) == common.sha256_file(dst_fp):
+                continue
+        if dst_fp.is_dir() and not dst_fp.is_symlink():
+            shutil.rmtree(dst_fp)
+        elif dst_fp.is_symlink():
+            dst_fp.unlink()
+        dst_fp.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_fp, dst_fp)
+
+
+def _copy_plugin_dir(src_dir: Path, dst_dir: Path) -> None:
+    sync_plugin_dir_in_place(src_dir, dst_dir)
 
 
 def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, dict[str, Any]]:
@@ -551,8 +619,6 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
         tx.snapshot_host_state(seed_rels=seed_rels)
 
         target_dir.parent.mkdir(parents=True, exist_ok=True)
-        if target_dir.exists():
-            shutil.rmtree(target_dir)
         _copy_plugin_dir(src_dir, target_dir)
 
         sync_res = sync_project_plugins(dest, kit_version=proj_kit_ver)

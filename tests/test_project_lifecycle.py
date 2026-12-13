@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import shutil
 import sys
@@ -1350,6 +1351,76 @@ class ProjectLifecycleTests(unittest.TestCase):
                 any("--sync-plugins" in w for w in doc_no_env["checks"]["env"]["warnings"]),
                 msg=doc_no_env["checks"]["env"],
             )
+
+    def test_plugin_upgrade_preserves_untouched_crlf_files_and_prunes_obsolete(self) -> None:
+        """文件级插件增量同步：未改动文件须保留原 CRLF 换行与 mtime，仅更新变更/新增文件并清理废弃项。"""
+        _ensure_scripts_on_path()
+        from awkit import plugins as aw_plugins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) 单元测试 sync_plugin_dir_in_place：保留未改动 CRLF 文件、更新改动文件、补齐新文件、清理废弃文件与空目录
+            src_plug = tmp_dir / "src_plug"
+            dst_plug = tmp_dir / "dst_plug"
+            (src_plug / "scripts").mkdir(parents=True)
+            (src_plug / "SKILL.md").write_bytes(b"# Skill\nline2\n")
+            (src_plug / "plugin.json").write_bytes(b'{"version": "0.2.0"}\n')
+            (src_plug / "scripts" / "new_tool.py").write_bytes(b"print('new')\n")
+
+            (dst_plug / "old_dir").mkdir(parents=True)
+            (dst_plug / "SKILL.md").write_bytes(b"# Skill\r\nline2\r\n")
+            (dst_plug / "plugin.json").write_bytes(b'{"version": "0.1.0"}\r\n')
+            (dst_plug / "old_dir" / "obsolete.txt").write_bytes(b"bye\r\n")
+
+            old_mtime = 1700000000.0
+            os.utime(dst_plug / "SKILL.md", (old_mtime, old_mtime))
+
+            aw_plugins.sync_plugin_dir_in_place(src_plug, dst_plug)
+
+            # 未改动文件必须保留原始 CRLF 字节与 mtime
+            self.assertEqual((dst_plug / "SKILL.md").read_bytes(), b"# Skill\r\nline2\r\n")
+            self.assertAlmostEqual((dst_plug / "SKILL.md").stat().st_mtime, old_mtime, delta=1.0)
+            # 变更文件已更新、新文件已写入、废弃文件与空目录已清理
+            self.assertEqual((dst_plug / "plugin.json").read_bytes(), b'{"version": "0.2.0"}\n')
+            self.assertTrue((dst_plug / "scripts" / "new_tool.py").is_file())
+            self.assertFalse((dst_plug / "old_dir").exists())
+            self.assertEqual(aw_plugins.sha256_dir(dst_plug), aw_plugins.sha256_dir(src_plug))
+
+            # 2) 端到端 awkit upgrade：模拟 Windows core.autocrlf=true 签出的 CRLF 插件在仅 plugin.json 变更时不触碰其余文件
+            proj = tmp_dir / "crlf_up_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "crlf_up_proj", "--no-docker", "--plugins", "sci-compute"]).returncode,
+                0,
+            )
+            pdir = proj / "ai_plugins" / "sci-compute"
+            skill_p = pdir / "SKILL.md"
+            req_p = pdir / "requirements.txt"
+            pj_p = pdir / "plugin.json"
+
+            # 将全部文本改为 CRLF，并模拟旧版 plugin.json（同步更新清单摘要以代表干净的旧基线）
+            for fp in (skill_p, req_p):
+                raw_lf = fp.read_text(encoding="utf-8").replace("\r\n", "\n")
+                fp.write_bytes(raw_lf.replace("\n", "\r\n").encode("utf-8"))
+                os.utime(fp, (old_mtime, old_mtime))
+            pj_data = json.loads(pj_p.read_text(encoding="utf-8"))
+            pj_data["version"] = "0.0.9"
+            pj_p.write_bytes((json.dumps(pj_data, ensure_ascii=False, indent=2) + "\n").replace("\n", "\r\n").encode("utf-8"))
+
+            manifest_p = proj / "ai_docs" / ".kit-manifest.json"
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+            manifest["plugins"]["sci-compute"]["version"] = "0.0.9"
+            manifest["plugins"]["sci-compute"]["digest"] = aw_plugins.sha256_dir(pdir)
+            manifest_p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+            up_res = _awkit(["upgrade", "--dest", str(proj)])
+            self.assertEqual(up_res.returncode, 0, msg=up_res.stdout + up_res.stderr)
+            self.assertIn(b"\r\n", skill_p.read_bytes())
+            self.assertIn(b"\r\n", req_p.read_bytes())
+            self.assertAlmostEqual(skill_p.stat().st_mtime, old_mtime, delta=1.0)
+            self.assertAlmostEqual(req_p.stat().st_mtime, old_mtime, delta=1.0)
+            self.assertEqual(json.loads(pj_p.read_text(encoding="utf-8"))["version"], aw_plugins.discover_builtin_plugins()["sci-compute"][1]["version"])
+            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
 
 
 if __name__ == "__main__":
