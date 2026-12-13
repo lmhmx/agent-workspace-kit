@@ -179,7 +179,7 @@
 ## D030
 
 - **日期**：2026-12-13
-- **决策**：将模板项目（`template/AGENTS.md`、`pyproject.toml`、5 个内置插件 `requires_kit: ">=1.0.0"`、`scripts/kit/` 脚手架与文档测试）及自举管理项目统一升级定版为正式首版 **`v1.0.0`**（Docker 基础镜像大版本保持独立标签 `:1` 不变）。
+- **决策**：将模板项目（`template/AGENTS.md`、`pyproject.toml`、5 个内置插件 `requires_kit: ">=1.0.0"`、`scripts/kit/` 脚手架与文档测试）及自举管理项目统一升级定版为正式首版 **`v1.0.0`**（Docker 基础镜像大版本保持独立标签 `:1` 不变；已被 D033 替代）。
 - **原因**：自包含插件契约 v1、统一单容器 `box`、人类维护 `.gitignore`、镜像标签三层解耦、`--no-docker` 本机模式与管理项目自举闭环均已成型并全量验证，正式迈入 1.0.0 稳定发布阶段。
 
 ## D031
@@ -193,3 +193,9 @@
 - **日期**：2026-12-13
 - **决策**：改造 `agent-workspace-kit` 为标准 Python wheel/sdist 可安装包：将核心引擎迁至顶层标准包 `awkit/`（`scripts/kit/` 保留向后兼容薄垫片），改用 `hatchling` 将 `template/` 与 `plugins/` 内置打包至 `awkit/_bundled/`；`awkit/common.py` 支持源码态与 wheel 态双模式路径解析及 `importlib.metadata` 版本回退；补充 MIT `LICENSE` 与完整包元数据（暂不启用公共 PyPI 自动发布流水线，优先经 Git 仓库直接安装分发）。
 - **原因**：同时原生支持跨机 `pipx/pip install git+...`（兼容私有/公开仓库）、离线 wheel 安装与本地 `pipx/pip install -e .` 可编辑开发模式，避免污染 `site-packages/scripts/` 并 100% 保留原有调用入口向后兼容。
+
+## D033
+
+- **日期**：2026-12-13
+- **决策**：按用户决策将整套 `agent-workspace-kit`（`pyproject.toml` 唯一版本真源、5 个内置插件 `version` 与 `requires_kit: ">=0.1.0"` 及管理项目自举基线）统一切回 `0.1.0`（替代 D030 的 `1.0.0` 编号），并消除回归测试中对 `>=1.0.0` 的硬编码假设；Docker 基础镜像大版本 `:1` 独立不变。
+- **原因**：当前体系仍处于早期实战打磨阶段，采用 `0.1.0` 起步更贴合真实成熟度与语义化版本预期，便于按需小步演进。

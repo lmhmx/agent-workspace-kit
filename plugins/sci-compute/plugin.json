@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "sci-compute",
   "name": "科学计算与科研绘图",
-  "version": "1.0.0",
-  "requires_kit": ">=1.0.0",
+  "version": "0.1.0",
+  "requires_kit": ">=0.1.0",
   "description": "科学计算、数据分析与科研绘图插件（自动装配 NumPy/SciPy/Pandas/Matplotlib 等容器依赖及同源绘图规范）",
   "activation": {
     "when": "开展数值计算、仿真实验、数据分析或绘制 300 DPI 科研图表时激活。Use when running scientific computing, numerical simulations, data analysis, or plotting publication-grade figures.",

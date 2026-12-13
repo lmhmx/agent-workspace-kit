@@ -717,7 +717,7 @@ class GovernanceTests(unittest.TestCase):
                             "id": pid,
                             "name": pid,
                             "version": "1.0.0",
-                            "requires_kit": ">=1.0.0",
+                            "requires_kit": ">=0.1.0",
                             "description": "isolation test",
                             "activation": {"when": "test", "skill": "SKILL.md"},
                             "contributions": {
@@ -1073,7 +1073,7 @@ class GovernanceTests(unittest.TestCase):
                         "id": "conflict-cuda",
                         "name": "Conflict CUDA",
                         "version": "1.0.0",
-                        "requires_kit": ">=1.0.0",
+                        "requires_kit": ">=0.1.0",
                         "description": "conflicting base_image and check name",
                         "activation": {"when": "test conflict", "skill": "SKILL.md"},
                         "contributions": {
@@ -1155,7 +1155,7 @@ class GovernanceTests(unittest.TestCase):
                 "id": "a-no-fallback",
                 "name": "No Fallback Fonts",
                 "version": "1.0.0",
-                "requires_kit": ">=1.0.0",
+                "requires_kit": ">=0.1.0",
                 "description": "missing empty_fonts_dir",
                 "activation": {"when": "test", "skill": "SKILL.md"},
                 "contributions": {"docker": {"needs_host_fonts": True}},
@@ -1188,7 +1188,7 @@ class GovernanceTests(unittest.TestCase):
                         "id": "dot-skill",
                         "name": "Dot Skill",
                         "version": "1.0.0",
-                        "requires_kit": ">=1.0.0",
+                        "requires_kit": ">=0.1.0",
                         "description": "dot-prefixed skill path",
                         "activation": {"when": "测试点前缀技能路径", "skill": "./.hidden/SKILL.md"},
                     }

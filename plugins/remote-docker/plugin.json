@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "remote-docker",
   "name": "远程服务器 Docker 原位协作",
-  "version": "1.0.0",
-  "requires_kit": ">=1.0.0",
+  "version": "0.1.0",
+  "requires_kit": ">=0.1.0",
   "description": "远程 Linux 服务器 Docker 原位执行与护栏插件（经 ~/.ssh/config 别名直连原位操作，零整仓同步、禁全局 docker context 切换）",
   "activation": {
     "when": "当项目文件与 Docker 均位于远程 Linux 服务器（含直接登录服务器工作区，或本地 AI 会话跨机经 SSH 原位操作远程 Docker / GPU 容器与长任务）时激活；禁止整仓复制同步与全局 docker context use。",

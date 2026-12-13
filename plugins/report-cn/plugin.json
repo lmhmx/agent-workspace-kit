@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "report-cn",
   "name": "中文技术报告与演示文稿",
-  "version": "1.0.0",
-  "requires_kit": ">=1.0.0",
+  "version": "0.1.0",
+  "requires_kit": ">=0.1.0",
   "description": "中文技术报告、学术论文与演示文稿（LaTeX/Word/PPT/PDF）交付与去 AI 化自检插件",
   "activation": {
     "when": "撰写、润色、转换、质检或视觉抽检中文技术报告、学术论文、LaTeX、Word (.docx)、PowerPoint (.pptx)、PDF 及 OOXML/OMML 公式时触发 (Trigger for Chinese technical reports, academic papers, LaTeX/Word/PPT/PDF deliverables, OOXML/OMML formulas, and visual preview).",

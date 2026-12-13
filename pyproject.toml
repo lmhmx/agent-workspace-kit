@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-workspace-kit"
-version = "1.0.1"
+version = "0.1.0"
 description = "Zero-dependency template engine and CLI (awkit) for AI-native containerized and host project workspaces"
 readme = "README.md"
 license = "MIT"
@@ -24,7 +24,7 @@ keywords = [
   "scaffolding",
 ]
 classifiers = [
-  "Development Status :: 5 - Production/Stable",
+  "Development Status :: 4 - Beta",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Intended Audience :: Science/Research",

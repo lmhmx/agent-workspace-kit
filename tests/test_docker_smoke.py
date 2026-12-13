@@ -90,7 +90,7 @@ class DockerSmokeTests(unittest.TestCase):
                         "id": "tiny-dep",
                         "name": "Tiny Dep",
                         "version": "1.0.0",
-                        "requires_kit": ">=1.0.0",
+                        "requires_kit": ">=0.1.0",
                         "description": "smoke test plugin dependency",
                         "activation": {"when": "Docker smoke dep check.", "skill": "SKILL.md"},
                         "contributions": {"docker": {"requirements_file": "requirements.txt"}},
