@@ -187,3 +187,9 @@
 - **日期**：2026-12-13
 - **决策**：确立四层独立版本与模板版本号单一真源（SSOT）：`scripts/kit/common.py:parse_kit_version()` 改为直接从 `pyproject.toml` 读取 `project.version`；`template/AGENTS.md` 文首改用 `v{{KIT_VERSION}}`（派生/升级自动注入）并移除 `KIT:PART-A BEGIN` 版本后缀；清除源码 docstring、说明文档与回归测试中的模板版本号硬编码，并按新机制发补丁版 `1.0.1` 验证单点改版。
 - **原因**：消除升一个小版本牵连修改数十个源码注释、文档与测试的反模式，让未改动文件仅由 Git 与清单 SHA-256 摘要按需同步，各插件、契约与镜像 `:1` 真正独立演进。
+
+## D032
+
+- **日期**：2026-12-13
+- **决策**：改造 `agent-workspace-kit` 为标准 Python wheel/sdist 可安装包：将核心引擎迁至顶层标准包 `awkit/`（`scripts/kit/` 保留向后兼容薄垫片），改用 `hatchling` 将 `template/` 与 `plugins/` 内置打包至 `awkit/_bundled/`；`awkit/common.py` 支持源码态与 wheel 态双模式路径解析及 `importlib.metadata` 版本回退；补充 MIT `LICENSE` 与完整包元数据（暂不启用公共 PyPI 自动发布流水线，优先经 Git 仓库直接安装分发）。
+- **原因**：同时原生支持跨机 `pipx/pip install git+...`（兼容私有/公开仓库）、离线 wheel 安装与本地 `pipx/pip install -e .` 可编辑开发模式，避免污染 `site-packages/scripts/` 并 100% 保留原有调用入口向后兼容。

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""声明式模板版本迁移表框架（按需增量扩展）。"""
+"""向后兼容薄垫片：委托 `awkit.migrations`。"""
 from __future__ import annotations
 
-from typing import Callable
+import sys
 
-# 声明式有序版本迁移表：(目标语义版本, 迁移 ID, 规划函数, 执行函数)
-MIGRATIONS: list[tuple[tuple[int, int, int], str, Callable[..., dict], Callable[..., str]]] = []
+from awkit import migrations as _target
 
+for _k, _v in vars(_target).items():
+    if not (_k.startswith("__") and _k.endswith("__")):
+        globals()[_k] = _v
 
-def all_migration_ids() -> list[str]:
-    """返回声明式迁移表中的全部迁移 ID（用于新派生项目的 applied_migrations）。"""
-    return [mig_id for _, mig_id, _, _ in MIGRATIONS]
+if __name__ != "__main__" and __name__ in sys.modules:
+    sys.modules[__name__] = _target

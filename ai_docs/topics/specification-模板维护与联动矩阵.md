@@ -35,7 +35,7 @@
 | `plugins/report-cn/checks/terms/general.json` 或写作规范 | `plugins/report-cn/specs/specification-*.md`、`plugins/report-cn/checks/_doc_common.py`、`tests/test_report_cn.py` |
 | `pyproject.toml` 模板版本号（唯一真源） | 无需手改源码注释、文档或测试；直接运行 `awkit upgrade --dest . --allow-dirty` 同步管理项目自举清单与 `AGENTS.md` 文首即可 |
 | Docker 基础镜像大版本标签（如 `:1` → `:2`） | `template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/`、`plugins/*/plugin.json`、`scripts/kit/common.py`、`template/ai_src/lint_checks/_plugin_runtime.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |
-| `scripts/kit/`、`pyproject.toml` 或兼容垫片 | `scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`.github/workflows/ci.yml`、外层 `AGENTS.md` / `README.md`、`tests/test_project_lifecycle.py` |
+| `awkit/`、`pyproject.toml` 或兼容垫片 | `scripts/kit/`、`scripts/kit_common.py`、`scripts/create_project.py`、`scripts/upgrade_project.py`、`.github/workflows/ci.yml`、外层 `AGENTS.md` / `README.md`、`tests/test_project_lifecycle.py` |
 | `template/ai_src/` 或 `plugins/*/scripts/` 工具增删或 CLI 变更 | `template/ai_src/TOOLS.md`、`plugins/*/plugin.json`、外层 `AGENTS.md` / `README.md`、`template/README.md`、`tests/` 对应测试模块 |
 
 ## 3. 版本粒度约定（四层独立单一真源）

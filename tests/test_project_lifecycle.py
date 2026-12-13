@@ -651,14 +651,40 @@ class ProjectLifecycleTests(unittest.TestCase):
     def test_awkit_cli_and_pyproject(self) -> None:
         tpl_ver, _ = _tpl_version_and_series()
 
-        # 1) pyproject.toml 唯一版本真源与零依赖校验
+        # 1) pyproject.toml 唯一版本真源、零依赖与标准 wheel 打包配置校验
         pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(pp["build-system"]["build-backend"], "hatchling.build")
         self.assertEqual(pp["project"]["name"], "agent-workspace-kit")
         self.assertEqual(pp["project"]["version"], tpl_ver)
+        self.assertEqual(pp["project"]["license"], "MIT")
         self.assertEqual(pp["project"]["requires-python"], ">=3.11")
         self.assertEqual(pp["project"]["dependencies"], [])
-        self.assertEqual(pp["project"]["scripts"]["awkit"], "scripts.kit.cli:main")
-        self.assertEqual(pp["project"]["scripts"]["agent-workspace-kit"], "scripts.kit.cli:main")
+        self.assertEqual(pp["project"]["scripts"]["awkit"], "awkit.cli:main")
+        self.assertEqual(pp["project"]["scripts"]["agent-workspace-kit"], "awkit.cli:main")
+        self.assertTrue((REPO_ROOT / "LICENSE").is_file())
+        wheel_cfg = pp["tool"]["hatch"]["build"]["targets"]["wheel"]
+        self.assertEqual(wheel_cfg["packages"], ["awkit"])
+        self.assertEqual(wheel_cfg["force-include"]["template"], "awkit/_bundled/template")
+        self.assertEqual(wheel_cfg["force-include"]["plugins"], "awkit/_bundled/plugins")
+
+        # 1b) 双模式路径解析与 wheel 安装态 importlib.metadata 版本回退校验
+        _ensure_scripts_on_path()
+        from scripts.kit import common as pkg_common
+
+        with tempfile.TemporaryDirectory() as pkg_tmp:
+            fake_pkg = Path(pkg_tmp) / "site-packages" / "awkit"
+            (fake_pkg / "_bundled" / "template").mkdir(parents=True)
+            (fake_pkg / "_bundled" / "plugins").mkdir(parents=True)
+            r_root, r_tpl, r_plug = pkg_common._resolve_kit_roots(fake_pkg)
+            self.assertEqual(r_root, (fake_pkg / "_bundled").resolve())
+            self.assertEqual(r_tpl, (fake_pkg / "_bundled" / "template").resolve())
+            self.assertEqual(r_plug, (fake_pkg / "_bundled" / "plugins").resolve())
+
+            with (
+                mock.patch.object(pkg_common, "REPO_ROOT", fake_pkg / "_bundled"),
+                mock.patch.object(pkg_common.importlib.metadata, "version", return_value="9.8.7"),
+            ):
+                self.assertEqual(pkg_common.parse_kit_version(), "9.8.7")
 
         # 2) --version 与 plugin list
         ver_res = _awkit(["--version"])
@@ -940,7 +966,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(_awkit(["upgrade", "--dest", str(leg_proj), "--check"]).returncode, 0)
 
             # 2) creator.py 通用支持第三方插件 base_image + compose_file（不硬编码 report-cn / report-base）
-            creator_src = (REPO_ROOT / "scripts" / "kit" / "creator.py").read_text(encoding="utf-8")
+            creator_src = (REPO_ROOT / "awkit" / "creator.py").read_text(encoding="utf-8")
             self.assertNotIn("report-base", creator_src)
             self.assertNotIn("common-ai-report", creator_src)
 

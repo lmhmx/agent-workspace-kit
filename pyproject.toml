@@ -1,20 +1,75 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "agent-workspace-kit"
 version = "1.0.1"
-description = "Template engine and CLI for AI-native containerized project workspaces"
+description = "Zero-dependency template engine and CLI (awkit) for AI-native containerized and host project workspaces"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [
+  { name = "lmhmx" },
+]
+keywords = [
+  "ai",
+  "agent",
+  "agents-md",
+  "workspace",
+  "template",
+  "docker",
+  "cli",
+  "scaffolding",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Build Tools",
+  "Topic :: Software Development :: Code Generators",
+  "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = []
 
-[project.scripts]
-awkit = "scripts.kit.cli:main"
-agent-workspace-kit = "scripts.kit.cli:main"
+[project.urls]
+Homepage = "https://github.com/lmhmx/agent-workspace-kit"
+Repository = "https://github.com/lmhmx/agent-workspace-kit"
+Issues = "https://github.com/lmhmx/agent-workspace-kit/issues"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["scripts", "scripts.*"]
-namespaces = true
+[project.scripts]
+awkit = "awkit.cli:main"
+agent-workspace-kit = "awkit.cli:main"
+
+[tool.hatch.build]
+exclude = [
+  "**/__pycache__",
+  "**/*.pyc",
+  "**/*.pyo",
+  "template/.docker/.env",
+]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/LICENSE",
+  "/README.md",
+  "/PLUGIN_CONTRACT.md",
+  "/pyproject.toml",
+  "/awkit",
+  "/template",
+  "/plugins",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["awkit"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"template" = "awkit/_bundled/template"
+"plugins" = "awkit/_bundled/plugins"

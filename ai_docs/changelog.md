@@ -29,6 +29,7 @@
 - [M][#arch][#tools][refine] 2026-12-13 00:21 · Antigravity · agent-hooks 移除默认 IDE 播种，改为 install-client 按需接线并清理管理项目 .claude/.cursor（refs: D029）
 - [M][#arch][#rules][deliver] 2026-12-13 00:48 · Antigravity · 模板项目与管理项目统一升级定版为正式首版 v1.0.0（镜像大版本保持独立 :1）（refs: D030）
 - [M][#arch][#tools][refine] 2026-12-13 01:03 · Antigravity · 确立 pyproject.toml 唯一版本真源并清除文档/代码/测试版本硬编码，发布 v1.0.1（refs: D031）
+- [M][#tools][#docs][feat] 2026-12-13 16:08 · Antigravity · 改造为标准 wheel/sdist 可安装包（awkit 顶层包 + 内置 template/plugins，支持 git+https/ssh 直接安装）（refs: D032）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -48,4 +49,4 @@
 - [C][#arch][#docker][refine] 2026-12-12 00:12 · Antigravity · 完善 v0.5.0：补齐镜像构建顺序与镜像源透传、compose.override.yml、worktree .env 同步及 v0.4 真实升级修复（refs: D016）
 - [C][#tools][#tests][fix] 2026-12-11 20:56 · Antigravity · 二轮架构加固：插件加载隔离、点路径与目录交集、升级冲突自愈及 docx 审计/幂等修复
 
-> 统计：总计 58 条（M=23, C=35）。
+> 统计：总计 59 条（M=24, C=35）。

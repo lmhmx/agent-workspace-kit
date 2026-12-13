@@ -78,24 +78,22 @@
 .
 ├── AGENTS.md                     # 管理项目协作规范（自举 Part A 🔒 + Part B ✏️，联动矩阵下沉至专题）
 ├── README.md                     # 体系总览、插件体系、CLI 与维护流程
+├── LICENSE                       # MIT 开源许可证
 ├── PLUGIN_CONTRACT.md            # Plugin Contract v1 契约与第三方插件开发指南
-├── pyproject.toml                # 零依赖包元数据与模板版本号唯一真源（暴露 awkit / agent-workspace-kit CLI）
+├── pyproject.toml                # 零依赖 Hatchling 打包配置与模板版本号唯一真源（安装为 awkit 包，暴露 awkit CLI）
 ├── ai_docs/                      # 管理项目演进记忆（decisions.md / topics/ / lint_config.json / .kit-manifest.json / 日志）
 ├── ai_src/                       # 管理项目本机自举治理脚本副本（由 awkit upgrade --dest . 同步）
 ├── ai_plugins/                   # 管理项目本机自举已装插件（agent-hooks / changelog）
 ├── .agents/skills/               # 自动同步的插件技能薄存根
-├── scripts/
-│   ├── kit/                      # 纯标准库模板核心引擎包
-│   │   ├── common.py             # 清单 (schema v2)、目录摘要 sha256_dir、compose 归一哈希、环境与桥接辅助
-│   │   ├── plugins.py            # 插件目录管理、启停与脚手架引擎（单源复用 template _plugin_runtime.py）
-│   │   ├── migrations.py         # 声明式有序版本迁移框架（按需增量扩展）
-│   │   ├── creator.py            # 从 template/ + plugins/ 派生新业务项目的核心实现
-│   │   ├── upgrade_support.py    # 升级数据结构、存量反推、Unified Diff 渲染与异常自动回滚守卫
-│   │   ├── upgrader.py           # Plan-Apply 单一真源升级、内置插件更新、本地插件保留引擎
-│   │   └── cli.py                # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/plugin list|new|add|remove|validate|sync）
-│   ├── kit_common.py             # 向后兼容薄垫片（重导出 scripts.kit.common）
-│   ├── create_project.py         # 向后兼容直接执行入口（委托 scripts.kit.creator）
-│   └── upgrade_project.py        # 向后兼容直接执行入口（委托 scripts.kit.upgrader）
+├── awkit/                        # 纯标准库模板核心引擎包（支持 git+https/ssh 直接安装与 python -m awkit）
+│   ├── common.py                 # 清单 (schema v2)、目录摘要 sha256_dir、compose 归一哈希、源码/wheel 双模式路径与版本解析
+│   ├── plugins.py                # 插件目录管理、启停与脚手架引擎（单源复用 template _plugin_runtime.py）
+│   ├── migrations.py             # 声明式有序版本迁移框架（按需增量扩展）
+│   ├── creator.py                # 从 template/ + plugins/ 派生新业务项目的核心实现
+│   ├── upgrade_support.py        # 升级数据结构、存量反推、Unified Diff 渲染与异常自动回滚守卫
+│   ├── upgrader.py               # Plan-Apply 单一真源升级、内置插件更新、本地插件保留引擎
+│   └── cli.py                    # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/plugin list|new|add|remove|validate|sync）
+├── scripts/                      # 向后兼容薄垫片（scripts/kit/*、kit_common.py、create_project.py、upgrade_project.py 委托 awkit）
 ├── tests/
 │   ├── _helpers.py               # 回归测试共享常量与辅助函数
 │   ├── test_governance.py        # 外层治理、模板基线、lint.py、check_governance、插件同步与 Skills 测试
@@ -121,12 +119,17 @@
 
 ## 快速上手：`awkit` CLI 与插件管理
 
-支持免安装直接运行 `python -m scripts.kit.cli ...`，也可通过 `pipx` 可编辑安装一次后在任意项目目录直用 `awkit`：
+`agent-workspace-kit` 采用纯 Python 3.11+ 标准库实现（零运行时依赖），安装后的 wheel 会内置打包 `template/` 与 `plugins/` 并对外暴露 `awkit` 命令（不向 `site-packages` 暴露顶层 `scripts/`）。可按场景任选以下安装方式：
+
+- **方式 A（推荐，直接从 Git 仓库安装）**：无需手动 clone 整仓，换新电脑一行即可全局装好 `awkit`（也可用 `pip install --user ...` 替代 `pipx`）：
+  - 公开仓库：`pipx install git+https://github.com/lmhmx/agent-workspace-kit.git`
+  - 私有仓库（SSH）：`pipx install git+ssh://git@github.com/lmhmx/agent-workspace-kit.git`
+  - 后续升级：`pipx upgrade agent-workspace-kit`
+- **方式 B（本地源码开发 / 免安装）**：
+  - 本地可编辑安装：`pipx install -e .`（或 `pip install -e .`），修改 `template/` 与 `plugins/` 即时生效；
+  - 零安装直跑：在仓库根目录执行 `python -m awkit ...`（向后兼容 `python -m scripts.kit.cli ...`）。
 
 ```powershell
-# 可选：全局安装零依赖短命令（需 Python >= 3.11）
-pipx install -e .
-
 # 1. 查看内置可用插件（支持 --json；若在派生项目内同时展示已安装列表）
 awkit plugin list
 # 或免安装直跑：python -m scripts.kit.cli plugin list
@@ -189,3 +192,7 @@ python ai_plugins/changelog/scripts/log_tool.py add --tool <工具名> -l C -a r
 # 4. 校验管理项目日志一致性
 python ai_plugins/changelog/scripts/log_tool.py validate
 ```
+
+### 本地构建与安装验证（可选）
+
+- 如需离线导出可移植 `.whl` 安装包并在其他机器安装，可运行 `python -m build`（需 `build`）生成内含 `awkit/_bundled/{template,plugins}` 的纯 Python wheel，再通过 `pipx install dist/agent_workspace_kit-*.whl` 安装。
