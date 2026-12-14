@@ -37,6 +37,14 @@ build/
 *.swp
 *.swo
 .idea/
+*.xdv
+*.bcf
+*.run.xml
+*.lof
+*.lot
+*.nav
+*.snm
+*.vrb
 
 # 科学计算中间数据与 Notebook 缓存
 *.npy

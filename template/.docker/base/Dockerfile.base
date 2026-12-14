@@ -50,6 +50,10 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     fi && \
     rm -f /tmp/requirements.base.*
 
+# Enable colored interactive bash prompt, ls/grep aliases, and ignore Windows bind-mount filemode noise
+RUN git config --system core.filemode false && \
+    printf '\n# kit: colored interactive bash prompt & aliases (works when HOME=/tmp)\nif [ -n "${PS1:-}" ]; then\n  export TERM="${TERM:-xterm-256color}"\n  PS1=\047\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ \047\n  alias ls="ls --color=auto"\n  alias ll="ls -alF --color=auto"\n  alias grep="grep --color=auto"\nfi\n' >> /etc/bash.bashrc
+
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/kit-entrypoint.sh"]
 CMD ["sleep", "infinity"]

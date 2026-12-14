@@ -218,6 +218,7 @@ class GovernanceTests(unittest.TestCase):
         self.assertIn("context: ./base", tpl_compose)
         self.assertIn("\n  box:\n", tpl_compose)
         box_sec = tpl_compose.split("\n  box:\n", 1)[1]
+        self.assertIn("hostname: ${COMPOSE_PROJECT_NAME:-{{PROJECT_NAME}}}", box_sec)
         self.assertIn("context: ..", box_sec)
         self.assertIn("dockerfile: .docker/Dockerfile", box_sec)
         self.assertIn("..:/workspace", box_sec)
@@ -297,6 +298,10 @@ class GovernanceTests(unittest.TestCase):
         ep_fonts_txt = (PLUGINS_DIR / "report-cn" / "docker" / "entrypoint-fonts.sh").read_text(encoding="utf-8")
         self.assertIn("fc-cache /usr/local/share/fonts/hostfonts", ep_fonts_txt)
         self.assertIsNone(re.search(r"fc-cache\s+[^\n]*-[A-Za-z]*f", ep_fonts_txt), msg=ep_fonts_txt)
+
+        base_df_txt = (TEMPLATE_DIR / ".docker" / "base" / "Dockerfile.base").read_text(encoding="utf-8")
+        self.assertIn("git config --system core.filemode false", base_df_txt)
+        self.assertIn("/etc/bash.bashrc", base_df_txt)
 
         dockerfiles = (
             TEMPLATE_DIR / ".docker" / "base" / "Dockerfile.base",

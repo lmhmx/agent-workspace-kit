@@ -15,6 +15,7 @@ services:
     image: common-ai-base:1
 
   box:
+    hostname: ${COMPOSE_PROJECT_NAME:-{{PROJECT_NAME}}}
     build:
       context: ..
       dockerfile: .docker/Dockerfile

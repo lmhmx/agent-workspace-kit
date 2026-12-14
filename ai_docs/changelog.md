@@ -34,6 +34,8 @@
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#docker][#tests][refine] 2026-12-14 14:41 · Antigravity · Dockerfile.base 新增系统级 core.filemode=false 与彩色交互式 bash 提示符及 ls/grep 配色
+- [C][#docker][#tests][refine] 2026-12-14 12:03 · Antigravity · 为 template/.docker/compose.yml 的 box 服务显式配置 hostname，避免容器终端显示随机哈希
 - [C][#tools][#tests][fix] 2026-12-13 17:39 · Antigravity · 插件升级改为文件级增量同步，保留未改动文件原换行与时间戳以消除 Windows Git 假改动
 - [C][#docs][#tests][refine] 2026-12-13 16:52 · Antigravity · 完成 v0.1.0 公开前打磨：修复插件契约版本示例、统一 pip/awkit 文档并新增 CI wheel 安装冒烟
 - [C][#docs][#tools][refine] 2026-12-12 23:46 · Antigravity · 拆分全仓过长单行文档为多级列表，并修复 --no-docker B1 与缺 .docker/.env 诊断（refs: D027）
@@ -47,7 +49,5 @@
 - [C][#rules][#docker][refine] 2026-12-12 19:14 · Antigravity · 解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example（refs: D022）
 - [C][#docker][#tools][feat] 2026-12-12 18:08 · Antigravity · 新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker（refs: D021）
 - [C][#arch][#tools][refine] 2026-12-12 17:44 · Antigravity · v0.6.0 精修：3文件干净根目录(.docker/)、底座 hook_bus、单源 _plugin_runtime 与 plugin new 脚手架（refs: D020）
-- [C][#arch][#tools][refine] 2026-12-12 01:38 · Antigravity · 完善 v0.5.0：BuildKit 缓存挂载、report-cn Skill、--devcontainer、有序迁移表与全仓审计修复（refs: D017）
-- [C][#arch][#rules][refine] 2026-12-12 00:55 · Antigravity · 吸收标杆实践：精简 AGENTS.md 至96行、--brief 近期提交与嵌套校验、compose 进程安全基线、upgrade --diff/--check 与 .worktreeinclude（refs: D016）
 
-> 统计：总计 62 条（M=25, C=37）。
+> 统计：总计 64 条（M=25, C=39）。
