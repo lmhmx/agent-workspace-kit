@@ -302,6 +302,7 @@ class GovernanceTests(unittest.TestCase):
         base_df_txt = (TEMPLATE_DIR / ".docker" / "base" / "Dockerfile.base").read_text(encoding="utf-8")
         self.assertIn("git config --system core.filemode false", base_df_txt)
         self.assertIn("/etc/bash.bashrc", base_df_txt)
+        self.assertRegex(base_df_txt, r"(?m)^\s+vim(?:\s+\\)?$")
 
         dockerfiles = (
             TEMPLATE_DIR / ".docker" / "base" / "Dockerfile.base",

@@ -24,7 +24,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,t
     git \
     curl \
     ca-certificates \
-    openssh-client
+    openssh-client \
+    vim
 
 # Allow Git operations on bind-mounted /workspace without dubious ownership errors
 RUN git config --system safe.directory '*'
