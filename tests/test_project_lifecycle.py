@@ -1513,6 +1513,59 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(lint_after.returncode, 0, msg=lint_after.stdout + lint_after.stderr)
             self.assertTrue(json.loads(lint_after.stdout)["ok"])
 
+    def test_wheel_direct_url_fallback_and_ai_friendly_help(self) -> None:
+        """wheel 态无 .git 时通过 PEP 610 direct_url.json 解析 commit/source，并校验 --help 场景速查与示例。"""
+        from unittest import mock
+
+        _ensure_scripts_on_path()
+        from awkit import common as aw_common
+
+        class _FakeDist:
+            def __init__(self, payload: str | None) -> None:
+                self._payload = payload
+
+            def read_text(self, name: str) -> str | None:
+                return self._payload if name == "direct_url.json" else None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp) / "bundled_no_git"
+            fake_root.mkdir()
+            valid_direct_url = json.dumps(
+                {
+                    "url": "https://user:secret_tok@github.com/lmhmx/agent-workspace-kit.git",
+                    "vcs_info": {"vcs": "git", "commit_id": "2A898004f85b6faaa6f325d81dd9964cdac96370"},
+                }
+            )
+            with mock.patch.object(aw_common, "REPO_ROOT", fake_root), mock.patch.object(
+                aw_common.importlib.metadata, "distribution", return_value=_FakeDist(valid_direct_url)
+            ):
+                self.assertEqual(aw_common.get_kit_commit(), "2a89800")
+                self.assertEqual(aw_common.get_kit_source(), "https://github.com/lmhmx/agent-workspace-kit.git")
+
+            with mock.patch.object(aw_common, "REPO_ROOT", fake_root), mock.patch.object(
+                aw_common.importlib.metadata, "distribution", return_value=_FakeDist("{bad json")
+            ):
+                self.assertEqual(aw_common.get_kit_commit(), "unknown")
+                self.assertEqual(aw_common.get_kit_source(), "")
+
+        top_help = _awkit(["--help"])
+        self.assertEqual(top_help.returncode, 0, msg=top_help.stdout + top_help.stderr)
+        self.assertIn("常见场景速查", top_help.stdout)
+        self.assertIn("awkit plugin list", top_help.stdout)
+        self.assertIn("--archive-existing", top_help.stdout)
+        self.assertIn("--adopt", top_help.stdout)
+        self.assertIn("lint.py --sync-plugins", top_help.stdout)
+
+        init_help = _awkit(["init", "--help"])
+        self.assertEqual(init_help.returncode, 0, msg=init_help.stdout + init_help.stderr)
+        self.assertIn("awkit init --dest", init_help.stdout)
+        self.assertNotIn("scripts/create_project.py", init_help.stdout)
+
+        up_help = _awkit(["upgrade", "--help"])
+        self.assertEqual(up_help.returncode, 0, msg=up_help.stdout + up_help.stderr)
+        self.assertIn("awkit upgrade --dest", up_help.stdout)
+        self.assertNotIn("scripts/upgrade_project.py", up_help.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

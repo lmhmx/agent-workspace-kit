@@ -1167,14 +1167,31 @@ def _cmd_plugin(argv: list[str]) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    epilog = (
+        "常见场景速查（人类与 AI 通用）：\n"
+        "  1. 查看所有内置插件 ID 与简介：\n"
+        "       awkit plugin list\n"
+        "  2. 新建项目（若目录已有旧文件需先归档至 legacy/，追加 --archive-existing；纯本机免容器追加 --no-docker）：\n"
+        "       awkit init --dest <目录> --name <项目名> --plugins <逗号分隔ID|all|none> [--archive-existing] [--no-docker]\n"
+        "  3. 存量目录原地接管（不挪动原有文件）或平滑升级基线：\n"
+        "       awkit upgrade --dest <目录> --adopt [--docker]\n"
+        "       awkit plugin add <插件ID> --dest <目录>\n"
+        "  4. 应用模板后的标准下一步（进入目标项目根目录执行）：\n"
+        "       python ai_src/lint.py --sync-plugins   # 生成本机 .docker/.env 并打印定制 Docker 一行启动命令\n"
+        "       python ai_src/lint.py --brief          # 查看开工快照与已安装插件路由\n"
+        "\n"
+        "提示：各子命令均支持 --help 与 --dry-run（预演不落盘）。"
+    )
     ap = argparse.ArgumentParser(
         prog="awkit",
         description="Agent Workspace Kit 统一短命令 CLI（派生、升级、同步检查、跨项目扫描、健康诊断与插件管理）",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("-V", "--version", action="store_true", help="显示当前模板基线版本与提交号")
     sub = ap.add_subparsers(dest="command", metavar="<command>")
-    sub.add_parser("init", add_help=False, help="派生新业务项目（等价于 scripts/create_project.py）")
-    sub.add_parser("upgrade", add_help=False, help="升级派生项目模板基线与内置插件（--dest 默认 .）")
+    sub.add_parser("init", add_help=False, help="派生新业务项目（支持 --plugins / --no-docker / --archive-existing）")
+    sub.add_parser("upgrade", add_help=False, help="升级派生项目模板基线、接管存量目录（--adopt）或补装 Docker（--docker）")
     sub.add_parser("check", add_help=False, help="检查项目与模板基线同步状态（--dest 默认 .）")
     sub.add_parser("scan", add_help=False, help="递归扫描目录下的派生项目并汇总同步状态")
     sub.add_parser("doctor", add_help=False, help="综合项目健康检查（清单/插件/治理/Git/Docker/.docker/.env）")

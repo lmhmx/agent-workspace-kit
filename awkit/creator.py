@@ -3,11 +3,11 @@
 """从 template/ 与可选 plugins/ 一键派生新业务项目的生成器（零第三方依赖）。
 
 用法示例：
-    python scripts/create_project.py --list-plugins
-    python scripts/create_project.py --dest ../my_proj --name my_proj
-    python scripts/create_project.py --dest ../my_proj --name my_proj --plugins none
-    python scripts/create_project.py --dest ../my_proj --name my_proj --plugins sci-compute,report-cn --title "科研报告项目"
-    python scripts/create_project.py --dest ../my_proj --name my_proj --plugins ./my-local-plugin --bridges claude
+    awkit init --list-plugins
+    awkit init --dest ../my_proj --name my_proj
+    awkit init --dest ../my_proj --name my_proj --plugins none
+    awkit init --dest ../my_proj --name my_proj --plugins sci-compute,report-cn --title "科研报告项目"
+    awkit init --dest ../my_proj --name my_proj --plugins ./my-local-plugin --bridges claude
 """
 from __future__ import annotations
 
@@ -94,7 +94,11 @@ def _docker_image_exists(image: str) -> bool:
 
 
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog=prog, description=__doc__)
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--list-plugins", action="store_true", help="列出所有内置可用插件并退出")
     ap.add_argument("--dest", type=Path, help="新项目目标目录路径（若已存在，可交互确认或传 --archive-existing 存档后初始化）")
     ap.add_argument("--name", help="新项目名称 / Compose 栈名（小写字母/数字/_/-）")

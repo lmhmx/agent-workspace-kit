@@ -189,23 +189,42 @@ def parse_kit_version() -> str:
     return raw
 
 
-def get_kit_commit() -> str:
-    if not (REPO_ROOT / ".git").exists():
-        return "unknown"
+def _read_direct_url_info() -> dict:
+    """读取 PEP 610 安装元数据 direct_url.json（供 pip install git+... wheel 态解析 commit 与来源 URL）。"""
     try:
-        res = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError:
-        return "unknown"
-    if res.returncode == 0 and res.stdout.strip():
-        return res.stdout.strip()
+        raw = importlib.metadata.distribution(DIST_NAME).read_text("direct_url.json")
+    except Exception:
+        return {}
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def get_kit_commit() -> str:
+    if (REPO_ROOT / ".git").exists():
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError:
+            res = None
+        if res is not None and res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    vcs_info = _read_direct_url_info().get("vcs_info")
+    if isinstance(vcs_info, dict):
+        commit_id = str(vcs_info.get("commit_id") or "").strip()
+        if re.match(r"^[0-9a-fA-F]{7,40}$", commit_id):
+            return commit_id[:7].lower()
     return "unknown"
 
 
@@ -245,24 +264,27 @@ def sanitize_git_remote(url: str) -> str:
 
 
 def get_kit_source(repo_root: Path | None = None) -> str:
-    """读取模板仓库 origin 远端 URL（已剥离凭证；无远端或本地路径返回空串）。"""
+    """读取模板仓库 origin 远端 URL（已剥离凭证；wheel 态回退 PEP 610 direct_url.json；无远端或本地路径返回空串）。"""
     root = repo_root or REPO_ROOT
-    if not (root / ".git").exists():
-        return ""
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(root), "remote", "get-url", "origin"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError:
-        return ""
-    if res.returncode != 0 or not res.stdout.strip():
-        return ""
-    return sanitize_git_remote(res.stdout.strip())
+    if (root / ".git").exists():
+        try:
+            res = subprocess.run(
+                ["git", "-C", str(root), "remote", "get-url", "origin"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError:
+            res = None
+        if res is not None and res.returncode == 0 and res.stdout.strip():
+            return sanitize_git_remote(res.stdout.strip())
+    if repo_root is None:
+        raw_url = _read_direct_url_info().get("url")
+        if isinstance(raw_url, str) and raw_url.strip():
+            return sanitize_git_remote(raw_url)
+    return ""
 
 
 def normalize_compose_for_hash(text: str) -> str:

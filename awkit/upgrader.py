@@ -3,10 +3,10 @@
 """将已有派生项目安全升级至当前模板基线或接管无清单的存量项目（Plan-Apply 单一真源，零第三方依赖）。
 
 用法示例：
-    python scripts/upgrade_project.py --dest ../my_proj --dry-run
-    python scripts/upgrade_project.py --dest ../my_proj --diff
-    python scripts/upgrade_project.py --dest ../my_proj --check
-    python scripts/upgrade_project.py --dest ../legacy_proj --adopt
+    awkit upgrade --dest ../my_proj --dry-run
+    awkit upgrade --dest ../my_proj --diff
+    awkit upgrade --dest ../my_proj --check
+    awkit upgrade --dest ../legacy_proj --adopt
 """
 from __future__ import annotations
 
@@ -1105,7 +1105,11 @@ def check_project_sync(dest: Path) -> dict:
 
 
 def build_parser(prog: str | None = None, *, default_dest: Path | None = None) -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog=prog, description=__doc__)
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     if default_dest is None:
         ap.add_argument("--dest", required=True, type=Path, help="目标派生项目目录")
     else:
