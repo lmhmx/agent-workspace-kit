@@ -1,6 +1,6 @@
 # 0. 阅读须知
 
-> **模板基线** 🔒：`v0.1.0`
+> **模板基线** 🔒：`v0.1.1`
 
 1. **新会话或切换任务阶段**开始前完整阅读本文档，重点看 [B1 项目概览与当前交接](#b1-项目概览与当前交接) 与 [B2 项目约定](#b2-项目约定按主题分组)。
 2. **优先级**：用户当次明确指令 > A3 安全红线（不可被 Part B 覆盖） > Part B 中带 `[U]` 的用户条目 > Part A 通用规则 > Part B 其他条目 > 工具默认行为；冲突时按优先级执行并在回复中指出。
@@ -93,10 +93,10 @@
 - **项目介绍**：面向多 AI 协作的“外层维护 + 通用底座 `template/` + 自包含插件 `plugins/`”模板产品与零依赖 `awkit` CLI。
 - **当前阶段与非目标**：0.x 实战打磨与持续演进中（版本号以 `pyproject.toml` 为唯一真源）；本仓库不存放具体业务代码或业务数据。
 - **预期交付与验收条件**：`tests/test_template.py -v` 全绿、`ai_src/lint.py` 与 `template/ai_src/lint.py` 零问题零警告、`awkit check --dest .` 与 `log_tool.py validate` 全部通过。
-- **当前有效交付件**（覆盖写）：`template/` 底座、`plugins/` 5 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
-- **最近完成与验证结论**：完成 D024–D033（统一 `box`、统一 `.gitignore`、镜像 `:1` 解耦、`--no-docker`、管理项目自举、`agent-hooks` 按需接线、`pyproject.toml` 单点版本真源、`awkit/` 标准 wheel 打包及版本回调至 `0.1.0`）。
-- **阻塞 / 待决 / 暂缓**：无阻塞；暂不公开发布至 PyPI，优先通过 Git 仓库（`pip install git+...`）与本机开发模式分发使用。
-- **下一步**：完成 GitHub 首个 `v0.1.0` 发布准备（清理旧标签、补齐 wheel 安装 CI 冒烟）并结合试用反馈持续迭代。
+- **当前有效交付件**（覆盖写）：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
+- **最近完成与验证结论**：完成 `v0.1.1`（D034）迭代：文件级插件防 CRLF 假改动同步、容器 `hostname`/彩色 bash/`vim`/Linux `UID 1000` 用户与回退提示符、`lint.py --sync-plugins` 新机定制一行 `&&` 启动命令、`remote-docker` Remote-SSH 两步法及新增第 6 个内置插件 `vscode-devcontainer`，并验证 `v0.1.0 -> v0.1.1` 无冲突升级。
+- **阻塞 / 待决 / 暂缓**：无阻塞；暂不公开发布至 PyPI，优先通过 Git 仓库（`pip install git+...`）与 GitHub Release 分发。
+- **下一步**：提交并推送 `v0.1.1` 至 GitHub、打标签发布 Release，并按需升级已有业务项目。
 
 ## B2. 项目约定（按主题分组）
 - [U] 专名区分：本仓库自身（外层维护体系、`scripts/`、`tests/`、`ai_docs/` 及根自举副本）统一称**管理项目**；内层被维护与派生的 `template/` 与 `plugins/` 体系统一称**模板项目**，对话与文档中须严格区分，避免混淆。

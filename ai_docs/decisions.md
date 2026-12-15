@@ -199,3 +199,9 @@
 - **日期**：2026-12-13
 - **决策**：按用户决策将整套 `agent-workspace-kit`（`pyproject.toml` 唯一版本真源、5 个内置插件 `version` 与 `requires_kit: ">=0.1.0"` 及管理项目自举基线）统一切回 `0.1.0`（替代 D030 的 `1.0.0` 编号），并消除回归测试中对 `>=1.0.0` 的硬编码假设；Docker 基础镜像大版本 `:1` 独立不变。
 - **原因**：当前体系仍处于早期实战打磨阶段，采用 `0.1.0` 起步更贴合真实成熟度与语义化版本预期，便于按需小步演进。
+
+## D034
+
+- **日期**：2026-12-15
+- **决策**：发布 `v0.1.1`：下沉单源 `extract_compose_service_images` 与 `resolve_docker_bootstrap_plan`，在 `lint.py --sync-plugins` 末尾按本机镜像实测结果输出定制的一行 `&&` 启动命令并补充 `remote-docker` Remote-SSH 两步法；新增第 6 个内置插件 `vscode-devcontainer`（非 root 卷按 `HOST_UID` 隔离为 `awkit_vscode_server_<uid>` 并复用本机底座镜像 `chown`、纯标准库安全合并并校验回滚 `.docker/compose.override.yml`、维护 `.devcontainer/devcontainer.json` 及缺失覆写告警）；保留 `v0.1.0` 到 `v0.1.1` 无冲突平滑升级。
+- **原因**：打通全新服务器/跨机 `git clone` 后的镜像构建提示、Linux 非 root 卷权限隔离与 Dev Containers 共享插件持久化闭环，同时保持现有 `v0.1.0` 业务项目零破坏直接升级。

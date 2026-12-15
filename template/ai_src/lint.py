@@ -37,6 +37,7 @@ from lint_checks import (  # noqa: E402
     discover_installed_plugins,
     parse_kit_version_from_agents,
     read_docker_env,
+    resolve_docker_bootstrap_plan,
     resolve_path,
     sync_plugins,
 )
@@ -699,9 +700,155 @@ def _run_tools(root: Path, agents_path: Path, as_json: bool) -> int:
     return 0
 
 
+_DOCKER_DAEMON_ERR_HINTS = (
+    "permission denied",
+    "cannot connect to the docker daemon",
+    "is the docker daemon running",
+    "error during connect",
+    "pipe/docker_engine",
+    "failed to connect to the docker api",
+    "docker desktop",
+)
+
+
+def _probe_local_docker_image(docker_bin: str, image: str) -> tuple[str, str]:
+    """探测本机单个 Docker 镜像状态，返回 ('present'|'missing'|'unavailable', detail)。"""
+    try:
+        res = subprocess.run(
+            [docker_bin, "image", "inspect", image],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+            check=False,
+        )
+    except Exception as exc:
+        return "unavailable", str(exc)
+    if res.returncode == 0:
+        return "present", ""
+    err_txt = (res.stderr or res.stdout or "").strip()
+    low = err_txt.lower()
+    if any(hint in low for hint in _DOCKER_DAEMON_ERR_HINTS):
+        return "unavailable", err_txt.splitlines()[0] if err_txt else "Docker 守护进程不可用或权限不足"
+    return "missing", ""
+
+
+def _inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict[str, Any]:
+    """在 --sync-plugins 末尾按当前项目配置探测本机基础镜像并生成定制一行启动命令。"""
+    valid_plugins, _ = discover_installed_plugins(root, kit_version=kit_version)
+    plan = resolve_docker_bootstrap_plan(root, valid_plugins)
+    compose_cmd = f"docker compose -f {COMPOSE_REL}"
+    up_cmd = f"{compose_cmd} up -d --build"
+    if not plan["enabled"]:
+        return {
+            "status": "disabled",
+            "mode": "host",
+            "box_base_image": "",
+            "missing_images": [],
+            "recommended_command": "",
+            "detail": "",
+        }
+    if plan["mode"] == "remote-ssh":
+        return {
+            "status": "remote",
+            "mode": "remote-ssh",
+            "box_base_image": plan["box_base_image"],
+            "missing_images": [],
+            "recommended_command": "",
+            "detail": "",
+        }
+
+    base_chain: list[dict[str, str]] = list(plan["base_chain"])
+    box_base = str(plan["box_base_image"])
+    full_build_parts = [f"{compose_cmd} --profile base build {item['service']}" for item in base_chain if item.get("service")]
+    full_cmd = " && ".join([*full_build_parts, up_cmd]) if full_build_parts else up_cmd
+
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return {
+            "status": "docker_cli_unavailable",
+            "mode": "local",
+            "box_base_image": box_base,
+            "missing_images": [],
+            "recommended_command": full_cmd,
+            "detail": "未检测到 docker 命令",
+        }
+
+    # 先查最终 box_base_image：若已存在，则本机无需构建任何底层共享镜像
+    if box_base:
+        top_state, top_detail = _probe_local_docker_image(docker_bin, box_base)
+        if top_state == "present":
+            return {
+                "status": "ready",
+                "mode": "local",
+                "box_base_image": box_base,
+                "missing_images": [],
+                "recommended_command": up_cmd,
+                "detail": "",
+            }
+        if top_state == "unavailable":
+            return {
+                "status": "docker_unavailable",
+                "mode": "local",
+                "box_base_image": box_base,
+                "missing_images": [],
+                "recommended_command": full_cmd,
+                "detail": top_detail,
+            }
+
+    missing_images: list[str] = []
+    build_parts: list[str] = []
+    unbuildable_missing: list[str] = []
+    for item in base_chain:
+        img = item.get("image", "")
+        svc = item.get("service", "")
+        if not img:
+            continue
+        if img == box_base:
+            state, detail = "missing", ""
+        else:
+            state, detail = _probe_local_docker_image(docker_bin, img)
+        if state == "unavailable":
+            return {
+                "status": "docker_unavailable",
+                "mode": "local",
+                "box_base_image": box_base,
+                "missing_images": [],
+                "recommended_command": full_cmd,
+                "detail": detail,
+            }
+        if state == "missing":
+            missing_images.append(img)
+            if svc:
+                build_parts.append(f"{compose_cmd} --profile base build {svc}")
+            else:
+                unbuildable_missing.append(img)
+
+    if unbuildable_missing:
+        rec_cmd = up_cmd
+    else:
+        rec_cmd = " && ".join([*build_parts, up_cmd]) if build_parts else up_cmd
+
+    return {
+        "status": "missing_base_images" if missing_images else "ready",
+        "mode": "local",
+        "box_base_image": box_base,
+        "missing_images": missing_images,
+        "recommended_command": rec_cmd,
+        "detail": (
+            f"需先拉取或构建外部镜像: {', '.join(unbuildable_missing)}" if unbuildable_missing else ""
+        ),
+    }
+
+
 def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
     kit_ver = _read_local_kit_version(root, agents_path)
     result = sync_plugins(root, kit_version=kit_ver)
+    bootstrap: dict[str, Any] | None = None
+    if result["ok"]:
+        bootstrap = _inspect_docker_bootstrap(root, kit_version=kit_ver)
+        result["docker_bootstrap"] = bootstrap
     if as_json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["ok"] else 1
@@ -727,6 +874,27 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
                 print(f"[FAIL] 插件同步错误 ({pname}): {err}", file=sys.stderr)
         return 1
     print(f"[OK] 插件同步完成（已安装插件={len(result['plugins'])}）。")
+    if bootstrap:
+        st = bootstrap.get("status", "")
+        rec_cmd = bootstrap.get("recommended_command", "")
+        if st == "ready" and rec_cmd:
+            print(f"[DOCKER] 本机已具备基础镜像 ({bootstrap.get('box_base_image', '')})，可直接启动：\n  {rec_cmd}")
+        elif st == "missing_base_images":
+            missing_str = ", ".join(bootstrap.get("missing_images") or [])
+            if bootstrap.get("detail"):
+                print(f"[DOCKER] 本机缺少基础镜像 ({missing_str})；{bootstrap['detail']}，就绪后执行：\n  {rec_cmd}")
+            else:
+                print(f"[DOCKER] 本机缺少共享基础镜像 ({missing_str})，首次一键构建并启动：\n  {rec_cmd}")
+        elif st == "docker_unavailable":
+            detail = bootstrap.get("detail") or "守护进程未运行或权限不足"
+            print(
+                f"[DOCKER] 暂无法连接本机 Docker（{detail}）；确认 Docker 已启动（Linux 可加 sudo 或加入 docker 组）后执行：\n"
+                f"  {rec_cmd}"
+            )
+        elif st == "docker_cli_unavailable":
+            print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 README 构建并启动容器。")
+        elif st == "remote":
+            print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器（见已安装远程插件文档）。")
     return 0
 
 

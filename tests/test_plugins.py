@@ -56,7 +56,7 @@ class PluginsTests(unittest.TestCase):
         builtin = kit_plugins.discover_builtin_plugins()
         self.assertEqual(
             sorted(builtin.keys()),
-            ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"],
+            ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"],
         )
         self.assertEqual(kit_plugins.check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in builtin.items()]), [])
 
@@ -1430,6 +1430,203 @@ class PluginsTests(unittest.TestCase):
             self.assertTrue(pcli_lint_data["ok"], msg=pcli_lint_data)
             self.assertEqual(pcli_lint_data["issues"], [], msg=pcli_lint_data)
             self.assertEqual(_awkit(["check", "--dest", str(pcli_proj)]).returncode, 0)
+
+    def test_vscode_devcontainer_plugin_setup_merge_and_check(self) -> None:
+        """vscode-devcontainer 插件：方案 B 默认卷名、安全合并/fail-closed 回滚、Linux 卷 chown 与缺失覆写告警。"""
+        rem_skill = (PLUGINS_DIR / "remote-docker" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Remote-SSH", rem_skill)
+        self.assertIn("Reopen in Container", rem_skill)
+
+        val_res = _awkit(["plugin", "validate", str(PLUGINS_DIR / "vscode-devcontainer"), "--json"])
+        self.assertEqual(val_res.returncode, 0, msg=val_res.stdout + val_res.stderr)
+        self.assertTrue(json.loads(val_res.stdout)["ok"])
+
+        setup_mod = _load_module(
+            "test_setup_devcontainer",
+            PLUGINS_DIR / "vscode-devcontainer" / "scripts" / "setup_devcontainer.py",
+        )
+
+        # 1) 方案 B 默认卷名：root/Windows -> awkit_vscode_server；非 root -> awkit_vscode_server_<uid>
+        self.assertEqual(setup_mod.resolve_default_volume_name(0), "awkit_vscode_server")
+        self.assertEqual(setup_mod.resolve_default_volume_name(1000), "awkit_vscode_server_1000")
+        self.assertEqual(setup_mod.resolve_default_volume_name(1000, "custom_vol"), "custom_vol")
+        with self.assertRaises(setup_mod.SetupError):
+            setup_mod.resolve_default_volume_name(0, "bad vol name!")
+
+        # 2) compose.override.yml 纯标准库安全合并、幂等与 fail-closed 拦截
+        created_yml, st_c = setup_mod.merge_compose_override_text(None, "awkit_vscode_server_1000")
+        self.assertEqual(st_c, "created")
+        self.assertIn("awkit_vscode_server_1000:/tmp/.vscode-server", created_yml)
+        self.assertIn("external: true", created_yml)
+
+        idem_yml, st_i = setup_mod.merge_compose_override_text(created_yml, "awkit_vscode_server_1000")
+        self.assertEqual(st_i, "unchanged")
+        self.assertEqual(idem_yml, created_yml)
+
+        custom_gpu_yml = (
+            "services:\n"
+            "  box:\n"
+            "    networks: [sandbox_net]\n"
+            "    deploy:\n"
+            "      resources:\n"
+            "        reservations:\n"
+            "          devices:\n"
+            "            - capabilities: [gpu]\n"
+            "    volumes:\n"
+            "      - /etc/passwd:/etc/passwd:ro\n"
+            "\n"
+            "networks:\n"
+            "  sandbox_net:\n"
+            "    internal: true\n"
+        )
+        merged_yml, st_m = setup_mod.merge_compose_override_text(custom_gpu_yml, "awkit_vscode_server_1000")
+        self.assertEqual(st_m, "merged")
+        self.assertIn("- /etc/passwd:/etc/passwd:ro", merged_yml)
+        self.assertIn("- awkit_vscode_server_1000:/tmp/.vscode-server", merged_yml)
+        self.assertIn("networks:\n  sandbox_net:", merged_yml)
+        self.assertIn("volumes:\n  awkit_vscode_server_1000:\n    external: true", merged_yml)
+
+        # 冲突目标挂载 / 流式 volumes / YAML 锚点 / Tab 缩进必须 fail-closed
+        with self.assertRaises(setup_mod.SetupError):
+            setup_mod.merge_compose_override_text(created_yml, "other_vol")
+        with self.assertRaises(setup_mod.SetupError):
+            setup_mod.merge_compose_override_text("services:\n  box:\n    volumes: [a:/b]\n", "awkit_vscode_server")
+        with self.assertRaises(setup_mod.SetupError):
+            setup_mod.merge_compose_override_text("x-common: &base\nservices:\n  box:\n    <<: *base\n", "awkit_vscode_server")
+        with self.assertRaises(setup_mod.SetupError):
+            setup_mod.merge_compose_override_text("services:\n\tbox:\n\t\tvolumes:\n", "awkit_vscode_server")
+
+        # 3) devcontainer.json 生成与安全保留已有扩展
+        new_dc, dc_st = setup_mod.merge_devcontainer_json(None, "Demo Project")
+        self.assertEqual(dc_st, "created")
+        dc_obj = json.loads(new_dc)
+        self.assertEqual(dc_obj["dockerComposeFile"], ["../.docker/compose.yml", "../.docker/compose.override.yml"])
+        self.assertEqual(dc_obj["customizations"]["vscode"]["settings"]["python.defaultInterpreterPath"], "/usr/local/bin/python")
+
+        existing_dc = json.dumps(
+            {
+                "name": "Custom",
+                "dockerComposeFile": ["../.docker/compose.yml"],
+                "service": "box",
+                "customizations": {"vscode": {"extensions": ["ms-python.python"]}},
+            }
+        )
+        upd_dc, upd_st = setup_mod.merge_devcontainer_json(existing_dc, "Ignored")
+        self.assertEqual(upd_st, "updated")
+        upd_obj = json.loads(upd_dc)
+        self.assertEqual(upd_obj["name"], "Custom")
+        self.assertEqual(upd_obj["customizations"]["vscode"]["extensions"], ["ms-python.python"])
+        self.assertIn("../.docker/compose.override.yml", upd_obj["dockerComposeFile"])
+        _, idem_dc_st = setup_mod.merge_devcontainer_json(upd_dc, "Ignored")
+        self.assertEqual(idem_dc_st, "unchanged")
+
+        # 4) 项目集成：安装插件不污染根目录；缺 compose.override.yml 时 lint 告警；mock docker 验证 Linux chown 与校验回滚
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            proj = tmp_dir / "devc_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "devc_proj", "--plugins", "vscode-devcontainer", "--devcontainer"]).returncode,
+                0,
+            )
+            self.assertFalse((proj / ".docker" / "compose.override.yml").exists())
+            lint_tool = proj / "ai_src" / "lint.py"
+
+            # --devcontainer 默认仅引用 compose.yml，此时零告警
+            clean_lint = json.loads(_run([sys.executable, str(lint_tool), "--json"], cwd=proj).stdout)
+            self.assertTrue(clean_lint["ok"], msg=clean_lint)
+            self.assertEqual(clean_lint["warnings"], [], msg=clean_lint)
+
+            # 模拟从 Git 克隆带 compose.override.yml 引用的 devcontainer.json 但本机未初始化 -> check_devcontainer 发出告警
+            dc_p = proj / ".devcontainer" / "devcontainer.json"
+            dc_p.write_text(upd_dc, encoding="utf-8", newline="\n")
+            warn_lint = json.loads(_run([sys.executable, str(lint_tool), "--json"], cwd=proj).stdout)
+            self.assertTrue(warn_lint["ok"], msg=warn_lint)
+            self.assertTrue(
+                any("compose.override.yml" in w and "setup_devcontainer.py" in w for w in warn_lint["warnings"]),
+                msg=warn_lint["warnings"],
+            )
+
+            # 模拟 Linux HOST_UID=1000 + HOST_GID=1000，测试 setup_devcontainer.py 完整链路（含本机镜像 chown）
+            env_p = proj / ".docker" / ".env"
+            env_p.write_text(env_p.read_text(encoding="utf-8") + "\nHOST_UID=1000\nHOST_GID=1000\n", encoding="utf-8")
+
+            recorded_cmds: list[list[str]] = []
+            created_vols: set[str] = set()
+
+            def _mock_docker_run(cmd, **kwargs):
+                recorded_cmds.append(list(cmd))
+                if cmd[1:3] == ["compose", "-f"] and "config" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd[1:3] == ["volume", "inspect"]:
+                    vname = cmd[3]
+                    return subprocess.CompletedProcess(cmd, 0 if vname in created_vols else 1, stdout="", stderr="")
+                if cmd[1:3] == ["volume", "create"]:
+                    created_vols.add(cmd[3])
+                    return subprocess.CompletedProcess(cmd, 0, stdout=cmd[3], stderr="")
+                if cmd[1:3] == ["image", "inspect"]:
+                    return subprocess.CompletedProcess(cmd, 0 if cmd[3] == "common-ai-base:1" else 1, stdout="[]", stderr="")
+                if cmd[1] == "run":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+            buf = io.StringIO()
+            with mock.patch.object(setup_mod.shutil, "which", return_value="docker"), mock.patch.object(
+                setup_mod.subprocess, "run", side_effect=_mock_docker_run
+            ), contextlib.redirect_stdout(buf):
+                rc = setup_mod.main(["--root", str(proj), "--json"])
+            self.assertEqual(rc, 0, msg=buf.getvalue())
+            res_obj = json.loads(buf.getvalue())
+            self.assertTrue(res_obj["ok"])
+            self.assertEqual(res_obj["volume_name"], "awkit_vscode_server_1000")
+            self.assertIn("chowned(1000:1000 via common-ai-base:1)", res_obj["chown_status"])
+            self.assertTrue(
+                any(
+                    c[1] == "run" and "awkit_vscode_server_1000:/target" in c and "common-ai-base:1" in c and "1000:1000" in c
+                    for c in recorded_cmds
+                ),
+                msg=recorded_cmds,
+            )
+            self.assertFalse(any("alpine" in " ".join(c) for c in recorded_cmds), msg=recorded_cmds)
+            self.assertTrue((proj / ".docker" / "compose.override.yml").is_file())
+
+            # 初始化后 --check 返回 0，且 lint.py 零告警
+            chk_buf = io.StringIO()
+            with mock.patch.object(setup_mod.shutil, "which", return_value="docker"), mock.patch.object(
+                setup_mod.subprocess, "run", side_effect=_mock_docker_run
+            ), contextlib.redirect_stdout(chk_buf):
+                self.assertEqual(setup_mod.main(["--root", str(proj), "--check", "--json"]), 0, msg=chk_buf.getvalue())
+            after_lint = json.loads(_run([sys.executable, str(lint_tool), "--json"], cwd=proj).stdout)
+            self.assertEqual(after_lint["warnings"], [], msg=after_lint["warnings"])
+
+            # 校验失败回滚：docker compose config -q 返回非零时，不修改原 compose.override.yml
+            ov_p = proj / ".docker" / "compose.override.yml"
+            ov_p.write_text("services:\n  box:\n    ports:\n      - '8080:8080'\n", encoding="utf-8")
+            orig_ov = ov_p.read_text(encoding="utf-8")
+
+            def _mock_fail_config(cmd, **kwargs):
+                if cmd[1:3] == ["compose", "-f"] and "config" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="invalid compose syntax")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            err_buf = io.StringIO()
+            with mock.patch.object(setup_mod.shutil, "which", return_value="docker"), mock.patch.object(
+                setup_mod.subprocess, "run", side_effect=_mock_fail_config
+            ), contextlib.redirect_stderr(err_buf):
+                self.assertEqual(setup_mod.main(["--root", str(proj)]), 1)
+            self.assertEqual(ov_p.read_text(encoding="utf-8"), orig_ov)
+            self.assertFalse((proj / ".docker" / ".compose.override.validate.tmp.yml").exists())
+
+            # --no-docker 项目直接报错拒绝
+            nd_proj = tmp_dir / "nd_devc"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(nd_proj), "--name", "nd_devc", "--no-docker", "--plugins", "vscode-devcontainer"]).returncode,
+                0,
+            )
+            nd_res = _run(
+                [sys.executable, str(nd_proj / "ai_plugins" / "vscode-devcontainer" / "scripts" / "setup_devcontainer.py"), "--root", str(nd_proj)],
+                cwd=nd_proj,
+            )
+            self.assertEqual(nd_res.returncode, 1)
 
 
 if __name__ == "__main__":

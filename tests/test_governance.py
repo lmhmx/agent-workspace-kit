@@ -1239,6 +1239,104 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue(any("broken-plug" in iss for iss in json.loads(bad_gov.stdout)["issues"]))
             shutil.rmtree(bad_pdir)
 
+    def test_sync_plugins_docker_bootstrap_hints(self) -> None:
+        """lint.py --sync-plugins 末尾按当前项目底座链动态输出定制的一行启动命令，并准确区分 5 类宿主机状态。"""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            proj = tmp_dir / "boot_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "boot_proj", "--plugins", "report-cn"]).returncode,
+                0,
+            )
+            ai_src_p = str(proj / "ai_src")
+            if ai_src_p not in sys.path:
+                sys.path.insert(0, ai_src_p)
+            try:
+                lint_mod = _load_module("boot_proj_lint", proj / "ai_src" / "lint.py")
+
+                def _fake_inspect(present: set[str], err_msg: str = ""):
+                    def _side_effect(cmd, **kwargs):
+                        img = cmd[-1]
+                        if err_msg:
+                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=err_msg)
+                        if img in present:
+                            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+                        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=f"Error: No such image: {img}")
+
+                    return _side_effect
+
+                # 1) 双底座全缺 -> 一行依次构建 base-image && report-base && up -d --build
+                with mock.patch.object(lint_mod.shutil, "which", return_value="docker"), mock.patch.object(
+                    lint_mod.subprocess, "run", side_effect=_fake_inspect(set())
+                ):
+                    b_miss_all = lint_mod._inspect_docker_bootstrap(proj)
+                self.assertEqual(b_miss_all["status"], "missing_base_images")
+                self.assertEqual(b_miss_all["missing_images"], ["common-ai-base:1", "common-ai-report:1"])
+                self.assertEqual(
+                    b_miss_all["recommended_command"],
+                    "docker compose -f .docker/compose.yml --profile base build base-image"
+                    " && docker compose -f .docker/compose.yml --profile base build report-base"
+                    " && docker compose -f .docker/compose.yml up -d --build",
+                )
+
+                # 2) 仅缺 report-base -> 自动跳过 base-image
+                with mock.patch.object(lint_mod.shutil, "which", return_value="docker"), mock.patch.object(
+                    lint_mod.subprocess, "run", side_effect=_fake_inspect({"common-ai-base:1"})
+                ):
+                    b_miss_rep = lint_mod._inspect_docker_bootstrap(proj)
+                self.assertEqual(b_miss_rep["status"], "missing_base_images")
+                self.assertEqual(b_miss_rep["missing_images"], ["common-ai-report:1"])
+                self.assertEqual(
+                    b_miss_rep["recommended_command"],
+                    "docker compose -f .docker/compose.yml --profile base build report-base"
+                    " && docker compose -f .docker/compose.yml up -d --build",
+                )
+
+                # 3) 最终底座已存在 -> 直接 up -d --build
+                with mock.patch.object(lint_mod.shutil, "which", return_value="docker"), mock.patch.object(
+                    lint_mod.subprocess, "run", side_effect=_fake_inspect({"common-ai-report:1"})
+                ):
+                    b_ready = lint_mod._inspect_docker_bootstrap(proj)
+                self.assertEqual(b_ready["status"], "ready")
+                self.assertEqual(b_ready["missing_images"], [])
+                self.assertEqual(b_ready["recommended_command"], "docker compose -f .docker/compose.yml up -d --build")
+
+                # 4) Docker 守护进程无权限 -> 明确区分 docker_unavailable，不误报缺镜像
+                with mock.patch.object(lint_mod.shutil, "which", return_value="docker"), mock.patch.object(
+                    lint_mod.subprocess,
+                    "run",
+                    side_effect=_fake_inspect(set(), err_msg="permission denied while trying to connect to the Docker daemon"),
+                ):
+                    b_unavail = lint_mod._inspect_docker_bootstrap(proj)
+                self.assertEqual(b_unavail["status"], "docker_unavailable")
+                self.assertIn("permission denied", b_unavail["detail"].lower())
+
+                # 5) 未安装 docker CLI
+                with mock.patch.object(lint_mod.shutil, "which", return_value=None):
+                    b_nocli = lint_mod._inspect_docker_bootstrap(proj)
+                self.assertEqual(b_nocli["status"], "docker_cli_unavailable")
+
+                # 6) DOCKER_TARGET=remote-ssh -> 跳过本机探测
+                env_p = proj / ".docker" / ".env"
+                env_p.write_text(env_p.read_text(encoding="utf-8") + "\nDOCKER_TARGET=remote-ssh\n", encoding="utf-8")
+                b_remote = lint_mod._inspect_docker_bootstrap(proj)
+                self.assertEqual(b_remote["status"], "remote")
+
+                # 7) --no-docker 项目 -> disabled
+                host_proj = tmp_dir / "host_only_boot"
+                self.assertEqual(
+                    _awkit(["init", "--dest", str(host_proj), "--name", "host_only_boot", "--no-docker"]).returncode,
+                    0,
+                )
+                b_host = lint_mod._inspect_docker_bootstrap(host_proj)
+                self.assertEqual(b_host["status"], "disabled")
+            finally:
+                if ai_src_p in sys.path:
+                    sys.path.remove(ai_src_p)
+
+
 
 if __name__ == "__main__":
     unittest.main()

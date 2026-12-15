@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "kit_version": "0.1.0",
-  "kit_commit": "317d7ed",
+  "kit_version": "0.1.1",
+  "kit_commit": "95ff060",
   "kit_source": "https://github.com/lmhmx/agent-workspace-kit.git",
   "docker": false,
   "project": {
@@ -31,11 +31,11 @@
     "override": null
   },
   "managed": {
-    "ai_src/lint.py": "621f46b3bf941d0f0108268209cc645bcffdba50c3ca320a888895fbdb2a7a29",
+    "ai_src/lint.py": "39e099a985b9ff3d5f5cffc68c7ebfffbbbe514d48e3f61ef6d1b8834dc5343f",
     "ai_src/hook_bus.py": "10bd147724e2d53fde447222d2f7113c9fd64cbb6814b824dac3be26fc68a356",
     "ai_src/hook_utils.py": "e84edab90e41ba4f6788f1a06574a1ed320f277ee224aa694bada23ae27efeea",
-    "ai_src/lint_checks/__init__.py": "3aa17c20798ae408a7e81f892372b7ee508db5bdce8b5c1ceac3a96ce4c87b8c",
-    "ai_src/lint_checks/_plugin_runtime.py": "a7fb1dceb7dd608a95ef3089f9a20b8dba037e0e0d185b4813e189ec5f5f423b",
+    "ai_src/lint_checks/__init__.py": "4aa6f56ec4f2242dc2cb715385ce69befa6245a572670d639ca376ea2d036ae7",
+    "ai_src/lint_checks/_plugin_runtime.py": "a70d28a38bc708c894b686f6fa9f811b96d8eb66b1dfb0b964d8b5c1537918d2",
     "ai_src/lint_checks/check_governance.py": "60040cee002d1a1e07d2def51dffdfe1f6a4a5181a8fffc0ecca0457229870cc"
   },
   "upgrade_status": "complete",

@@ -73,7 +73,7 @@ my_proj/
 - 彻底移除 `AGENTS.md` 与 `TOOLS.md` 中的槽位注入，且永不自动改写项目根目录 `.gitignore`，实现零侵入热插拔与第三方 Drop-in 扩展。
 - 多代理协作收敛至 `AGENTS.md` A4“父 AI 与子 Agent 汇聚规范（对外单一出口）”，避免并发改写治理文档。
 
-**内置 5 个自包含插件（均按需安装）**：
+**内置 6 个自包含插件（均按需安装）**：
 
 - **`sci-compute`**：声明式科研 Python 依赖（`requirements.txt` 自动汇总入 `box`，本机模式可直接 `pip install -r`）与同源 300 DPI 绘图规范。
 - **`report-cn`**：中文技术报告 / 论文 / Word / PPT 交付与去 AI 化自检插件，内置 `markdown`/`tex`/`docx`/`pptx` 四个按需触发检查器（`on_demand`，裸跑 `lint.py` 零 `[SKIP]` 噪音）与 6 个排版精修脚本；Docker 模式下自动将统一容器 `box` 切至 `common-ai-report:1` 并挂载宿主机字体。
@@ -83,12 +83,13 @@ my_proj/
   - `pre-edit`：阻断改写清单、Part A、`[U]` 人类规则、`.docker/.env` 与受管 🔒 文件；
   - `pre-bash`：阻断高危命令（`git push -f`、`git reset --hard`、`rm -rf`、受保护写入重定向及经 `docker exec`/`ssh` 透传片段），并在 Docker 模式下阻断宿主机直跑业务 `src/` Python（`--no-docker` 自动放行，其余护栏照常生效）；
   - `stop`：输出非阻断交接提醒；卸载 `agent-hooks` 后底座 `hook_bus.py` 安全返回 `0`（永不锁死 Cursor `failClosed: true`）。
-- **`remote-docker`**：远程 Linux 服务器 Docker 原位协作插件（`scripts/remote_docker.py` + `scripts/hook_remote_guard.py`），坚持服务器单源模式（零整仓复制同步）；首选直连远程工作区（`DOCKER_TARGET=local`），无法直连时在 `.docker/.env` 设 `DOCKER_TARGET=remote-ssh` 原位操控并自动拦截 `docker context use` 与本地误跑 `docker compose`。
+- **`remote-docker`**：远程 Linux 服务器 Docker 原位协作插件（`scripts/remote_docker.py` + `scripts/hook_remote_guard.py`），坚持服务器单源模式（零整仓复制同步）；首选直连远程工作区（`DOCKER_TARGET=local`，支持 VS Code Remote-SSH + Reopen in Container），无法直连时在 `.docker/.env` 设 `DOCKER_TARGET=remote-ssh` 原位操控并自动拦截 `docker context use` 与本地误跑 `docker compose`。
+- **`vscode-devcontainer`**：VS Code Dev Containers 跨平台初始化与共享插件卷插件（`scripts/setup_devcontainer.py` + `checks/check_devcontainer.py`），一键创建共享插件卷（非 root 宿主机默认按 `HOST_UID` 隔离为 `awkit_vscode_server_<uid>` 并复用本机已有底座镜像自动 `chown`）、安全合并 `.docker/compose.override.yml`（`docker compose config -q` 校验失败即回滚）并维护 `.devcontainer/devcontainer.json`，同时在新机器缺失覆写文件时经 `lint.py` 自动告警。
 
 ### 2. 懒加载技能路由 + 单源插件运行时与动态聚合
 
 - **单源运行时**：插件契约校验、冲突检测、目录摘要与宿主同步逻辑统一收敛至单源 `template/ai_src/lint_checks/_plugin_runtime.py`（外层 `awkit/plugins.py` 直接复用，零重复实现），并严格校验 `contributions.docker.requirements_file == "requirements.txt"` 与 `apt_packages_file == "apt-packages.txt"`。
-- **一键宿主同步**：`python ai_src/lint.py --sync-plugins`（或 `awkit plugin sync`）自动同步 `.agents/skills/<id>/SKILL.md` 极薄触发桩、`.docker/compose.yml` 三个插件受管区块（`# KIT:PLUGINS-INCLUDE` / `# KIT:BOX-BASE-IMAGE` / `# KIT:BOX-VOLUMES`）、缺失 `workspace_seeds`、`log_tags` 及 `.docker/.env`。
+- **一键宿主同步与新机启动指引**：`python ai_src/lint.py --sync-plugins`（或 `awkit plugin sync`）自动同步 `.agents/skills/<id>/SKILL.md` 极薄触发桩、`.docker/compose.yml` 三个插件受管区块（`# KIT:PLUGINS-INCLUDE` / `# KIT:BOX-BASE-IMAGE` / `# KIT:BOX-VOLUMES`）、缺失 `workspace_seeds`、`log_tags` 及 `.docker/.env`，并在 Docker 模式下自动探测本机是否缺少共享基础镜像、直接输出定制好的一行 `&&` 构建与启动命令。
 - **开工快照与动态工具表**：`python ai_src/lint.py --brief` 自动识别 `host` / `local` / `remote-ssh` 模式并输出 `[已安装插件 (N)]` 单行触发路由；`python ai_src/lint.py --tools [--json]` 动态聚合底座与全部插件工具入口。
 - **模块化治理质检**：`ai_src/lint.py` 自动发现 `ai_src/lint_checks/` 与 `ai_plugins/*/checks/check_*.py`，按 `plugin_id` 隔离 `default_options`；`check_governance.py` 机检 Part A 🔒 防篡改、插件契约与目录摘要、容量阈值、嵌套 `**/AGENTS.md`、断链与 `.gitignore` 密钥兜底。
 
@@ -158,7 +159,7 @@ awkit doctor --dest ./my_proj
 ├── tests/
 │   ├── _helpers.py               # 回归测试共享常量与辅助函数
 │   ├── test_governance.py        # 外层治理、模板基线、lint.py、check_governance、插件同步与 Skills 测试
-│   ├── test_plugins.py           # Plugin Contract v1、5 个内置插件、第三方 Drop-in 插件与钩子总线测试
+│   ├── test_plugins.py           # Plugin Contract v1、6 个内置插件、第三方 Drop-in 插件与钩子总线测试
 │   ├── test_report_cn.py         # report-cn 统一 box 底座编排、文档质检与 OOXML/OMML/TeX 精修脚本测试
 │   ├── test_project_lifecycle.py # 派生、Plan-Apply 升级/回滚、内置/本地插件升级保留、--adopt 与 awkit CLI 测试
 │   ├── test_template.py          # 聚合回归入口（一键加载以上 4 个领域模块）
@@ -168,7 +169,8 @@ awkit doctor --dest ./my_proj
 │   ├── report-cn/                # plugin.json / SKILL.md / compose.plugin.yml / docker/ / checks/ / scripts/ / specs/
 │   ├── changelog/                # plugin.json / SKILL.md / scripts/log_tool.py / seed/ / gitattributes
 │   ├── agent-hooks/              # plugin.json / SKILL.md / scripts/hook_guard.py / seed/
-│   └── remote-docker/            # plugin.json / SKILL.md / scripts/remote_docker.py / scripts/hook_remote_guard.py
+│   ├── remote-docker/            # plugin.json / SKILL.md / scripts/remote_docker.py / scripts/hook_remote_guard.py
+│   └── vscode-devcontainer/      # plugin.json / SKILL.md / scripts/setup_devcontainer.py / checks/check_devcontainer.py
 └── template/                     # 通用轻量项目底座（干净 3 文件根目录，零插件槽位侵入）
     ├── AGENTS.md                 # 业务版通用协作规范（Part A 🔒 + Part B ✏️，派生时自动注入版本号）
     ├── README.md                 # 业务项目快速上手指南

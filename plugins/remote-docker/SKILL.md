@@ -24,10 +24,17 @@ description: "远程 Linux 服务器 Docker 原位协作工作流（首选直接
 当你的 AI 会话或编辑器直接打开远程服务器目录时，会话、Git 与 Docker 已在同一台机器内，天然零副本单源且 `lint.py --brief` / `hook_bus.py` 全部原位生效。**强烈推荐优先采用此模式**，保持默认 `DOCKER_TARGET=local` 直接执行标准命令：
 
 ```bash
+# 新服务器首次 git clone 后：自动生成 .docker/.env（含 HOST_UID/HOST_GID）并打印定制的一行构建与启动命令
+python3 ai_src/lint.py --sync-plugins
+
+# 底座已就绪后日常启动与执行
 docker compose -f .docker/compose.yml up -d --build
 docker compose -f .docker/compose.yml exec box python src/train.py
 ```
 
+- **VS Code Remote-SSH + Dev Containers 两步法**（图形界面直连远程容器）：
+  1. 在本机 VS Code 点击左下角 `><` → **Connect to Host...**（使用 `~/.ssh/config` 主机别名）打开远程服务器项目目录；
+  2. 在远程窗口点击左下角 `><` → **Reopen in Container**（若项目使用共享插件卷，先在远程终端跑一次 `vscode-devcontainer` 初始化脚本即可避免缺 `.docker/compose.override.yml` 报错）。
 - **Linux 属主**：确认 `.docker/.env` 中 `HOST_UID` / `HOST_GID` 与服务器当前用户一致，避免产物归属 `root`。
 - **无头环境**：Matplotlib 统一 `matplotlib.use("Agg")`；无本机 GUI 时用逐页预览图核验产物。
 - **GPU 透传**：如需启用宿主机 GPU，在已忽略的 `.docker/compose.override.yml` 中为 `box` 追加 `deploy.resources.reservations.devices`（或 `gpus: all`），不改动受管 `.docker/compose.yml`。

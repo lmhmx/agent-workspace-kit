@@ -110,7 +110,7 @@ class ProjectLifecycleTests(unittest.TestCase):
 
         list_res = _run([sys.executable, str(CREATE_SCRIPT), "--list-plugins"])
         self.assertEqual(list_res.returncode, 0, msg=list_res.stdout + list_res.stderr)
-        for pid in ("sci-compute", "report-cn", "changelog", "agent-hooks", "remote-docker"):
+        for pid in ("sci-compute", "report-cn", "changelog", "agent-hooks", "remote-docker", "vscode-devcontainer"):
             self.assertIn(pid, list_res.stdout)
         self.assertNotIn("parallel", list_res.stdout)
 
@@ -223,11 +223,11 @@ class ProjectLifecycleTests(unittest.TestCase):
         self.assertEqual(kit_plugins.resolve_plugin_specs(["none"], builtin), [])
         self.assertEqual(
             sorted(x[0] for x in kit_plugins.resolve_plugin_specs(["all"], builtin)),
-            ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"],
+            ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"],
         )
         self.assertEqual(
             sorted(x[0] for x in kit_plugins.resolve_plugin_specs(["all,-report-cn"], builtin)),
-            ["agent-hooks", "changelog", "remote-docker", "sci-compute"],
+            ["agent-hooks", "changelog", "remote-docker", "sci-compute", "vscode-devcontainer"],
         )
         with self.assertRaises(ValueError):
             kit_plugins.resolve_plugin_specs(["none,sci-compute"], builtin)
@@ -240,14 +240,17 @@ class ProjectLifecycleTests(unittest.TestCase):
                 0,
             )
 
-            # --plugins all 装配全部 5 个内置插件、保持干净 3 文件根目录并通过 governance 零告警校验
+            # --plugins all 装配全部 6 个内置插件、保持干净 3 文件根目录并通过 governance 零告警校验
             all_dest = tmp_dir / "all_plugs"
             res = _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(all_dest), "--name", "all_plugs", "--plugins", "all"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             all_root_files = {p.name for p in all_dest.iterdir() if p.is_file()}
             self.assertEqual(all_root_files, {".gitignore", "AGENTS.md", "README.md"}, f"--plugins all 根目录存在多余文件: {all_root_files}")
             m = json.loads((all_dest / "ai_docs" / ".kit-manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(sorted(m["plugins"].keys()), ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"])
+            self.assertEqual(
+                sorted(m["plugins"].keys()),
+                ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"],
+            )
             lint_data = json.loads(_run([sys.executable, str(all_dest / "ai_src" / "lint.py"), "--json"]).stdout)
             self.assertTrue(lint_data["ok"], msg=lint_data)
             self.assertEqual(lint_data["warnings"], [], msg=lint_data)
@@ -699,7 +702,7 @@ class ProjectLifecycleTests(unittest.TestCase):
         self.assertEqual(p_data["baseline_version"], tpl_ver)
         self.assertEqual(
             {p["id"] for p in p_data["builtin"]},
-            {"agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"},
+            {"agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"},
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1421,6 +1424,94 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertAlmostEqual(req_p.stat().st_mtime, old_mtime, delta=1.0)
             self.assertEqual(json.loads(pj_p.read_text(encoding="utf-8"))["version"], aw_plugins.discover_builtin_plugins()["sci-compute"][1]["version"])
             self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+
+    def test_upgrade_from_v0_1_0_to_current_baseline_and_add_devcontainer_plugin(self) -> None:
+        """端到端模拟 v0.1.0 存量业务项目直接平滑升级至当前版本，并按需加装 vscode-devcontainer 插件。"""
+        _ensure_scripts_on_path()
+        from awkit import common as aw_common
+        from awkit import plugins as aw_plugins
+
+        tpl_ver = aw_common.parse_kit_version()
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "v010_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "v010_proj", "--plugins", "report-cn,remote-docker"]).returncode,
+                0,
+            )
+
+            # 1) 构造干净的 v0.1.0 状态：旧版 Dockerfile.base / compose.yml / lint.py / remote-docker 0.1.0 + 人类定制 Part B/.env/.gitignore
+            agents_p = proj / "AGENTS.md"
+            old_agents = re.sub(r"`v\d+\.\d+\.\d+`", "`v0.1.0`", agents_p.read_text(encoding="utf-8"), count=1)
+            old_agents += "\n- [U] 2026-12-14 保留人类自定义规则\n"
+            agents_p.write_text(old_agents, encoding="utf-8", newline="\n")
+
+            gi_p = proj / ".gitignore"
+            gi_p.write_text(gi_p.read_text(encoding="utf-8") + "\n# user custom ignore\nmy_secret_cache/\n", encoding="utf-8", newline="\n")
+
+            env_p = proj / ".docker" / ".env"
+            env_p.write_text(env_p.read_text(encoding="utf-8") + "\n# user comment\nCUSTOM_FLAG=keep_me\n", encoding="utf-8", newline="\n")
+
+            base_df_p = proj / ".docker" / "base" / "Dockerfile.base"
+            old_base_df = base_df_p.read_text(encoding="utf-8").replace("    openssh-client \\\n    vim", "    openssh-client")
+            old_base_df = old_base_df.split("# Pre-create default UID/GID 1000")[0] + 'WORKDIR /workspace\nENTRYPOINT ["/usr/local/bin/kit-entrypoint.sh"]\nCMD ["sleep", "infinity"]\nLABEL template.image_major="1"\n'
+            base_df_p.write_text(old_base_df, encoding="utf-8", newline="\n")
+
+            compose_p = proj / ".docker" / "compose.yml"
+            old_compose = re.sub(r"^\s*hostname:.*\n", "", compose_p.read_text(encoding="utf-8"), flags=re.MULTILINE)
+            compose_p.write_text(old_compose, encoding="utf-8", newline="\n")
+
+            rem_dir = proj / "ai_plugins" / "remote-docker"
+            rem_pj = rem_dir / "plugin.json"
+            rem_data = json.loads(rem_pj.read_text(encoding="utf-8"))
+            rem_data["version"] = "0.1.0"
+            rem_pj.write_text(json.dumps(rem_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            rem_skill = rem_dir / "SKILL.md"
+            rem_skill.write_text(rem_skill.read_text(encoding="utf-8").replace("Remote-SSH", "旧说明"), encoding="utf-8", newline="\n")
+
+            # 同步将 .kit-manifest.json 标为干净的 v0.1.0 基线（无本地漂移）
+            mp = proj / "ai_docs" / ".kit-manifest.json"
+            m = json.loads(mp.read_text(encoding="utf-8"))
+            m["kit_version"] = "0.1.0"
+            m["managed"][".docker/base/Dockerfile.base"] = aw_common.sha256_managed_file(base_df_p, ".docker/base/Dockerfile.base")
+            m["managed"][".docker/compose.yml"] = aw_common.sha256_managed_file(compose_p, ".docker/compose.yml")
+            m["plugins"]["remote-docker"]["version"] = "0.1.0"
+            m["plugins"]["remote-docker"]["digest"] = aw_plugins.sha256_dir(rem_dir)
+            mp.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+            # 2) awkit check 检测到可升级
+            chk_before = _awkit(["check", "--dest", str(proj)])
+            self.assertEqual(chk_before.returncode, 1, msg=chk_before.stdout + chk_before.stderr)
+            self.assertIn("OUT-OF-SYNC", chk_before.stdout)
+
+            # 3) awkit upgrade 平滑完成零冲突，保留所有人类定制并更新受管文件与内置插件
+            up_res = _awkit(["upgrade", "--dest", str(proj)])
+            self.assertEqual(up_res.returncode, 0, msg=up_res.stdout + up_res.stderr)
+            self.assertIn(f"-> v{tpl_ver}", up_res.stdout)
+            self.assertIn("Dockerfile.base 已更新", up_res.stdout)
+
+            new_m = json.loads(mp.read_text(encoding="utf-8"))
+            self.assertEqual(new_m["kit_version"], tpl_ver)
+            self.assertEqual(new_m["upgrade_status"], "complete")
+            self.assertEqual(new_m["pending_conflicts"], [])
+
+            new_agents = agents_p.read_text(encoding="utf-8")
+            self.assertIn(f"`v{tpl_ver}`", new_agents)
+            self.assertIn("保留人类自定义规则", new_agents)
+            self.assertIn("my_secret_cache/", gi_p.read_text(encoding="utf-8"))
+            self.assertIn("CUSTOM_FLAG=keep_me", env_p.read_text(encoding="utf-8"))
+            self.assertIn("useradd -u 1000 -g 1000", base_df_p.read_text(encoding="utf-8"))
+            self.assertIn("vim", base_df_p.read_text(encoding="utf-8"))
+            self.assertIn("hostname:", compose_p.read_text(encoding="utf-8"))
+            self.assertIn("Remote-SSH", rem_skill.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(rem_pj.read_text(encoding="utf-8"))["version"], "0.1.1")
+
+            # 4) 升级后可按需直接加装 vscode-devcontainer 插件，且 check & lint 全绿
+            add_dc = _awkit(["plugin", "add", "vscode-devcontainer", "--dest", str(proj)])
+            self.assertEqual(add_dc.returncode, 0, msg=add_dc.stdout + add_dc.stderr)
+            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+            lint_after = _run([sys.executable, str(proj / "ai_src" / "lint.py"), "--json"], cwd=proj)
+            self.assertEqual(lint_after.returncode, 0, msg=lint_after.stdout + lint_after.stderr)
+            self.assertTrue(json.loads(lint_after.stdout)["ok"])
 
 
 if __name__ == "__main__":

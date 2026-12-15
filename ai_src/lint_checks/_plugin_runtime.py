@@ -377,6 +377,60 @@ def extract_compose_service_names(compose_path: Path) -> list[str]:
     return names
 
 
+def extract_compose_service_images(compose_path: Path) -> list[tuple[str, str]]:
+    """从 compose 文件解析 (service_name, image) 列表（纯标准库，保留声明顺序）。"""
+    if not compose_path.is_file():
+        return []
+    try:
+        lines = compose_path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return []
+    in_services = False
+    services_indent = 0
+    child_indent: int | None = None
+    cur_svc: str | None = None
+    svc_prop_indent: int | None = None
+    results: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if not in_services:
+            if re.match(r"^\s*services\s*:\s*(?:#.*)?$", line):
+                in_services = True
+                services_indent = indent
+                child_indent = None
+                cur_svc = None
+                svc_prop_indent = None
+            continue
+        if indent <= services_indent:
+            in_services = False
+            cur_svc = None
+            svc_prop_indent = None
+            continue
+        if child_indent is None:
+            child_indent = indent
+        if indent == child_indent:
+            m_svc = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:", line)
+            cur_svc = m_svc.group(1) if m_svc else None
+            svc_prop_indent = None
+            continue
+        if cur_svc is None:
+            continue
+        if svc_prop_indent is None:
+            svc_prop_indent = indent
+        if indent == svc_prop_indent:
+            m_img = re.match(r"^\s*image\s*:\s*([^\s#]+)", line)
+            if m_img:
+                img = m_img.group(1).strip().strip("'\"")
+                if img and (cur_svc, img) not in seen_pairs:
+                    seen_pairs.add((cur_svc, img))
+                    results.append((cur_svc, img))
+    return results
+
+
 def validate_plugin_dir(
     plugin_dir: Path,
     kit_version: str | None = None,
@@ -820,6 +874,58 @@ def expected_box_base_image(
         if isinstance(bimg, str) and bimg.strip():
             return bimg.strip()
     return default_base_image
+
+
+def resolve_docker_bootstrap_plan(
+    root: Path,
+    valid_plugins: dict[str, tuple[Path, dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """静态解析当前项目的 Docker 基础镜像依赖链（零子进程，供 lint --sync-plugins 与插件脚本共用）。"""
+    compose_path = root / COMPOSE_REL
+    if not compose_path.is_file() or _is_raw_template_root(root):
+        return {
+            "enabled": False,
+            "mode": "host",
+            "default_base_image": "",
+            "box_base_image": "",
+            "base_chain": [],
+        }
+
+    docker_env = read_docker_env(root)
+    target = (docker_env.get("DOCKER_TARGET") or "local").strip().lower()
+    compose_text = compose_path.read_text(encoding="utf-8-sig")
+    default_base = parse_default_base_image_from_compose(compose_text)
+    plugins_map = valid_plugins if valid_plugins is not None else discover_installed_plugins(root)[0]
+    box_base = expected_box_base_image(plugins_map, default_base)
+
+    base_chain: list[dict[str, str]] = [{"service": "base-image", "image": default_base}]
+    if box_base and box_base != default_base:
+        matched_svc = ""
+        for _, (pdir, pdata) in sorted(plugins_map.items()):
+            docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
+            if not isinstance(docker_cfg, dict):
+                continue
+            cfile = docker_cfg.get("compose_file")
+            if not isinstance(cfile, str) or not cfile.strip():
+                continue
+            cpath, cerr = resolve_within_dir(pdir, cfile, "contributions.docker.compose_file")
+            if cerr or cpath is None or not cpath.is_file():
+                continue
+            for svc, img in extract_compose_service_images(cpath):
+                if img == box_base:
+                    matched_svc = svc
+                    break
+            if matched_svc:
+                break
+        base_chain.append({"service": matched_svc, "image": box_base})
+
+    return {
+        "enabled": True,
+        "mode": "remote-ssh" if target == "remote-ssh" else "local",
+        "default_base_image": default_base,
+        "box_base_image": box_base,
+        "base_chain": base_chain,
+    }
 
 
 def expected_box_volumes(

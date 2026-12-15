@@ -988,6 +988,17 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             f"[INFO] 已启用 Docker 容器编排（{COMPOSE_REL}）；后续可执行：\n"
             f"  docker compose -f {COMPOSE_REL} --profile base build base-image && docker compose -f {COMPOSE_REL} up -d --build"
         )
+    elif plan.use_docker:
+        updated_rels = {rel for rel, mode in plan.file_plans if mode in ("create", "overwrite")}
+        if ".docker/base/Dockerfile.base" in updated_rels:
+            print(
+                f"[INFO] 检测到 .docker/base/Dockerfile.base 已更新；若需启用最新底座镜像特性，可按需重建底座后重启：\n"
+                f"  docker compose -f {COMPOSE_REL} --profile base build base-image && docker compose -f {COMPOSE_REL} up -d --build"
+            )
+        elif COMPOSE_REL in updated_rels:
+            print(
+                f"[INFO] 检测到 {COMPOSE_REL} 已更新；可按需执行 `docker compose -f {COMPOSE_REL} up -d` 应用新编排。"
+            )
     return 0
 
 

@@ -62,3 +62,4 @@
 {"ts": "2026-12-13 17:39", "level": "C", "action": "fix", "tags": ["tools", "tests"], "tool": "Antigravity", "summary": "插件升级改为文件级增量同步，保留未改动文件原换行与时间戳以消除 Windows Git 假改动"}
 {"ts": "2026-12-14 12:03", "level": "C", "action": "refine", "tags": ["docker", "tests"], "tool": "Antigravity", "summary": "为 template/.docker/compose.yml 的 box 服务显式配置 hostname，避免容器终端显示随机哈希"}
 {"ts": "2026-12-14 14:41", "level": "C", "action": "refine", "tags": ["docker", "tests"], "tool": "Antigravity", "summary": "Dockerfile.base 新增系统级 core.filemode=false 与彩色交互式 bash 提示符及 ls/grep 配色"}
+{"ts": "2026-12-15 10:36", "level": "M", "action": "feat", "tags": ["docker", "tools"], "tool": "Antigravity", "summary": "发布 v0.1.1：--sync-plugins 新机一行启动指引、remote-docker Remote-SSH 指南与 vscode-devcontainer 插件", "refs": ["D034"]}

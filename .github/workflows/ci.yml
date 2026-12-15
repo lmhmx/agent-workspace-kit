@@ -71,7 +71,7 @@ jobs:
                   ).stdout
               )
               builtin_ids = sorted(p["id"] for p in plist["builtin"])
-              assert builtin_ids == ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute"], builtin_ids
+              assert builtin_ids == ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"], builtin_ids
 
               # Docker 模式 + 全部内置插件：验证 wheel 正确打包所有点文件与插件
               demo_docker = tmp_path / "demo_docker"

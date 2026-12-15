@@ -44,6 +44,8 @@ apply_compose_plugin_blocks = _plugin_runtime.apply_compose_plugin_blocks
 expected_plugin_compose_includes = _plugin_runtime.expected_plugin_compose_includes
 expected_box_base_image = _plugin_runtime.expected_box_base_image
 expected_box_volumes = _plugin_runtime.expected_box_volumes
+extract_compose_service_images = _plugin_runtime.extract_compose_service_images
+resolve_docker_bootstrap_plan = _plugin_runtime.resolve_docker_bootstrap_plan
 sync_plugins = _plugin_runtime.sync_plugins
 check_plugins_sync_status = _plugin_runtime.check_plugins_sync_status
 
@@ -233,60 +235,6 @@ def resolve_plugin_specs(
 
     exclude_set = set(excludes)
     return [entry for entry in selected if entry[0] not in exclude_set]
-
-
-def extract_compose_service_images(compose_path: Path) -> list[tuple[str, str]]:
-    """从插件 compose_file 解析 (service_name, image) 列表（纯标准库，保留声明顺序）。"""
-    if not compose_path.is_file():
-        return []
-    try:
-        lines = compose_path.read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return []
-    in_services = False
-    services_indent = 0
-    child_indent: int | None = None
-    cur_svc: str | None = None
-    svc_prop_indent: int | None = None
-    results: list[tuple[str, str]] = []
-    seen_pairs: set[tuple[str, str]] = set()
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if not in_services:
-            if re.match(r"^\s*services\s*:\s*(?:#.*)?$", line):
-                in_services = True
-                services_indent = indent
-                child_indent = None
-                cur_svc = None
-                svc_prop_indent = None
-            continue
-        if indent <= services_indent:
-            in_services = False
-            cur_svc = None
-            svc_prop_indent = None
-            continue
-        if child_indent is None:
-            child_indent = indent
-        if indent == child_indent:
-            m_svc = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:", line)
-            cur_svc = m_svc.group(1) if m_svc else None
-            svc_prop_indent = None
-            continue
-        if cur_svc is None:
-            continue
-        if svc_prop_indent is None:
-            svc_prop_indent = indent
-        if indent == svc_prop_indent:
-            m_img = re.match(r"^\s*image\s*:\s*([^\s#]+)", line)
-            if m_img:
-                img = m_img.group(1).strip().strip("'\"")
-                if img and (cur_svc, img) not in seen_pairs:
-                    seen_pairs.add((cur_svc, img))
-                    results.append((cur_svc, img))
-    return results
 
 
 def extract_plugin_docker_info(plugin_dir: Path, pdata: dict[str, Any]) -> dict[str, Any]:

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "remote-docker",
   "name": "远程服务器 Docker 原位协作",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "requires_kit": ">=0.1.0",
   "description": "远程 Linux 服务器 Docker 原位执行与护栏插件（经 ~/.ssh/config 别名直连原位操作，零整仓同步、禁全局 docker context 切换）",
   "activation": {

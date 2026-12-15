@@ -31,6 +31,7 @@
 - [M][#arch][#tools][refine] 2026-12-13 01:03 · Antigravity · 确立 pyproject.toml 唯一版本真源并清除文档/代码/测试版本硬编码，发布 v1.0.1（refs: D031）
 - [M][#tools][#docs][feat] 2026-12-13 16:08 · Antigravity · 改造为标准 wheel/sdist 可安装包（awkit 顶层包 + 内置 template/plugins，支持 git+https/ssh 直接安装）（refs: D032）
 - [M][#arch][#tools][refine] 2026-12-13 16:24 · Antigravity · 将 agent-workspace-kit 与 5 个内置插件版本号统一回调至 0.1.0 并同步管理项目自举基线（refs: D033）
+- [M][#docker][#tools][feat] 2026-12-15 10:36 · Antigravity · 发布 v0.1.1：--sync-plugins 新机一行启动指引、remote-docker Remote-SSH 指南与 vscode-devcontainer 插件（refs: D034）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -50,4 +51,4 @@
 - [C][#docker][#tools][feat] 2026-12-12 18:08 · Antigravity · 新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker（refs: D021）
 - [C][#arch][#tools][refine] 2026-12-12 17:44 · Antigravity · v0.6.0 精修：3文件干净根目录(.docker/)、底座 hook_bus、单源 _plugin_runtime 与 plugin new 脚手架（refs: D020）
 
-> 统计：总计 64 条（M=25, C=39）。
+> 统计：总计 65 条（M=26, C=39）。
