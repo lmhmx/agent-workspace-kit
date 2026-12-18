@@ -7,16 +7,15 @@
 ## 1. 设计理念与核心约束
 
 1. **目录即边界与洁净项目根**：
-   - 每个插件全部文件完整收敛在派生项目的 `ai_plugins/<id>/` 目录下，移除该目录即可彻底卸载，不污染 `ai_src/` 或其他业务目录。
-   - 派生项目根目录仅保留 3 个核心文件（`AGENTS.md`、`README.md`、`.gitignore`）；容器编排、忽略白名单与本机容器变量统一收敛至 `.docker/compose.yml`、`.docker/Dockerfile.dockerignore` 与 `.docker/.env`。
+   - 每个插件全部文件完整收敛在派生项目的 `ai_plugins/<id>/` 目录下，移除该目录即可彻底卸载，不污染 `ai_src/` 或其他业务目录,容器编排、忽略白名单与本机容器变量统一放至 `.docker/compose.yml`、`.docker/Dockerfile.dockerignore` 与 `.docker/.env`。
 2. **对 `AGENTS.md`、`TOOLS.md` 与 `.gitignore` 零侵入**：
-   - 插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落或占位槽位（已彻底移除旧版 `<!-- PACK:... -->` 槽位）。
-   - 项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略及 `reference/` 保护），插件与同步脚本永不自动改写 `.gitignore`。
+   - 插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落。
+   - 项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略及 `reference/` 保护），插件与同步脚本不自动改写 `.gitignore`。
 3. **懒加载按需激活（Lazy Activation）**：
    - 宿主同步命令（`python ai_src/lint.py --sync-plugins` 或 `awkit plugin sync`）为每个已安装插件在 `.agents/skills/<id>/SKILL.md` 生成极薄 AAIF 触发桩（仅含 `activation.when` 与指向 `ai_plugins/<id>/<skill>` 的相对链接）。
    - `python ai_src/lint.py --brief` 动态输出 `[已安装插件 (N)]` 单行触发索引（`- <id>: <when> -> ai_plugins/<id>/<skill>`）。
    - AI 会话默认不预读任何插件目录，仅在当前任务命中 `activation.when` 时才按需打开对应 `SKILL.md`。
-4. **宿主机纯标准库与跨平台**：所有在宿主机执行的插件脚本（`checks`、`tools`、`hooks`）必须仅依赖 Python 3.11+ 标准库，显式声明 UTF-8 / `utf-8-sig` 读写，兼容 Windows / Linux / macOS，且安全/治理检查须遵循 **fail-closed** 原则。
+4. **宿主机纯标准库与跨平台**：所有在宿主机执行的插件脚本（`checks`、`tools`、`hooks`）必须仅依赖 Python 3.11+ 标准库，显式声明 UTF-8 / `utf-8-sig` 读写，兼容 Windows / Linux / macOS。
 
 ---
 
