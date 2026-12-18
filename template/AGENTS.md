@@ -61,15 +61,15 @@
 | 工程元文档 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范与参考摘要（供所有协作者阅读） |
 | 临时阶段任务 | `.awkit/tasks/` | 阶段任务清单（过程产物，完成后直接删除，亦可用 GitHub Issues） |
 | AI 辅助 / 质检脚本 | `.awkit/scripts/` | 项目自建辅助/质检脚本与 `TOOLS.md`（治理引擎由 `awkit` CLI 提供） |
-| 可选扩展插件 | `.awkit/plugins/<id>/` | 🔒 自包含只读插件；禁止预读全部插件内容，仅在 `.agents/skills/` 或 `awkit brief` 触发时按需读对应 `SKILL.md` |
+| 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件放此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
 | 临时输出 / 草稿 | `.awkit/tmp/` | 运行中间产物与草稿（已 `.gitignore`，可随时清空） |
 | 容器编排与环境 | `.docker/` | 可选容器环境配置与说明，🔒 变更前须征得同意 |
 
 - **五类文件所有权**（详见 `.awkit/manifest.json`）：
-  - **模板受管 🔒**：`AGENTS.md` Part B、容器底座及内置 `.awkit/plugins/`。
-  - **项目自有 ✏️**：`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`docs/dev/decisions.md`、自建 `.awkit/scripts/check_*.py`、`TOOLS.md` 自定义区、本地 `.awkit/plugins/`。
+  - **模板受管 🔒**：`AGENTS.md` Part B 与 `.docker/` 底座（内置插件随 `awkit` 提供，不拷贝进项目）。
+  - **项目自有 ✏️**：`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`docs/dev/decisions.md`、自建 `.awkit/scripts/check_*.py`、`TOOLS.md` 自定义区、自定义 `.awkit/plugins/`。
   - **种子文件**：`README.md`、`.awkit/config.json` 与插件种子，初始化后移交项目。
-  - **机器生成 / 本机私有**：`.awkit/manifest.json`、`.agents/skills/` 存根由脚本维护禁手改；`.docker/.env`、`compose.override.yml`、`AGENTS.local.md` 不入库。
+  - **机器生成 / 本机私有**：`.awkit/manifest.json`（及可选 `.agents/skills/` 存根）由脚本维护禁手改；`.docker/.env`、`compose.override.yml`、`AGENTS.local.md` 不入库。
 - **不重复写与洁净**
   - 项目进展与规划写 `README.md`，操作规范写 `AGENTS.md` Part A，长期工程规范放 `docs/dev/` 并在 `A4` 索引，临时任务放 `.awkit/tasks/`（完成后直接删除）。
   - 不在根目录新建 `SUMMARY.md`、`notes.txt`、`test_xxx.py`。
@@ -88,7 +88,7 @@
 - 无论父 AI 内部派发多少子 Agent，治理写口对外唯一；子 Agent 严禁改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md` 或 `.awkit/`，仅返回改动清单、验证输出与建议决策，由父 AI 统一验收与更新。
 
 ### 常规开工、收工与文档自维护
-- **开工**：新会话或切换任务阶段时先读 `README.md`（了解项目概况、当前进展与聚焦任务）与本文件，并运行 `awkit brief`；按需通过 `awkit brief` 插件路由或 `awkit tools` 定位插件与工具。
+- **开工**：新会话或切换任务阶段时先读 `README.md`（了解项目概况、当前进展与聚焦任务）与本文件，并运行 `awkit brief`；按需通过 `awkit plugin show <id>` 或 `awkit tools` 查阅插件与工具。
 - **收工（按粒度触发）**：产生实质变更或阶段推进时，**覆盖更新 `README.md` 的「当前进展」**（当前阶段、最近完成与验证结论、当前有效交付件、阻塞/待决）；**微小改动**（错别字、注释、纯问答或只读排查等不改变程序行为与交付产物的操作）无需更新。
 - **`README.md` 写边界**：`README.md` 中的「项目概况」与「未来规划与当前任务」由人类主导，AI 可提建议或按明确指令勾选已完成项，不得擅自改写项目目标、优先级或删除未完成项。
 - **尊重决策与更新时机**：

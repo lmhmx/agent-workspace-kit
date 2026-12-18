@@ -10,12 +10,14 @@
 
 | 使用场景 | 命令 | 一句话说明 |
 |---|---|---|
-| 开工一键状态快照 | `awkit brief` | 聚合 `README.md` 进展与聚焦任务、已安装插件路由、专题计划、Git 与容器状态 |
-| 项目交付与治理体检 | `awkit lint` | 自动加载 `.awkit/scripts/` 与 `.awkit/plugins/` 质检模块，支持 `--only`、`--json` |
-| 动态工具总清单 | `awkit tools` | 动态汇总全部已安装 `.awkit/plugins/<id>/` 声明的工具入口（支持 `--json`） |
-| 宿主机插件同步 | `awkit plugin sync` | 同步 `.agents/skills/` 薄存根、`.docker/compose.yml` 插件编排区块、工作区种子与日志标签 |
+| 开工一键状态快照 | `awkit brief` | 聚合 `README.md` 进展与聚焦任务、已启用插件与技能摘要、任务清单、Git 与容器状态 |
+| 按需查阅插件说明 | `awkit plugin show <id>` | 按需打印内置或自定义插件的 `SKILL.md` 及附带说明文件 |
+| 项目交付与治理体检 | `awkit lint` | 自动加载 `.awkit/scripts/` 与已启用插件质检模块，支持 `--only`、`--json` |
+| 动态工具总清单 | `awkit tools` | 动态汇总已启用插件声明的工具入口（支持 `--json`） |
+| 宿主机插件同步 | `awkit plugin sync` | 同步插件依赖至 `.docker/` 受管区块、更新 `compose.yml` 与补齐工作区种子（默认不生成 `.agents/skills/`） |
+| 构建共享基础镜像 | `awkit docker build-image` | 在宿主机按当前项目需要构建缺失的共享基础镜像（如 `base` / `report-cn`；另支持 `list-images` / `show-image`） |
 | 综合健康诊断 | `awkit doctor` | 诊断受管清单、插件、治理规则、Git 与 Docker 环境状态 |
-| 查看完整 CLI 用法 | `awkit --help` | 查看 `init` / `upgrade` / `check` / `scan` / `plugin` 等全部子命令 |
+| 查看完整 CLI 用法 | `awkit --help` | 查看 `init` / `upgrade` / `check` / `scan` / `plugin` / `docker` 等全部子命令 |
 
 > 已安装扩展插件（`.awkit/plugins/<id>/`）的工具入口由 `awkit tools` 自动聚合展示，无需手工写入本表。
 <!-- KIT:TOOLS-MANAGED END -->

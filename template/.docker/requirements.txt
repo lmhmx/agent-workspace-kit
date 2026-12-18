@@ -1,3 +1,7 @@
 # 本项目专属 Python 增量依赖（每行一个包名，如 scikit-learn>=1.5；# 开头为注释）
 # 修改后执行 `docker compose -f .docker/compose.yml up -d --build`，
 # 仅在几秒内增量重建本项目专属镜像，不会修改或污染共用基础镜像。
+
+# KIT:PLUGINS BEGIN
+# (由 awkit plugin sync 自动写入已启用插件的 Python 依赖，请勿手工修改本区块)
+# KIT:PLUGINS END

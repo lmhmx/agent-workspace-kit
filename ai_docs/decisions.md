@@ -223,3 +223,9 @@
 - **日期**：2026-12-18
 - **决策**：收拢模板非业务目录为单一 `.awkit/`（`manifest.json`、`config.json`、`plugins/`、`scripts/`、`tasks/`、gitignored `tmp/`），将面向所有协作者（含非 AI）的架构决策与长期规范迁至 `docs/dev/`（`decisions.md`），取消 `topics/` 与 `archive/`，并移除默认 `reference/` 与 `deliverables/`（默认仅建 `src/` 与 `docs/`）。
 - **原因**：保持 `docs/` 归业务正式文档干净无污染，让不用 AI 的协作者也能在 `docs/dev/` 查阅决策与规范，同时使根目录更清爽并方便团队按需对 `.awkit/` 整体入库或隐藏。
+
+## D038
+
+- **日期**：2026-12-19
+- **决策**：采用插件混合模式与平铺 `.docker/` 架构：内置插件留在 `awkit` 包内按 `.awkit/config.json` 声明启用，自定义插件保留 `.awkit/plugins/` Drop-in；默认不生成 `.agents/skills/`，由 `awkit brief` 列出摘要并按需 `awkit plugin show <id>` 阅读；取消 `.docker/plugins/` 与项目内 `.docker/base/`，插件依赖与服务合并进 `.docker/` 受管区块，共享基础镜像由宿主机 `awkit docker build-image [base|<plugin>]` / `list-images` / `show-image` 管理。
+- **原因**：避免向业务仓库拷贝内置插件与重复基础镜像文件，消除 `.agents/` 同步漂移与跨机 CRLF 冲突，同时保持标准 `docker compose` 工作流与清晰的宿主/容器职责边界。

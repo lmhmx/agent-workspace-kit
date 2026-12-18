@@ -19,5 +19,6 @@
     "decision_max_lines": 5,
     "skill_max_lines": 150
   },
+  "enabled_plugins": [],
   "plugins": {}
 }

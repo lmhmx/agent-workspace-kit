@@ -1,19 +1,6 @@
 name: ${COMPOSE_PROJECT_NAME:-{{PROJECT_NAME}}}
 
-# KIT:PLUGINS-INCLUDE BEGIN
-# KIT:PLUGINS-INCLUDE END
-
 services:
-  base-image:
-    profiles: ["base"]
-    build:
-      context: ./base
-      dockerfile: Dockerfile.base
-      args:
-        APT_MIRROR: ${APT_MIRROR-mirrors.tuna.tsinghua.edu.cn}
-        PIP_INDEX_URL: ${PIP_INDEX_URL-https://pypi.tuna.tsinghua.edu.cn/simple}
-    image: common-ai-base:1
-
   box:
     hostname: ${COMPOSE_PROJECT_NAME:-{{PROJECT_NAME}}}
     build:
@@ -37,3 +24,6 @@ services:
       # - ../reference:/workspace/reference:ro  # 可选：如需只读参考资料目录，取消注释并先手动创建 reference/
       # KIT:BOX-VOLUMES BEGIN
       # KIT:BOX-VOLUMES END
+
+  # KIT:PLUGINS-SERVICES BEGIN
+  # KIT:PLUGINS-SERVICES END

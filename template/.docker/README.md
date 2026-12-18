@@ -5,13 +5,13 @@
 ## 常用命令（宿主机项目根目录执行）
 
 ```bash
-# 1. 新克隆后探测宿主机环境并生成/更新 .docker/.env，同时同步插件编排区块
+# 1. 新克隆后探测宿主机环境并生成/更新 .docker/.env，同时同步插件依赖与 compose 区块
 awkit plugin sync
 
-# 2. 首次构建共享基础镜像（本机仅需一次）
-docker compose -f .docker/compose.yml --profile base build base-image
+# 2. 按当前项目需要构建缺失的共享基础镜像（如 base / report-cn；查看详情用 awkit docker list-images / show-image）
+awkit docker build-image
 
-# 3. 构建并启动容器（自动汇总 .docker/ 与 .awkit/plugins/*/{requirements.txt,apt-packages.txt}）
+# 3. 构建并启动容器（自动安装 .docker/requirements.txt 与 .docker/apt-packages.txt，含插件受管区块）
 docker compose -f .docker/compose.yml up -d --build
 
 # 4. 如需从宿主机直接向容器内执行命令
@@ -26,6 +26,7 @@ docker image prune -f
 ```
 
 ## 说明
+- **插件依赖**：已启用插件的依赖由 `awkit plugin sync` 自动写入 `.docker/requirements.txt` 与 `.docker/apt-packages.txt` 的 `# KIT:PLUGINS BEGIN/END` 受管区块。
 - **本机私有配置**：`.docker/.env`（已 `.gitignore`）顶部自带格式说明；需直连官方源时将 `APT_MIRROR=` 与 `PIP_INDEX_URL=` 置空。
-- **容器内 `awkit`**：构建时安装至独立 `/opt/awkit`（不污染 `pip freeze`）；容器内仅建议运行 `brief` / `tools` / `lint`，升级项目请仍在宿主机执行 `awkit upgrade`（宿主机升版后重建容器即可同步）。
+- **容器内 `awkit`**：构建时安装至独立 `/opt/awkit`（不污染 `pip freeze`）；容器内仅建议运行 `brief` / `tools` / `lint` / `plugin show`，构建基础镜像与升级项目请仍在宿主机执行（宿主机升版后重建容器即可同步）。
 - **挂载与覆写**：项目根目录映射至 `/workspace`；局部覆写可放 `.docker/compose.override.yml`（不入库）。如需只读挂载 `reference/`，可在 `.docker/compose.yml` 中取消对应注释。

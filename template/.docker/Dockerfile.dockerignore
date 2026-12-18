@@ -5,10 +5,4 @@
 .docker/.env
 .docker/compose*.yml
 .docker/base/
-!.awkit/
-.awkit/*
-!.awkit/plugins/
-!.awkit/plugins/*/
-.awkit/plugins/*/*
-!.awkit/plugins/*/requirements.txt
-!.awkit/plugins/*/apt-packages.txt
+.docker/README.md

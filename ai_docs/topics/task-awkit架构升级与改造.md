@@ -15,6 +15,7 @@
 - [x] `template/ai_src/TOOLS.md`：受管区改为 `awkit` CLI 速查表。
 - [x] `template/.docker/Dockerfile`：末层新增将 `awkit` 安装至独立 `/opt/awkit`（`--system-site-packages` + 软链 `/usr/local/bin/awkit`，支持 `ARG AWKIT_SPEC=""` 跳过）。
 - [x] 目录结构收拢（`D037`）：`template/` 取消 `ai_docs/` 与 `.ai-tmp/`，收拢为 `.awkit/`（`config.json`、`scripts/TOOLS.md`、`plugins/`、`tasks/`、`tmp/`）+ `docs/dev/decisions.md`；移除默认 `reference/`、`deliverables/`、`topics/` 与 `archive/`，并同步更新 `.gitignore` 与 `.docker/` 白名单/挂载注释。
+- [x] 插件混合模式与平铺 `.docker/` 模板草案（`D038`）：`.awkit/config.json` 新增 `enabled_plugins`，`.docker/requirements.txt` 与 `.docker/apt-packages.txt` 新增 `# KIT:PLUGINS` 受管区，`.docker/compose.yml` 移除 `base-image` 与 `include:` 改用 `# KIT:PLUGINS-SERVICES`，精简 `Dockerfile` / `Dockerfile.dockerignore` / `.docker/README.md` / `template/README.md` / `template/AGENTS.md` / `TOOLS.md`（注：`template/.docker/base/` 与 `template/ai_src/*.py` 暂留待后续迁入 `awkit/`）。
 - 注：`template/ai_src/*.py` 暂留原位，待下方第 1 项迁入 `awkit/` 时统一移除。
 
 ## 3. 待办改造清单
@@ -46,3 +47,10 @@
 ### 3.6 目录结构收拢（`D037`）
 - [ ] 更新 `awkit/common.py` 与 `creator.py`：`STANDARD_DIRS` 改为 `src`、`docs`、`docs/dev`、`.awkit/{plugins,scripts,tasks,tmp}`；`MANIFEST_REL` 改为 `.awkit/manifest.json`，`config.json` 改为 `.awkit/config.json`，`PROJECT_PLUGINS_REL` 改为 `.awkit/plugins`，decisions 路径改为 `docs/dev/decisions.md`。
 - [ ] 更新内置插件（如 `report-cn` 种子迁至 `docs/dev/`、`changelog` 迁至 `.awkit/`、`agent-hooks` 保护路径与任务检查更新）。
+
+### 3.7 插件混合模式与 Docker 共享地基（`D038`）
+- [ ] 内置插件留在 `awkit` 包内，通过 `.awkit/config.json` 的 `enabled_plugins` 启用；自定义 Drop-in 保留 `.awkit/plugins/`；移除内置插件整包拷贝、`sha256_dir` 摘要与升级冲突代码。
+- [ ] 新增 `awkit plugin show <id> [file]` 按需输出 `SKILL.md`/附带规范，`awkit run <plugin> <tool>` 调度内置/自定义插件脚本；`awkit brief` 列出已启用插件摘要并兼容扫描手写 `.agents/skills/`；`awkit plugin sync` 默认不生成 `.agents/skills/`（保留可选 `--skills`）。
+- [ ] `awkit plugin sync` 将插件依赖合并至 `.docker/requirements.txt` 与 `.docker/apt-packages.txt` 的 `# KIT:PLUGINS BEGIN/END` 区块，并更新 `.docker/compose.yml`（`# KIT:PLUGINS-SERVICES` / `BASE_IMAGE` / `VOLUMES`）；移除 `report-cn` 的 `compose.plugin.yml`。
+- [ ] 将 `template/.docker/base/` 迁入 `awkit/`，新增 `awkit docker build-image [base|<plugin>] [--dest] [--all] [--rebuild] [--no-cache] [--dry-run]`、`list-images`、`show-image [name]`；支持从内置及 `.awkit/plugins/` 的 `contributions.docker`（`base_image`、`base_from`、`base_dockerfile`、`base_context`）拓扑排序构建；`init` / `plugin add` / `plugin sync` / `doctor` 缺镜像时输出一键构建提示（可选 `--build-image`）。
+- [ ] 在容器内（`/.dockerenv`）执行 `awkit docker build-image` 时直接拦截并提示在宿主机运行。
