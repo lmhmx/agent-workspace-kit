@@ -211,3 +211,15 @@
 - **日期**：2026-12-18
 - **决策**：重划模板核心文档职责并调整 `AGENTS.md` 顺序：`README.md` 回归项目本身（概况、当前进展与交接、人类主导的未来规划与当前任务）；`AGENTS.md` 收敛为纯 AI 规则与项目操作规范，且 **Part B 置顶、Part A 在后**；原模板运维手册下沉至模板受管 `ai_docs/WORKSPACE.md`。
 - **原因**：让人与 AI 都能通过 `README.md` 直接掌握项目现状与推进方向，打开 `AGENTS.md` 第一眼即见本项目操作规范而不被长段通用规则遮挡，同时保持 `awkit upgrade` 对旧版 `Part A` 在前项目的无冲突兼容。
+
+## D036
+
+- **日期**：2026-12-18
+- **决策**：确立方案 A1 与 `AGENTS.md` 标号重构：治理/质检/钩子引擎由 `ai_src/` 迁入统一 `awkit` CLI（并在容器 `Dockerfile` 末层安装至 `/opt/awkit`）；`AGENTS.md` 调整为 `Part A`（项目规范）置顶 + `Part B`（受管通用规则 `KIT:PART-B`）在后并剥离 Docker/远程耦合；删除 `ai_docs/WORKSPACE.md` 改由 `.docker/README.md` 承载；现阶段改造**完全不考虑向后兼容**。
+- **原因**：消除人机命令割裂与业务仓库冗余脚本、避免容器内找不到 `awkit`、理顺“项目需求 vs 可选容器载体”边界，并以零历史包袱快速收敛模板架构。
+
+## D037
+
+- **日期**：2026-12-18
+- **决策**：收拢模板非业务目录为单一 `.awkit/`（`manifest.json`、`config.json`、`plugins/`、`scripts/`、`tasks/`、gitignored `tmp/`），将面向所有协作者（含非 AI）的架构决策与长期规范迁至 `docs/dev/`（`decisions.md`），取消 `topics/` 与 `archive/`，并移除默认 `reference/` 与 `deliverables/`（默认仅建 `src/` 与 `docs/`）。
+- **原因**：保持 `docs/` 归业务正式文档干净无污染，让不用 AI 的协作者也能在 `docs/dev/` 查阅决策与规范，同时使根目录更清爽并方便团队按需对 `.awkit/` 整体入库或隐藏。

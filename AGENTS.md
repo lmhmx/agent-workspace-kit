@@ -17,6 +17,7 @@
 - [U] 维护者视角：本仓库允许 AI 按指令修改 `template/`（含 `template/AGENTS.md` Part A）与 `plugins/`；根目录 `ai_src/`、`ai_plugins/` 与根 `AGENTS.md` Part A 为自举受管副本，改源后经 `awkit upgrade --dest . --allow-dirty` 同步。
 - [U] 不污染载荷与保护目录：外层说明、决策、日志与测试严禁写入 `template/` 或 `plugins/`；不要修改或删除 `.github/modernize/`。
 - [U] 架构联动与四层独立版本：修改核心组件前必核查专题 [specification-模板维护与联动矩阵.md](ai_docs/topics/specification-模板维护与联动矩阵.md)；模板版本唯一真源在 `pyproject.toml`，插件/契约/镜像 `:1` 各自独立演进。
+- [U] 暂不考虑向后兼容性：当前仍处于早期架构探索期，模板与 `awkit` 升级改造完全无需保留旧版兼容逻辑、旧标号回退或迁移垫片，可直接破坏性重构与清理。
 
 ## B2. 运行环境与常用命令
 - **执行环境**：纯 Python 3.11+ 本机模式（`--no-docker`，无 `.docker/`），核心引擎与全部回归测试零第三方依赖；已安装自举插件 `changelog` 与 `agent-hooks`。
@@ -35,6 +36,7 @@
 | 查看项目总览、当前进展、未来规划与 `awkit` 用法 | [README.md](README.md) |
 | 查看工作区运维与 `awkit` 协作速查（自举副本） | [WORKSPACE.md](ai_docs/WORKSPACE.md) |
 | 修改模板核心组件前核查架构联动矩阵与三层解耦细则 | [specification-模板维护与联动矩阵.md](ai_docs/topics/specification-模板维护与联动矩阵.md) |
+| 查看待执行的 `awkit` 架构升级与改造清单（方案 A1） | [task-awkit架构升级与改造.md](ai_docs/topics/task-awkit架构升级与改造.md) |
 | 查找本仓库底座与已安装插件脚本（或运行 `lint.py --tools`） | [TOOLS.md](ai_src/TOOLS.md) |
 | 查看或追加模板演进关键决策 | [decisions.md](ai_docs/decisions.md) |
 | 调整本仓库质检开关与 `nested_agents_skip_dirs` | [lint_config.json](ai_docs/lint_config.json) |

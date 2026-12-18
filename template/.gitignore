@@ -1,9 +1,6 @@
-# AI 临时目录、升级冲突与内部迭代交付物
-# （deliverables/ 保留空目录框架；正式对外交付放 handover/，留档报告放 ai_docs/reports/，均正常入库跟踪）
-.ai-tmp/
+# AI 临时目录与升级冲突
+.awkit/tmp/
 *.new
-deliverables/*
-!deliverables/.gitkeep
 
 # 个人本地 AI 规则与工具覆写（不入库）
 AGENTS.local.md
@@ -65,7 +62,7 @@ build/
 *.bbl
 *.blg
 
-# 保护只读原始参考资料不被上方数据/日志/编译缓存规则误忽略
+# 如项目按需创建 reference/ 原始资料目录，保护其不被上方规则误忽略
 !reference/
 !reference/**
 

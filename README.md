@@ -203,15 +203,15 @@ python ai_plugins/changelog/scripts/log_tool.py validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.1.1` 已发布至 `origin/main`，持续打磨模板人机协作结构
-- **最近完成与验证结论**：完成 `README.md` / `AGENTS.md` / `ai_docs/WORKSPACE.md` 职责重划（D035）：项目概况、当前进展与未来规划回归 `README.md`，`AGENTS.md` 收敛为 AI 规则与操作规范并将 Part B 置顶，工作区运维手册下沉至受管 `ai_docs/WORKSPACE.md`。
+- **当前阶段**：`v0.1.1` 已发布至 `origin/main`，正在推进 `D036`（方案 A1）模板架构重构
+- **最近完成与验证结论**：已完成 `template/` 文档与 `Dockerfile` 草案调整（`Part A` 项目规范置顶 / `Part B` 通用规则在后、去 Docker 耦合、`.docker/README.md` 替代 `WORKSPACE.md`、`awkit` 命令统一与 `/opt/awkit` 容器安装）；`template/ai_src/*.py` 暂留原位，**尚未**同步改造 `awkit/` 引擎、内置插件与管理项目自举副本。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
-- **阻塞 / 待决**：无阻塞；暂不发布至 PyPI，优先通过 Git 仓库与 GitHub Release 分发。
+- **阻塞 / 待决**：无阻塞；本阶段明确**不考虑向后兼容**，可直接破坏性重构。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [ ] 完成 `D035` 全仓回归验证，并按需决定是否升版或提交推送
+- [ ] 按 [ai_docs/topics/task-awkit架构升级与改造.md](ai_docs/topics/task-awkit架构升级与改造.md) 执行 `awkit` 引擎迁移、`Part A`/`Part B` 适配、插件同步与全量回归（无需考虑向后兼容）
 
 ### 后续规划
-- [ ] 持续跟进多项目升级与插件生态打磨
+- [ ] 完成 `D036` 改造后统一自举同步、按需升版并提交推送
