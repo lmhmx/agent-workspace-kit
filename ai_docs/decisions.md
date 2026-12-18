@@ -229,3 +229,9 @@
 - **日期**：2026-12-19
 - **决策**：采用插件混合模式与平铺 `.docker/` 架构：内置插件留在 `awkit` 包内按 `.awkit/config.json` 声明启用，自定义插件保留 `.awkit/plugins/` Drop-in；默认不生成 `.agents/skills/`，由 `awkit brief` 列出摘要并按需 `awkit plugin show <id>` 阅读；取消 `.docker/plugins/` 与项目内 `.docker/base/`，插件依赖与服务合并进 `.docker/` 受管区块，共享基础镜像由宿主机 `awkit docker build-image [base|<plugin>]` / `list-images` / `show-image` 管理。
 - **原因**：避免向业务仓库拷贝内置插件与重复基础镜像文件，消除 `.agents/` 同步漂移与跨机 CRLF 冲突，同时保持标准 `docker compose` 工作流与清晰的宿主/容器职责边界。
+
+## D039
+
+- **日期**：2026-12-19
+- **决策**：完成模板细节收口：精简 `template/AGENTS.md`（去除 `A1`/`A2` 与 `B5` 重复、清空 `A3` 默认假坑、五类所有权简化为三类）；删除默认 `TOOLS.md`（由 `awkit --help` / `awkit tools` 替代，后续移除 `KIT:TOOLS-MANAGED` 逻辑）；`template/.gitignore` 保留科研/LaTeX 全家桶并清理旧版根目录 `compose*.yml` 残留及重归类 LaTeX 后缀。
+- **原因**：进一步消除模板冗余与重复维护负担，同时保留科研与文档排版场景的开箱即用忽略规则。

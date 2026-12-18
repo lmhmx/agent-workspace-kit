@@ -16,6 +16,7 @@
 - [x] `template/.docker/Dockerfile`：末层新增将 `awkit` 安装至独立 `/opt/awkit`（`--system-site-packages` + 软链 `/usr/local/bin/awkit`，支持 `ARG AWKIT_SPEC=""` 跳过）。
 - [x] 目录结构收拢（`D037`）：`template/` 取消 `ai_docs/` 与 `.ai-tmp/`，收拢为 `.awkit/`（`config.json`、`scripts/TOOLS.md`、`plugins/`、`tasks/`、`tmp/`）+ `docs/dev/decisions.md`；移除默认 `reference/`、`deliverables/`、`topics/` 与 `archive/`，并同步更新 `.gitignore` 与 `.docker/` 白名单/挂载注释。
 - [x] 插件混合模式与平铺 `.docker/` 模板草案（`D038`）：`.awkit/config.json` 新增 `enabled_plugins`，`.docker/requirements.txt` 与 `.docker/apt-packages.txt` 新增 `# KIT:PLUGINS` 受管区，`.docker/compose.yml` 移除 `base-image` 与 `include:` 改用 `# KIT:PLUGINS-SERVICES`，精简 `Dockerfile` / `Dockerfile.dockerignore` / `.docker/README.md` / `template/README.md` / `template/AGENTS.md` / `TOOLS.md`（注：`template/.docker/base/` 与 `template/ai_src/*.py` 暂留待后续迁入 `awkit/`）。
+- [x] `AGENTS.md` 去重、`TOOLS.md` 移除与 `.gitignore` 清理（`D039`）：去除 `A1`/`A2` 与 `B5` 重复、清空 `A3` 占位条目、五类所有权简化为三类；删除 `template/.awkit/scripts/TOOLS.md` 改留 `.gitkeep`；`.gitignore` 保留全家桶并移除旧 `compose*.yml` 残留。
 - 注：`template/ai_src/*.py` 暂留原位，待下方第 1 项迁入 `awkit/` 时统一移除。
 
 ## 3. 待办改造清单
@@ -51,6 +52,12 @@
 ### 3.7 插件混合模式与 Docker 共享地基（`D038`）
 - [ ] 内置插件留在 `awkit` 包内，通过 `.awkit/config.json` 的 `enabled_plugins` 启用；自定义 Drop-in 保留 `.awkit/plugins/`；移除内置插件整包拷贝、`sha256_dir` 摘要与升级冲突代码。
 - [ ] 新增 `awkit plugin show <id> [file]` 按需输出 `SKILL.md`/附带规范，`awkit run <plugin> <tool>` 调度内置/自定义插件脚本；`awkit brief` 列出已启用插件摘要并兼容扫描手写 `.agents/skills/`；`awkit plugin sync` 默认不生成 `.agents/skills/`（保留可选 `--skills`）。
+- [ ] 支持插件资源单文件覆写（项目 `.awkit/plugins/<id>/` 下同名文件优先，缺失回退 `awkit` 包内默认），新增 `awkit plugin export <id> <file>` 一键导出；`report-cn` 配置支持 `extra_banned_file` 外挂词表（与已有 `allowed_terms`/`banned_terms` 配合）。
 - [ ] `awkit plugin sync` 将插件依赖合并至 `.docker/requirements.txt` 与 `.docker/apt-packages.txt` 的 `# KIT:PLUGINS BEGIN/END` 区块，并更新 `.docker/compose.yml`（`# KIT:PLUGINS-SERVICES` / `BASE_IMAGE` / `VOLUMES`）；移除 `report-cn` 的 `compose.plugin.yml`。
 - [ ] 将 `template/.docker/base/` 迁入 `awkit/`，新增 `awkit docker build-image [base|<plugin>] [--dest] [--all] [--rebuild] [--no-cache] [--dry-run]`、`list-images`、`show-image [name]`；支持从内置及 `.awkit/plugins/` 的 `contributions.docker`（`base_image`、`base_from`、`base_dockerfile`、`base_context`）拓扑排序构建；`init` / `plugin add` / `plugin sync` / `doctor` 缺镜像时输出一键构建提示（可选 `--build-image`）。
 - [ ] 在容器内（`/.dockerenv`）执行 `awkit docker build-image` 时直接拦截并提示在宿主机运行。
+
+### 3.8 精简 `AGENTS.md` 与移除 `TOOLS.md` 受管逻辑（`D039`）
+- [ ] 删除 `awkit/common.py`、`upgrader.py`、`upgrade_support.py`、`check_governance.py` 中的 `TOOLS_MANAGED_RE` / `extract_tools_managed` / `tools_mode` / `TOOLS.md.new` 升级与校验代码。
+- [ ] 治理检查 `_is_raw_template` 改为仅检查 `{{KIT_VERSION}}`（因 `template/AGENTS.md` 已清空默认日期条目）。
+- [ ] 更新 `tests/test_governance.py` 中 `五类文件所有权` → `三类文件所有权` 及 `TOOLS.md` 相关断言。

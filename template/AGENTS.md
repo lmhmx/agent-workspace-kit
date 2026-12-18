@@ -14,25 +14,23 @@
 
 ## A1. 项目约定与用户规则
 <!-- 人类定制规则请直接在此追加，示例：- [U] 所有对外图表优先采用色盲友好配色 -->
-- 业务代码与测试在当前会话指定的目标环境（容器、远程工作区或独立虚拟环境）中执行，不污染全局环境（{{INIT_DATE}}）。
 - 中间复算与临时产物统一输出至 `.awkit/tmp/`，核验无误后再放入对应的文件夹。
 
 ## A2. 运行环境与常用命令
-- **运行环境**：在当前会话指定的目标环境中直接执行逻辑命令（项目所需软件见 [README.md](README.md)；如使用容器，启停方式见 `.docker/README.md`）。
+- **运行环境**：项目所需软件见 [README.md](README.md)；如使用容器，启停方式见 `.docker/README.md`。
 - **常用命令**：
   - 状态快照与门禁：`awkit brief` | `awkit tools` | `awkit lint --only governance`
   - 插件同步：`awkit plugin sync`
   - 业务运行与测试：`python src/<script>.py`（按项目实际补充测试与构建命令）
 
 ## A3. 注意事项与已知坑（≤ 8 条，根治了即删）
-- `.awkit/config.json` 与自建 `.awkit/scripts/check_*.py` 归项目定制；受管检查器与插件优先走配置，升级保留自建模块（{{INIT_DATE}}）。
+<!-- 踩坑 ≥ 2 次再记录，根治即删；格式：- 问题描述与规避方式（YYYY-MM-DD） -->
 
-## A4. 资料与专题路由（唯一单跳入口，≤ 12 条）
+## A4. 资料与文档路由（唯一单跳入口，≤ 12 条）
 | 什么时候读 | 文件 |
 |---|---|
 | 了解项目目标、当前进展、未来规划与当前任务 | [README.md](README.md) |
 | 查看或追加关键决策记录（长期规范与参考摘要亦放 `docs/dev/`） | [decisions.md](docs/dev/decisions.md) |
-| 按任务查找项目自建脚本与已安装插件工具（或运行 `awkit tools`） | [TOOLS.md](.awkit/scripts/TOOLS.md) |
 | 查看或调整本项目启用的质检模块、插件选项与阈值 | [config.json](.awkit/config.json) |
 | 查看或调整可选容器环境与依赖 | `.docker/README.md` / `.docker/compose.yml` |
 
@@ -60,16 +58,15 @@
 | 正式代码与文档 | `src/`、`docs/` | 正式源码与正式文档（报告、开发文档、说明文档） |
 | 工程元文档 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范与参考摘要（供所有协作者阅读） |
 | 临时阶段任务 | `.awkit/tasks/` | 阶段任务清单（过程产物，完成后直接删除，亦可用 GitHub Issues） |
-| AI 辅助 / 质检脚本 | `.awkit/scripts/` | 项目自建辅助/质检脚本与 `TOOLS.md`（治理引擎由 `awkit` CLI 提供） |
+| AI 辅助 / 质检脚本 | `.awkit/scripts/` | 项目自建辅助/质检脚本（治理引擎由 `awkit` CLI 提供） |
 | 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件放此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
 | 临时输出 / 草稿 | `.awkit/tmp/` | 运行中间产物与草稿（已 `.gitignore`，可随时清空） |
 | 容器编排与环境 | `.docker/` | 可选容器环境配置与说明，🔒 变更前须征得同意 |
 
-- **五类文件所有权**（详见 `.awkit/manifest.json`）：
-  - **模板受管 🔒**：`AGENTS.md` Part B 与 `.docker/` 底座（内置插件随 `awkit` 提供，不拷贝进项目）。
-  - **项目自有 ✏️**：`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`docs/dev/decisions.md`、自建 `.awkit/scripts/check_*.py`、`TOOLS.md` 自定义区、自定义 `.awkit/plugins/`。
-  - **种子文件**：`README.md`、`.awkit/config.json` 与插件种子，初始化后移交项目。
-  - **机器生成 / 本机私有**：`.awkit/manifest.json`（及可选 `.agents/skills/` 存根）由脚本维护禁手改；`.docker/.env`、`compose.override.yml`、`AGENTS.local.md` 不入库。
+- **三类文件所有权**（详见 `.awkit/manifest.json`）：
+  - **模板受管 🔒**：`AGENTS.md` Part B 与 `.docker/` 受管配置（由 `awkit` 更新，内置插件随 `awkit` 提供；`.awkit/manifest.json` 由脚本维护禁手改）。
+  - **项目自有 ✏️**：其余入库文件（`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`.awkit/config.json`、`.awkit/scripts/`、`.awkit/tasks/`、自定义 `.awkit/plugins/`）。
+  - **本机私有（不入库）**：`.awkit/tmp/`、`.docker/.env`、`.docker/compose.override.yml`、`AGENTS.local.md`。
 - **不重复写与洁净**
   - 项目进展与规划写 `README.md`，操作规范写 `AGENTS.md` Part A，长期工程规范放 `docs/dev/` 并在 `A4` 索引，临时任务放 `.awkit/tasks/`（完成后直接删除）。
   - 不在根目录新建 `SUMMARY.md`、`notes.txt`、`test_xxx.py`。

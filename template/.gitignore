@@ -11,9 +11,6 @@ CLAUDE.local.md
 .docker/.env
 .docker/compose.local.yml
 .docker/compose.override.yml
-compose.local.yml
-compose.override.yml
-docker-compose.override.yml
 
 # Python、测试、质检、构建、日志与 IDE 缓存
 __pycache__/
@@ -34,14 +31,6 @@ build/
 *.swp
 *.swo
 .idea/
-*.xdv
-*.bcf
-*.run.xml
-*.lof
-*.lot
-*.nav
-*.snm
-*.vrb
 
 # 科学计算中间数据与 Notebook 缓存
 *.npy
@@ -61,6 +50,14 @@ build/
 *.toc
 *.bbl
 *.blg
+*.xdv
+*.bcf
+*.run.xml
+*.lof
+*.lot
+*.nav
+*.snm
+*.vrb
 
 # 如项目按需创建 reference/ 原始资料目录，保护其不被上方规则误忽略
 !reference/

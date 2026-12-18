@@ -37,4 +37,4 @@
 - `.docker/`：可选的容器环境配置
 
 ---
-> **AI 协作与工具**：AI 执行规范见 [AGENTS.md](AGENTS.md)；项目自建脚本见 [.awkit/scripts/TOOLS.md](.awkit/scripts/TOOLS.md)；常用命令与插件管理运行 `awkit --help`。
+> **AI 协作与工具**：AI 执行规范见 [AGENTS.md](AGENTS.md)；常用命令与插件管理运行 `awkit --help` 或 `awkit tools`。
