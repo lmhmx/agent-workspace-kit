@@ -57,9 +57,22 @@ def _exists_case_sensitive(base_dir: Path, rel_link: str) -> bool:
     return cur.exists()
 
 
-def _extract_sec0_norm(agents_txt: str) -> str:
+def _find_sec0_end(agents_txt: str) -> int:
+    candidates: list[int] = []
     m = PART_A_RE.search(agents_txt)
-    head = agents_txt[: m.start(1)] if m else agents_txt
+    if m:
+        candidates.append(m.start(1))
+    m_pa = re.search(r"^# Part A\b", agents_txt, re.MULTILINE)
+    if m_pa:
+        candidates.append(m_pa.start())
+    m_pb = re.search(r"^# Part B\b", agents_txt, re.MULTILINE)
+    if m_pb:
+        candidates.append(m_pb.start())
+    return min(candidates) if candidates else len(agents_txt)
+
+
+def _extract_sec0_norm(agents_txt: str) -> str:
+    head = agents_txt[: _find_sec0_end(agents_txt)]
     head = re.sub(r"^> \*\*模板基线\*\*.*$", "> **模板基线**", head, count=1, flags=re.MULTILINE)
     return head.replace("\r\n", "\n").strip()
 
@@ -73,7 +86,19 @@ def _sha256_file(path: Path) -> str:
 
 
 def _is_raw_template(agents_txt: str) -> bool:
-    return ("{{" + "PROJECT_NAME}}") in agents_txt and ("{{" + "INIT_DATE}}") in agents_txt
+    return ("{{" + "KIT_VERSION}}") in agents_txt and ("{{" + "INIT_DATE}}") in agents_txt
+
+
+def _find_h2_by_keywords(part_b_txt: str, candidates: list[tuple[str, tuple[str, ...]]]) -> tuple[str, str]:
+    lines = part_b_txt.splitlines()
+    for prefix, keywords in candidates:
+        for idx, line in enumerate(lines):
+            if line.startswith("## ") and prefix in line and any(kw in line for kw in keywords):
+                end = idx + 1
+                while end < len(lines) and not (lines[end].startswith("## ") or lines[end].startswith("# ")):
+                    end += 1
+                return prefix.rstrip("."), "\n".join(lines[idx + 1 : end])
+    return "", ""
 
 
 def _extract_h2_section(text: str, prefix: str) -> str:
@@ -112,9 +137,27 @@ def _lint_agents(
     txt = agents_path.read_text(encoding="utf-8-sig")
     lines = txt.splitlines()
     part_b_idx = next((i for i, l in enumerate(lines) if l.startswith("# Part B")), None)
+    part_a_idx = next(
+        (i for i, l in enumerate(lines) if l.startswith("<!-- KIT:PART-A BEGIN") or l.startswith("# Part A")),
+        None,
+    )
     total_lines = len(lines)
-    part_b_lines = (total_lines - part_b_idx) if part_b_idx is not None else 0
-    part_b_txt = "\n".join(lines[part_b_idx:]) if part_b_idx is not None else ""
+    if part_b_idx is not None:
+        if part_a_idx is not None and part_a_idx > part_b_idx:
+            pb_slice = lines[part_b_idx:part_a_idx]
+            while pb_slice and not pb_slice[-1].strip():
+                pb_slice.pop()
+            if pb_slice and re.match(r"^---+$", pb_slice[-1].strip()):
+                pb_slice.pop()
+                while pb_slice and not pb_slice[-1].strip():
+                    pb_slice.pop()
+        else:
+            pb_slice = lines[part_b_idx:]
+        part_b_lines = len(pb_slice)
+        part_b_txt = "\n".join(pb_slice)
+    else:
+        part_b_lines = 0
+        part_b_txt = ""
     total_chars = len(txt)
     part_b_chars = len(part_b_txt)
 
@@ -139,31 +182,40 @@ def _lint_agents(
     if part_b_chars > max_part_b_chars:
         issues.append(f"AGENTS.md Part B 字符数超限: {part_b_chars} > {max_part_b_chars}")
 
-    b4_sec = _extract_h2_section(part_b_txt, "B4.")
-    if b4_sec:
-        b4_items = [l for l in b4_sec.splitlines() if l.lstrip().startswith("- ")]
-        if len(b4_items) > b4_max_items:
-            issues.append(f"AGENTS.md B4 条目超限: {len(b4_items)} > {b4_max_items}")
+    pitfalls_label, pitfalls_sec = _find_h2_by_keywords(
+        part_b_txt,
+        [("B3.", ("已知坑", "注意事项")), ("B4.", ("已知坑", "注意事项"))],
+    )
+    if pitfalls_sec:
+        pitfall_items = [l for l in pitfalls_sec.splitlines() if l.lstrip().startswith("- ")]
+        if len(pitfall_items) > b4_max_items:
+            issues.append(f"AGENTS.md {pitfalls_label} 条目超限: {len(pitfall_items)} > {b4_max_items}")
 
     date_suffix_re = re.compile(r"（(?:\d{4}-\d{2}-\d{2}|\{\{INIT_DATE\}\})）[。.]?\s*$")
-    for sec_name in ("B2.", "B4."):
-        sec_txt = _extract_h2_section(part_b_txt, sec_name)
+    rules_label, rules_sec = _find_h2_by_keywords(
+        part_b_txt,
+        [("B1.", ("约定", "规则")), ("B2.", ("约定",))],
+    )
+    for sec_label, sec_txt in ((rules_label, rules_sec), (pitfalls_label, pitfalls_sec)):
         if not sec_txt:
             continue
         for item in [l.strip() for l in sec_txt.splitlines() if l.lstrip().startswith("- ")]:
             if "[U]" in item:
                 continue
             if len(item) > bullet_max_chars:
-                warnings.append(f"AGENTS.md {sec_name} 存在过长条目（{len(item)} > {bullet_max_chars} 字）: {item[:36]}…")
+                warnings.append(f"AGENTS.md {sec_label}. 存在过长条目（{len(item)} > {bullet_max_chars} 字）: {item[:36]}…")
             if not date_suffix_re.search(item):
-                warnings.append(f"AGENTS.md {sec_name} 条目建议在末尾标注日期（YYYY-MM-DD）: {item[:36]}…")
+                warnings.append(f"AGENTS.md {sec_label}. 条目建议在末尾标注日期（YYYY-MM-DD）: {item[:36]}…")
 
-    b5_sec = _extract_h2_section(part_b_txt, "B5.")
-    if b5_sec:
-        tbl_rows = [l for l in b5_sec.splitlines() if l.lstrip().startswith("|")]
+    routes_label, routes_sec = _find_h2_by_keywords(
+        part_b_txt,
+        [("B4.", ("路由",)), ("B5.", ("路由",))],
+    )
+    if routes_sec:
+        tbl_rows = [l for l in routes_sec.splitlines() if l.lstrip().startswith("|")]
         data_rows = max(0, len(tbl_rows) - 2) if len(tbl_rows) >= 2 else 0
         if data_rows > b5_max_rows:
-            issues.append(f"AGENTS.md B5 路由表条目超限: {data_rows} > {b5_max_rows}")
+            issues.append(f"AGENTS.md {routes_label} 路由表条目超限: {data_rows} > {b5_max_rows}")
 
     cleaned_txt = re.sub(r"```[\s\S]*?```", "", txt)
     cleaned_txt = re.sub(r"`[^`\n]+`", "", cleaned_txt)
@@ -220,7 +272,7 @@ def _lint_nested_agents(
         if re.search(r"^#\s+Part\s+A\b", cleaned, re.MULTILINE):
             issues.append(f"子目录 {rel} 不得重复包含 '# Part A'（仅保留局部约定）")
         if re.search(r"^##\s+B1\.", cleaned, re.MULTILINE):
-            issues.append(f"子目录 {rel} 不得重复包含 '## B1.'（全局交接仅保留在根目录 AGENTS.md）")
+            issues.append(f"子目录 {rel} 不得重复包含 '## B1.'（全局根目录章节仅保留在根目录 AGENTS.md）")
         cleaned_links = re.sub(r"`[^`\n]+`", "", cleaned)
         broken: list[str] = []
         for m in re.finditer(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)", cleaned_links):
@@ -280,7 +332,7 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
                 else:
                     issues.append(
                         "AGENTS.md Part A 🔒 哈希与 .kit-manifest.json 不一致（AI 严禁修改 Part A 只读区或 ai_docs/.kit-manifest.json；"
-                        "人类定制规则请由用户在 B2 新增 `[U]` 条目或通过宿主机维护流程处理）"
+                        "人类定制规则请由用户在 Part B B1 新增 `[U]` 条目或通过宿主机维护流程处理）"
                     )
 
     if expected_sec0 and agents_txt:
@@ -292,15 +344,23 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
                 issues.append("AGENTS.md 0. 阅读须知 🔒 与 .kit-manifest.json 不一致（AI 不得篡改只读区）")
 
     if m and agents_txt:
-        m_part_b = re.search(r"^# Part B\b", agents_txt[m.end(1):], re.MULTILINE)
-        if m_part_b:
-            gap = agents_txt[m.end(1): m.end(1) + m_part_b.start()].strip()
+        m_part_b_after = re.search(r"^# Part B\b", agents_txt[m.end(1):], re.MULTILINE)
+        m_part_b_before = re.search(r"^# Part B\b", agents_txt[:m.start(1)], re.MULTILINE)
+        if m_part_b_after:
+            gap = agents_txt[m.end(1): m.end(1) + m_part_b_after.start()].strip()
             gap_clean = re.sub(r"^---+$", "", gap, count=1, flags=re.MULTILINE).strip()
             if gap_clean:
                 if override_note:
                     warnings.append(f"AGENTS.md KIT:PART-A END 与 # Part B 之间存在定制内容（override: {override_note}）")
                 else:
                     issues.append("AGENTS.md 在 KIT:PART-A END 与 # Part B 之间存在未授权内容")
+        elif m_part_b_before:
+            trailing = agents_txt[m.end(1):].strip()
+            if trailing:
+                if override_note:
+                    warnings.append(f"AGENTS.md KIT:PART-A END 之后存在定制内容（override: {override_note}）")
+                else:
+                    issues.append("AGENTS.md 在 KIT:PART-A END 之后存在未授权内容")
 
     resolved_conflicts = manifest.get("resolved_conflicts", {})
     if not isinstance(resolved_conflicts, dict):
@@ -638,7 +698,11 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
                     level_keys = [k for k in stats if k != "total"]
                     stat_detail = ", ".join(f"{k}={stats[k]}" for k in level_keys)
                     print(f"[DOCS] 日志校验通过: events={stats['total']} ({stat_detail}), changelog.md 已同步")
-                    if "尚无业务交付件。" in agents_txt:
+                    readme_path = root / "README.md"
+                    readme_txt = readme_path.read_text(encoding="utf-8-sig") if readme_path.is_file() else ""
+                    readme_init = "尚无业务交付件。" in readme_txt or "待开展首批任务" in readme_txt
+                    agents_init = "尚无业务交付件。" in agents_txt
+                    if readme_init or agents_init:
                         events, _ = log_tool.load_events(root)
                         has_work = any(
                             isinstance(ev, dict)
@@ -647,7 +711,10 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
                             for ev in events
                         )
                         if has_work:
-                            warnings.append("events.jsonl 已有业务变更，但 AGENTS.md B1 仍为初始化状态（请及时刷新交接）")
+                            if readme_init:
+                                warnings.append("events.jsonl 已有业务变更，但 README.md「当前进展」仍为初始化状态（请及时刷新交接）")
+                            else:
+                                warnings.append("events.jsonl 已有业务变更，但 AGENTS.md B1 仍为初始化状态（请及时刷新交接）")
     return issues, warnings
 
 
@@ -769,8 +836,8 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         if isinstance(raw_nested_skips, list)
         else set()
     )
-    b4_max_items = int(opts.get("b4_max_items", 8))
-    b5_max_rows = int(opts.get("b5_max_rows", 12))
+    b4_max_items = int(opts.get("b3_max_items", opts.get("b4_max_items", 8)))
+    b5_max_rows = int(opts.get("b4_max_rows", opts.get("b5_max_rows", 12)))
     bullet_max_chars = int(opts.get("bullet_max_chars", 120))
     decision_max_lines = int(opts.get("decision_max_lines", 5))
     skill_max_lines = int(opts.get("skill_max_lines", 150))

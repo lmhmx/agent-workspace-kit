@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "kit_version": "0.1.1",
-  "kit_commit": "95ff060",
+  "kit_commit": "893ae44",
   "kit_source": "https://github.com/lmhmx/agent-workspace-kit.git",
   "docker": false,
   "project": {
@@ -12,9 +12,9 @@
   },
   "plugins": {
     "agent-hooks": {
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "builtin",
-      "digest": "5b9c0d32ecdd73863fe67d93b11d6b4d5e65e03ebc238ae887deabb2e886df38"
+      "digest": "ecac3fb1ad79171976aeed221a210004806f5c5a10c59a9595a82a8f6b20f60e"
     },
     "changelog": {
       "version": "0.1.0",
@@ -26,17 +26,18 @@
   "devcontainer": false,
   "applied_migrations": [],
   "part_a": {
-    "sha256": "dcb73c4a68ca5a9025147d0427815cc2949f5b3572205fb9dc96c8b668013901",
-    "sec0_sha256": "bd735156f0fa96025943111ad9256610331e993d729948a6690af93eff538a34",
+    "sha256": "62457e7e8fda6542d7725740769e6f1ddafa0668074849bcd58ba1b99fb17851",
+    "sec0_sha256": "4197300ab8d0342df58ee31db519f1e6317e4128bf378347dcd1007669c06781",
     "override": null
   },
   "managed": {
-    "ai_src/lint.py": "39e099a985b9ff3d5f5cffc68c7ebfffbbbe514d48e3f61ef6d1b8834dc5343f",
+    "ai_docs/WORKSPACE.md": "42d7b44c323bf328338867945ee68b2659512b8be46645a2549d7a60a004f630",
+    "ai_src/lint.py": "14a2cee26228cf702d995b27ef22218265e6a67931ce482e5bb46111663982bf",
     "ai_src/hook_bus.py": "10bd147724e2d53fde447222d2f7113c9fd64cbb6814b824dac3be26fc68a356",
     "ai_src/hook_utils.py": "e84edab90e41ba4f6788f1a06574a1ed320f277ee224aa694bada23ae27efeea",
     "ai_src/lint_checks/__init__.py": "4aa6f56ec4f2242dc2cb715385ce69befa6245a572670d639ca376ea2d036ae7",
     "ai_src/lint_checks/_plugin_runtime.py": "a70d28a38bc708c894b686f6fa9f811b96d8eb66b1dfb0b964d8b5c1537918d2",
-    "ai_src/lint_checks/check_governance.py": "60040cee002d1a1e07d2def51dffdfe1f6a4a5181a8fffc0ecca0457229870cc"
+    "ai_src/lint_checks/check_governance.py": "0fa7fff518c6f66d6cb592fd0cd984f41eb4563510dd57eb9d5b3d8135883ef1"
   },
   "upgrade_status": "complete",
   "pending_conflicts": [],

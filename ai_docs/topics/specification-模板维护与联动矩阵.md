@@ -27,7 +27,8 @@
 
 | 修改位置 | 必须同步核查的联动点 |
 |---|---|
-| `template/AGENTS.md`（B1 字段、Part A 标记块或占位符） | `awkit/common.py`、`awkit/creator.py`、`awkit/upgrader.py`、`template/ai_src/lint_checks/check_governance.py`、外层自举 `awkit upgrade --dest .` |
+| `template/AGENTS.md`（Part B 置顶、Part A 标记块或占位符） | `awkit/common.py`、`awkit/creator.py`、`awkit/upgrader.py`、`template/ai_src/lint_checks/check_governance.py`、外层自举 `awkit upgrade --dest .` |
+| `template/README.md` 或 `template/ai_docs/WORKSPACE.md` | `awkit/common.py`（`BASE_MANAGED_FILES`）、`awkit/creator.py`、`template/ai_src/lint.py`、`tests/test_governance.py`、`tests/test_project_lifecycle.py` |
 | `PLUGIN_CONTRACT.md` 或 `plugins/*/plugin.json` 契约 | `template/ai_src/lint_checks/_plugin_runtime.py`、`awkit/plugins.py`、`template/ai_src/lint.py`、`template/ai_src/lint_checks/check_governance.py`、`tests/test_plugins.py` |
 | `plugins/changelog/seed/log_schema.json` 或日志格式 | `plugins/changelog/scripts/log_tool.py`、`awkit/creator.py`、`awkit/plugins.py`、`plugins/*/plugin.json` |
 | `template/.docker/compose.yml`、`template/.docker/Dockerfile.dockerignore`、`template/.docker/`、`plugins/*/compose.plugin.yml`、`plugins/*/docker/` 或 `--devcontainer` | `template/README.md`、`template/AGENTS.md`、`awkit/common.py`、`awkit/plugins.py`、`tests/test_governance.py`、`tests/test_docker_smoke.py` |

@@ -525,7 +525,7 @@ class PluginsTests(unittest.TestCase):
             ok_b = _run(
                 [sys.executable, str(bus_p), "pre-edit"],
                 cwd=proj,
-                input_text=json.dumps({"tool_input": {"file_path": "AGENTS.md", "old_string": "尚无业务交付件。", "new_string": "已交付 v1。"}}),
+                input_text=json.dumps({"tool_input": {"file_path": "AGENTS.md", "old_string": "内部迭代放 `deliverables/`", "new_string": "内部迭代统一放 `deliverables/`"}}),
             )
             self.assertEqual(ok_b.returncode, 0, msg=ok_b.stdout + ok_b.stderr)
 
@@ -533,8 +533,8 @@ class PluginsTests(unittest.TestCase):
             agents_p = proj / "AGENTS.md"
             orig_agents_txt = agents_p.read_text(encoding="utf-8")
             agents_with_u = orig_agents_txt.replace(
-                "## B2. 项目约定（按主题分组）\n",
-                "## B2. 项目约定（按主题分组）\n- [U] 所有对外图表优先色盲友好配色\n",
+                "## B1. 项目约定与人类规则\n",
+                "## B1. 项目约定与人类规则\n- [U] 所有对外图表优先色盲友好配色\n",
                 1,
             )
             agents_p.write_text(agents_with_u, encoding="utf-8")
@@ -644,7 +644,7 @@ class PluginsTests(unittest.TestCase):
             (proj / "src" / "work.py").write_text("x = 1\n", encoding="utf-8")
             st_txt = _run([sys.executable, str(bus_p), "stop", "--format", "text"], cwd=proj)
             self.assertEqual(st_txt.returncode, 0)
-            self.assertIn("AGENTS.md", st_txt.stdout)
+            self.assertIn("README.md", st_txt.stdout)
             st_loop = _run([sys.executable, str(bus_p), "stop", "--format", "claude"], cwd=proj, input_text='{"stop_hook_active": true}')
             self.assertEqual(st_loop.stdout.strip(), "")
 
@@ -734,7 +734,7 @@ class PluginsTests(unittest.TestCase):
 
             bus_stop = _run([sys.executable, str(bus_p), "stop", "--format", "text"], cwd=proj)
             self.assertEqual(bus_stop.returncode, 0)
-            self.assertIn("AGENTS.md", bus_stop.stdout)
+            self.assertIn("README.md", bus_stop.stdout)
             self.assertIn("[custom-bus] extra stop note", bus_stop.stdout)
 
             # 5b) 防自锁与防绕过：损坏本地第三方插件 plugin.json 时，其余路径仍 fail-closed，但放行编辑该损坏 plugin.json 本身；

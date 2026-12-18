@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import common
-from .common import BRIDGE_SPECS, COMPOSE_REL, DEVCONTAINER_REL, NAME_RE
+from .common import BRIDGE_SPECS, COMPOSE_REL, DEVCONTAINER_REL, NAME_RE, splice_agents_managed
 from .plugins import PROJECT_PLUGINS_REL
 
 
@@ -127,16 +127,28 @@ def _infer_legacy_project(dest: Path, builtin_plugins: dict[str, tuple[Path, dic
     agents_txt = agents_path.read_text(encoding="utf-8-sig")
 
     m_name = re.search(r"\*\*项目名称\*\*：`([^`]+)`（([^）]+)）", agents_txt)
-    raw_name = m_name.group(1) if m_name else dest.name
+    m_desc = re.search(r"\*\*项目介绍\*\*：([^\n]+)", agents_txt)
+    readme_path = dest / "README.md"
+    readme_txt = readme_path.read_text(encoding="utf-8-sig") if readme_path.is_file() else ""
+    if not m_name and readme_txt:
+        m_rname = re.search(r"\*\*项目名称\*\*：`([^`]+)`", readme_txt)
+        m_rtitle = re.search(r"^#\s+(.+)$", readme_txt, re.MULTILINE)
+        raw_name = m_rname.group(1).strip() if m_rname else dest.name
+        title = m_rtitle.group(1).strip() if m_rtitle else raw_name
+    else:
+        raw_name = m_name.group(1) if m_name else dest.name
+        title = m_name.group(2) if m_name else raw_name
     name = (
         raw_name
         if NAME_RE.match(raw_name)
         else (re.sub(r"[^a-z0-9_-]+", "-", raw_name.lower()).strip("-_") or "adopted_proj")
     )
-    title = m_name.group(2) if m_name else raw_name
 
-    m_desc = re.search(r"\*\*项目介绍\*\*：([^\n]+)", agents_txt)
-    desc = m_desc.group(1).strip() if m_desc else "待补充项目一句话介绍。"
+    if not m_desc and readme_txt:
+        m_rdesc = re.search(r"^>\s+(.+)$", readme_txt, re.MULTILINE)
+        desc = m_rdesc.group(1).strip() if m_rdesc else "待补充项目一句话介绍。"
+    else:
+        desc = m_desc.group(1).strip() if m_desc else "待补充项目一句话介绍。"
 
     m_ver = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", agents_txt)
     inferred_ver = m_ver.group(1) if m_ver else "adopted"
@@ -234,12 +246,19 @@ def format_upgrade_diffs(plan: UpgradePlan) -> list[str]:
             chunks.append(d_direct)
         to_note = "[conflict -> AGENTS.md.part-a.new]"
         if plan.cur_pa is not None:
-            target_agents = plan.new_agents[: plan.new_pa[2]] + plan.cur_agents[plan.cur_pa[2] :]
+            target_agents = splice_agents_managed(plan.cur_agents, plan.new_agents, plan.new_pa, plan.cur_pa)
             d = _format_unified_diff(plan.cur_agents, target_agents, "a/AGENTS.md", "b/AGENTS.md", to_note)
         else:
-            m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", plan.cur_agents, re.DOTALL)
+            m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", plan.cur_agents, re.DOTALL) or re.search(
+                r"(# Part A.*)\Z", plan.cur_agents, re.DOTALL
+            )
             if m_legacy:
-                target_agents = plan.new_agents[: plan.new_pa[2]] + plan.cur_agents[m_legacy.end(1) :]
+                target_agents = splice_agents_managed(
+                    plan.cur_agents,
+                    plan.new_agents,
+                    plan.new_pa,
+                    (m_legacy.group(1), m_legacy.start(1), m_legacy.end(1)),
+                )
                 d = _format_unified_diff(plan.cur_agents, target_agents, "a/AGENTS.md", "b/AGENTS.md", to_note)
             else:
                 d = _format_unified_diff(

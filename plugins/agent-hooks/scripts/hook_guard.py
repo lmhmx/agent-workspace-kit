@@ -74,6 +74,7 @@ USER_RULE_LINE_RE = re.compile(r"^\s*-\s+\[U\]")
 MANIFEST_REL_PATH = "ai_docs/.kit-manifest.json"
 HOST_ALLOWED_PY_PREFIXES = ("ai_src/", "ai_plugins/", "tests/")
 CORE_MANAGED_PROTECTED: frozenset[str] = frozenset({
+    "ai_docs/WORKSPACE.md",
     "ai_src/lint.py",
     "ai_src/hook_bus.py",
     "ai_src/hook_utils.py",
@@ -256,21 +257,36 @@ def _check_protected_edit_path(root: Path, rel: str) -> str | None:
     return None
 
 
-def _extract_sec0_raw(agents_txt: str) -> str:
+def _find_sec0_end(agents_txt: str) -> int:
+    candidates: list[int] = []
     m = PART_A_RE.search(agents_txt)
-    head = agents_txt[: m.start(1)] if m else agents_txt
-    return head.replace("\r\n", "\n").strip()
+    if m:
+        candidates.append(m.start(1))
+    m_pa = re.search(r"^# Part A\b", agents_txt, re.MULTILINE)
+    if m_pa:
+        candidates.append(m_pa.start())
+    m_pb = re.search(r"^# Part B\b", agents_txt, re.MULTILINE)
+    if m_pb:
+        candidates.append(m_pb.start())
+    return min(candidates) if candidates else len(agents_txt)
+
+
+def _extract_sec0_raw(agents_txt: str) -> str:
+    return agents_txt[: _find_sec0_end(agents_txt)].replace("\r\n", "\n").strip()
 
 
 def _extract_part_a_b_gap(agents_txt: str) -> str:
     m = PART_A_RE.search(agents_txt)
     if not m:
         return ""
-    m_part_b = re.search(r"^# Part B\b", agents_txt[m.end(1) :], re.MULTILINE)
-    if not m_part_b:
-        return ""
-    gap = agents_txt[m.end(1) : m.end(1) + m_part_b.start()].strip()
-    return re.sub(r"^---+$", "", gap, count=1, flags=re.MULTILINE).strip()
+    m_part_b_after = re.search(r"^# Part B\b", agents_txt[m.end(1) :], re.MULTILINE)
+    if m_part_b_after:
+        gap = agents_txt[m.end(1) : m.end(1) + m_part_b_after.start()].strip()
+        return re.sub(r"^---+$", "", gap, count=1, flags=re.MULTILINE).strip()
+    m_part_b_before = re.search(r"^# Part B\b", agents_txt[: m.start(1)], re.MULTILINE)
+    if m_part_b_before:
+        return agents_txt[m.end(1) :].strip()
+    return ""
 
 
 def _extract_user_rule_lines(agents_txt: str) -> Counter[str]:
@@ -319,12 +335,12 @@ def _check_agents_readonly(
             if new_m is None:
                 return "禁止删除或破坏 AGENTS.md 中的 KIT:PART-A 🔒 只读标记块。"
             if new_m.group(1) != orig_m.group(1):
-                return "禁止修改 AGENTS.md 的 Part A 🔒 只读区内容（定制规则请写在 Part B B2 `[U]` 条目）。"
+                return "禁止修改 AGENTS.md 的 Part A 🔒 只读区内容（定制规则请写在 Part B B1 `[U]` 条目）。"
             if _extract_sec0_raw(new_txt) != orig_sec0:
                 return "禁止修改 AGENTS.md 的 0. 阅读须知 🔒 只读区内容。"
             new_gap = _extract_part_a_b_gap(new_txt)
             if new_gap and new_gap != orig_gap:
-                return "禁止在 AGENTS.md 的 KIT:PART-A END 与 # Part B 之间插入未授权内容。"
+                return "禁止在 AGENTS.md 的 KIT:PART-A END 之外插入未授权内容。"
         elif PART_A_MARKER_RE.search(new_txt):
             return "禁止直接写入或篡改 AGENTS.md 的 KIT:PART-A 标记块。"
         u_err = _check_user_rules_preserved(orig_u_rules, new_txt)
@@ -333,7 +349,8 @@ def _check_agents_readonly(
 
     if edits:
         sim_txt = existing_txt
-        readonly_prefix = existing_txt[: orig_m.end(1)] if orig_m is not None else ""
+        sec0_slice = existing_txt[: _find_sec0_end(existing_txt)] if orig_m is not None else ""
+        part_a_slice = orig_m.group(1) if orig_m is not None else ""
         for old_s, new_s, rep_all in edits:
             old_norm = old_s.replace("\r\n", "\n")
             new_norm = new_s.replace("\r\n", "\n")
@@ -344,7 +361,7 @@ def _check_agents_readonly(
             if PART_A_HEADING_RE.search(old_norm) or PART_A_HEADING_RE.search(new_norm):
                 return "禁止修改 AGENTS.md 中的 Part A 🔒 章节内容。"
             if orig_m is not None and old_norm:
-                if old_norm in readonly_prefix:
+                if old_norm in sec0_slice or old_norm in part_a_slice:
                     return "禁止修改 AGENTS.md 的 Part A / 0. 阅读须知 🔒 只读区内容。"
                 if old_norm in sim_txt:
                     if rep_all:
@@ -360,7 +377,7 @@ def _check_agents_readonly(
                 return "编辑结果篡改了 AGENTS.md 的 0. 阅读须知 🔒 只读区内容。"
             new_gap = _extract_part_a_b_gap(sim_txt)
             if new_gap and new_gap != orig_gap:
-                return "编辑结果在 AGENTS.md 的 KIT:PART-A END 与 # Part B 之间引入了未授权内容。"
+                return "编辑结果在 AGENTS.md 的 KIT:PART-A END 之外引入了未授权内容。"
         if sim_txt != existing_txt:
             u_err = _check_user_rules_preserved(orig_u_rules, sim_txt)
             if u_err is not None:
@@ -1064,12 +1081,12 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         p == "src" or p.startswith("src/") or p == "docs" or p.startswith("docs/")
         for p in dirty_paths
     )
-    has_agents = any(_is_agents_root_path(p) for p in dirty_paths)
+    has_handoff = any(path_eq(p, "README.md") or _is_agents_root_path(p) for p in dirty_paths)
 
-    if not (has_work and not has_agents):
+    if not (has_work and not has_handoff):
         return EXIT_ALLOW
 
-    reminder = "[提醒] 检测到 src/ 或 docs/ 存在未提交改动，但 AGENTS.md 尚未更新；如已完成阶段工作，请刷新 B1 交接状态（非阻断提醒）。"
+    reminder = "[提醒] 检测到 src/ 或 docs/ 存在未提交改动，但 README.md 尚未更新；如已完成阶段工作，请刷新「当前进展」（非阻断提醒）。"
     if fmt == "claude":
         print(json.dumps({"systemMessage": reminder}, ensure_ascii=False))
     elif fmt == "cursor":

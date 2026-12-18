@@ -41,13 +41,13 @@ awkit init --dest ./my_report --name my_report --plugins all --devcontainer
 
 ```text
 my_proj/
-├── AGENTS.md           # AI的协作规范（Part A 通用规则 + Part B 项目交接与人类规则）
-├── README.md           # 项目上手与人类定制速查
+├── README.md           # 项目概况、当前进展、未来规划与当前任务（人 & AI 共读）
+├── AGENTS.md           # AI 协作规范（Part B 本项目操作规范置顶 + Part A 通用规则）
 ├── .gitignore          # 人类维护的git规则
 ├── .docker/            # Docker 模式编排（--no-docker 模式不生成）
 ├── .agents/skills/     # 自动同步的插件触发skill
 ├── ai_src/             # 底座治理引擎（lint.py / hook_bus.py / check_governance.py）
-├── ai_docs/            # AI的决策记录 `decisions.md`、专题文件夹 `topics/`、AI 配置清单
+├── ai_docs/            # WORKSPACE.md 运维手册、decisions.md、topics/、AI 配置清单
 ├── ai_plugins/         # 按需安装的自包含只读插件目录
 └── src/ docs/ reference/ deliverables/
 ```
@@ -56,7 +56,7 @@ my_proj/
 
 在任意 AI 编程工具中打开派生项目目录，发送开工提示词即可自动完成状态接续与插件按需路由：
 
-> `请先阅读 AGENTS.md 并运行 python ai_src/lint.py --brief，确认状态后按 B1 下一步开展任务。`
+> `请先阅读 README.md 与 AGENTS.md 并运行 python ai_src/lint.py --brief，确认状态后按 README.md 当前聚焦开展任务。`
 
 ---
 
@@ -198,3 +198,20 @@ python ai_plugins/changelog/scripts/log_tool.py validate
 ```
 
 - **离线 wheel 构建与安装（可选）**：运行 `python -m build`（需先 `pip install build`）生成内含 `awkit/_bundled/{template,plugins}` 的纯 Python `.whl`，再在其他机器通过 `pip install dist/agent_workspace_kit-*.whl` 安装。
+
+---
+
+## 当前进展
+
+- **当前阶段**：`v0.1.1` 已发布至 `origin/main`，持续打磨模板人机协作结构
+- **最近完成与验证结论**：完成 `README.md` / `AGENTS.md` / `ai_docs/WORKSPACE.md` 职责重划（D035）：项目概况、当前进展与未来规划回归 `README.md`，`AGENTS.md` 收敛为 AI 规则与操作规范并将 Part B 置顶，工作区运维手册下沉至受管 `ai_docs/WORKSPACE.md`。
+- **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
+- **阻塞 / 待决**：无阻塞；暂不发布至 PyPI，优先通过 Git 仓库与 GitHub Release 分发。
+
+## 未来规划与当前任务
+
+### 当前聚焦
+- [ ] 完成 `D035` 全仓回归验证，并按需决定是否升版或提交推送
+
+### 后续规划
+- [ ] 持续跟进多项目升级与插件生态打磨

@@ -46,9 +46,11 @@ STANDARD_DIRS = (
 GITKEEP_DIRS = tuple(d for d in STANDARD_DIRS if d != ".ai-tmp")
 
 MANIFEST_REL = "ai_docs/.kit-manifest.json"
+WORKSPACE_REL = "ai_docs/WORKSPACE.md"
 DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
 
 BASE_MANAGED_FILES: tuple[str, ...] = (
+    "ai_docs/WORKSPACE.md",
     "ai_src/lint.py",
     "ai_src/hook_bus.py",
     "ai_src/hook_utils.py",
@@ -322,15 +324,39 @@ def extract_part_a(agents_text: str) -> tuple[str, int, int] | None:
     return m.group(1), m.start(1), m.end(1)
 
 
-def extract_sec0_normalized(agents_text: str) -> str:
+def find_sec0_end(agents_text: str) -> int:
+    """定位 `0. 阅读须知` 的结束偏移（兼容 Part A 在前或 Part B 在前两种布局）。"""
+    candidates: list[int] = []
     m = PART_A_RE.search(agents_text)
     if m:
-        head = agents_text[: m.start(1)]
-    else:
-        m_pa = re.search(r"^# Part A\b", agents_text, re.MULTILINE)
-        head = agents_text[: m_pa.start()] if m_pa else agents_text
+        candidates.append(m.start(1))
+    m_pa = re.search(r"^# Part A\b", agents_text, re.MULTILINE)
+    if m_pa:
+        candidates.append(m_pa.start())
+    m_pb = re.search(r"^# Part B\b", agents_text, re.MULTILINE)
+    if m_pb:
+        candidates.append(m_pb.start())
+    return min(candidates) if candidates else len(agents_text)
+
+
+def extract_sec0_normalized(agents_text: str) -> str:
+    head = agents_text[: find_sec0_end(agents_text)]
     head = re.sub(r"^> \*\*模板基线\*\*.*$", "> **模板基线**", head, count=1, flags=re.MULTILINE)
     return head.replace("\r\n", "\n").strip()
+
+
+def splice_agents_managed(
+    cur_agents: str,
+    new_agents: str,
+    new_pa: tuple[str, int, int],
+    cur_pa: tuple[str, int, int],
+) -> str:
+    """在保留用户 Part B 的前提下，更新 AGENTS.md 的 `0. 阅读须知` 与 `Part A`（兼容前后顺序）。"""
+    new_sec0_end = find_sec0_end(new_agents)
+    cur_sec0_end = find_sec0_end(cur_agents)
+    if cur_pa[1] < cur_sec0_end:
+        return new_agents[: new_pa[2]] + cur_agents[cur_pa[2] :]
+    return new_agents[:new_sec0_end] + cur_agents[cur_sec0_end : cur_pa[1]] + new_pa[0] + cur_agents[cur_pa[2] :]
 
 
 def extract_tools_managed(tools_text: str) -> tuple[str, int, int] | None:

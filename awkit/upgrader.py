@@ -52,6 +52,7 @@ from .common import (
     sha256_file,
     sha256_managed_file,
     sha256_text,
+    splice_agents_managed,
     write_bridge_files,
     write_devcontainer_file,
     write_docker_env,
@@ -126,11 +127,15 @@ def _compute_planned_agents(
     if part_a_mode == "update":
         live_pa = extract_part_a(planned)
         assert live_pa is not None
-        planned = new_agents[: new_pa[2]] + planned[live_pa[2] :]
+        planned = splice_agents_managed(planned, new_agents, new_pa, live_pa)
     elif part_a_mode == "legacy_replace":
-        m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", planned, re.DOTALL)
+        m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", planned, re.DOTALL) or re.search(
+            r"(# Part A.*)\Z", planned, re.DOTALL
+        )
         assert m_legacy is not None
-        planned = new_agents[: new_pa[2]] + planned[m_legacy.end(1) :]
+        planned = splice_agents_managed(
+            planned, new_agents, new_pa, (m_legacy.group(1), m_legacy.start(1), m_legacy.end(1))
+        )
 
     new_header_line = f"> **模板基线** 🔒：`v{header_ver}`"
     if re.search(r"^> \*\*模板基线\*\*.*$", planned, re.MULTILINE):
@@ -393,7 +398,9 @@ def plan_upgrade(
             pa_upstream_key = f"{new_sec0_hash}:{new_pa_hash}"
             pa_merged_key = sha256_text(cur_agents)
             if force:
-                m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", cur_agents, re.DOTALL)
+                m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", cur_agents, re.DOTALL) or re.search(
+                    r"(# Part A.*)\Z", cur_agents, re.DOTALL
+                )
                 part_a_mode = "legacy_replace" if m_legacy else "conflict"
             elif pa_res and pa_res.get("upstream_sha256") == pa_upstream_key and pa_res.get("merged_sha256") == pa_merged_key:
                 part_a_mode = "resolved_noop"

@@ -295,7 +295,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue((dest / ".git" / "HEAD").is_file())
             self.assertFalse((dest / "legacy" / ".git").exists())
             self.assertEqual((dest / "legacy" / "old_script.py").read_text(encoding="utf-8"), 'MSG = "{{PROJECT_NAME}}"\n')
-            self.assertIn("legacy/", (dest / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("legacy/", (dest / "README.md").read_text(encoding="utf-8"))
             self.assertEqual(_run([sys.executable, str(dest / "ai_src" / "lint.py")]).returncode, 0)
 
             # 已有 legacy/ 时自动生成带时间戳目录
@@ -1223,10 +1223,10 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(sorted(host_manifest["plugins"].keys()), ["agent-hooks", "report-cn", "sci-compute"])
             self.assertFalse(any(k.startswith(".docker/") for k in host_manifest["managed"]))
 
-            host_agents_b1 = (host_proj / "AGENTS.md").read_text(encoding="utf-8").split("## B2.", 1)[0]
-            self.assertIn("本机无容器模式", host_agents_b1)
-            self.assertNotIn("容器服务 `box`", host_agents_b1)
-            self.assertNotIn("按需启动容器", host_agents_b1)
+            host_readme_progress = (host_proj / "README.md").read_text(encoding="utf-8").split("## 未来规划与当前任务", 1)[0]
+            self.assertIn("本机无容器模式", host_readme_progress)
+            self.assertNotIn("容器服务 `box`", host_readme_progress)
+            self.assertNotIn("按需启动容器", host_readme_progress)
 
             scan_mix = json.loads(_awkit(["scan", str(tmp_dir), "--json"]).stdout)
             modes_by_name = {p["name"]: (p["docker"], p["mode"]) for p in scan_mix["projects"]}
@@ -1442,7 +1442,11 @@ class ProjectLifecycleTests(unittest.TestCase):
             # 1) 构造干净的 v0.1.0 状态：旧版 Dockerfile.base / compose.yml / lint.py / remote-docker 0.1.0 + 人类定制 Part B/.env/.gitignore
             agents_p = proj / "AGENTS.md"
             old_agents = re.sub(r"`v\d+\.\d+\.\d+`", "`v0.1.0`", agents_p.read_text(encoding="utf-8"), count=1)
-            old_agents += "\n- [U] 2026-12-14 保留人类自定义规则\n"
+            old_agents = old_agents.replace(
+                "\n---\n<!-- KIT:PART-A BEGIN -->",
+                "\n- [U] 2026-12-14 保留人类自定义规则\n\n---\n<!-- KIT:PART-A BEGIN -->",
+                1,
+            )
             agents_p.write_text(old_agents, encoding="utf-8", newline="\n")
 
             gi_p = proj / ".gitignore"

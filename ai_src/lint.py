@@ -47,7 +47,7 @@ BASE_TOOLS: tuple[dict[str, Any], ...] = (
         "plugin": None,
         "scenario": "开工一键状态快照",
         "script": "ai_src/lint.py",
-        "summary": "聚合 B1 交接、已安装插件路由、专题计划、Git 与容器状态",
+        "summary": "聚合 README.md 进展与聚焦任务、已安装插件路由、专题计划、Git 与容器状态",
         "usage": "python ai_src/lint.py --brief",
     },
     {
@@ -355,6 +355,55 @@ def _uninstall_pre_commit_hook(root: Path) -> int:
     return 0
 
 
+def _extract_readme_status(readme_path: Path) -> dict[str, list[str]]:
+    if not readme_path.is_file():
+        return {"progress": [], "focus": []}
+    txt = re.sub(r"<!--[\s\S]*?-->", "", readme_path.read_text(encoding="utf-8-sig"))
+    lines = txt.splitlines()
+    progress: list[str] = []
+    focus: list[str] = []
+
+    in_progress = False
+    for line in lines:
+        if line.startswith("## "):
+            in_progress = "当前进展" in line
+            continue
+        if in_progress:
+            if line.startswith("#"):
+                break
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                progress.append(stripped[2:])
+
+    in_focus = False
+    in_roadmap = False
+    roadmap_items: list[str] = []
+    for line in lines:
+        if line.startswith("## "):
+            in_roadmap = "未来规划" in line or "当前任务" in line
+            in_focus = False
+            continue
+        if line.startswith("### "):
+            in_focus = in_roadmap and "当前聚焦" in line
+            continue
+        if in_focus:
+            if line.startswith("# "):
+                break
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                focus.append(stripped[2:])
+        elif in_roadmap:
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                roadmap_items.append(stripped[2:])
+
+    if not focus and roadmap_items:
+        focus = roadmap_items[:10]
+    else:
+        focus = focus[:10]
+    return {"progress": progress, "focus": focus}
+
+
 def _extract_b1_items(agents_path: Path) -> list[str]:
     if not agents_path.is_file():
         return []
@@ -362,7 +411,7 @@ def _extract_b1_items(agents_path: Path) -> list[str]:
     start: int | None = None
     items: list[str] = []
     for idx, line in enumerate(lines):
-        if line.startswith("## ") and "B1." in line:
+        if line.startswith("## ") and "B1." in line and ("交接" in line or "项目概览" in line):
             start = idx + 1
             continue
         if start is not None:
@@ -537,7 +586,7 @@ def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     if not dirty_paths:
         return False
     has_work = any(p.startswith(("src/", "docs/")) for p in dirty_paths)
-    has_handoff = any(p in ("AGENTS.md", "ai_docs/events.jsonl") for p in dirty_paths)
+    has_handoff = any(p in ("README.md", "AGENTS.md", "ai_docs/events.jsonl") for p in dirty_paths)
     return has_work and not has_handoff
 
 
@@ -568,10 +617,13 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         (root / "ai_plugins" / "changelog" / "scripts" / "log_tool.py").is_file()
         or (root / "ai_docs" / "events.jsonl").is_file()
     )
+    readme_status = _extract_readme_status(root / "README.md")
+    legacy_b1 = [] if (readme_status["progress"] or readme_status["focus"]) else _extract_b1_items(agents_path)
     payload = {
         "ok": not plugin_errors,
         "root": str(root),
-        "b1": _extract_b1_items(agents_path),
+        "readme_status": readme_status,
+        "b1": readme_status["progress"] or legacy_b1,
         "plugins": plugins_summary,
         "plugin_errors": plugin_errors,
         "topic_tasks": topic_tasks,
@@ -586,12 +638,24 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         return 0
 
     print("=== 开工状态快照 (lint --brief) ===")
-    print("[B1 交接]")
-    if payload["b1"]:
-        for item in payload["b1"]:
-            print(f"  - {item}")
+    if readme_status["progress"] or readme_status["focus"]:
+        print("[项目进展与交接]")
+        if readme_status["progress"]:
+            for item in readme_status["progress"]:
+                print(f"  - {item}")
+        else:
+            print("  - （未找到 README.md「当前进展」条目）")
+        if readme_status["focus"]:
+            print("[当前聚焦]")
+            for item in readme_status["focus"]:
+                print(f"  - {item}")
     else:
-        print("  - （未找到 B1 条目）")
+        print("[B1 交接]")
+        if legacy_b1:
+            for item in legacy_b1:
+                print(f"  - {item}")
+        else:
+            print("  - （未找到 README.md「当前进展」或 B1 交接条目）")
 
     print(f"[已安装插件 ({len(plugins_summary)})]")
     if plugins_summary:
@@ -647,9 +711,9 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
             print("  - （暂无事件）")
     if handoff_hint:
         if has_changelog:
-            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md 与 events.jsonl 尚未更新（阶段收工时请记得同步）。")
+            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md 与 events.jsonl 尚未更新（阶段收工时请记得同步）。")
         else:
-            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 AGENTS.md B1 尚未更新（阶段收工时请记得刷新交接状态）。")
+            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")
     if completed_topic_tasks:
         print(f"[提醒] 以下专题计划已全部完成，建议归档至 ai_docs/topics/archive/: {', '.join(completed_topic_tasks)}")
     return 0
@@ -892,7 +956,7 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
                 f"  {rec_cmd}"
             )
         elif st == "docker_cli_unavailable":
-            print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 README 构建并启动容器。")
+            print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 ai_docs/WORKSPACE.md 构建并启动容器。")
         elif st == "remote":
             print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器（见已安装远程插件文档）。")
     return 0

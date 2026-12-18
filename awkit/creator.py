@@ -369,52 +369,44 @@ def main(
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
         )
 
-    agents_path = dest_resolved / "AGENTS.md"
-    if agents_path.is_file():
-        agents_txt = agents_path.read_text(encoding="utf-8")
-        agents_changed = False
+    readme_path = dest_resolved / "README.md"
+    if readme_path.is_file():
+        readme_txt = readme_path.read_text(encoding="utf-8")
+        readme_changed = False
         if not docker_enabled:
-            host_b1_updates = (
-                (
-                    r"^(- \*\*预期交付与验收条件\*\*：).*$",
-                    r"\g<1>待首批任务明确预期交付件、验收标准与可执行验证命令（在项目独立虚拟环境中运行 `python ...`）。",
-                ),
+            host_readme_updates = (
                 (
                     r"^(- \*\*最近完成与验证结论\*\*：).*$",
                     r"\g<1>通过模板完成项目初始化（本机无容器模式），基线治理自检待运行。",
                 ),
                 (
-                    r"^(- \*\*阻塞 / 待决 / 暂缓\*\*：).*$",
+                    r"^(- \*\*阻塞 / 待决\*\*：).*$",
                     r"\g<1>无阻塞；准备项目独立虚拟环境并补充项目约定。",
                 ),
-                (
-                    r"^(- \*\*下一步\*\*：).*$",
-                    r"\g<1>补充任务验收条件，配置项目独立虚拟环境与定制 `ai_docs/lint_config.json`，开展首批任务。",
-                ),
             )
-            for pat, repl in host_b1_updates:
-                new_txt = re.sub(pat, repl, agents_txt, count=1, flags=re.MULTILINE)
-                if new_txt != agents_txt:
-                    agents_txt = new_txt
-                    agents_changed = True
+            for pat, repl in host_readme_updates:
+                new_txt = re.sub(pat, repl, readme_txt, count=1, flags=re.MULTILINE)
+                if new_txt != readme_txt:
+                    readme_txt = new_txt
+                    readme_changed = True
         if archive_name_used:
-            next_step_txt = (
-                f"启动容器，将 `{archive_name_used}/` 中的原有文件按 A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`。"
+            focus_task_txt = (
+                f"启动容器，将 `{archive_name_used}/` 中的原有文件按 AGENTS.md A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
                 if docker_enabled
-                else f"在项目独立虚拟环境中将 `{archive_name_used}/` 中的原有文件按 A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`。"
+                else f"在项目独立虚拟环境中将 `{archive_name_used}/` 中的原有文件按 AGENTS.md A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
             )
             new_txt = re.sub(
-                r"^(- \*\*下一步\*\*：).*$",
-                rf"\g<1>{next_step_txt}",
-                agents_txt,
+                r"^(- \[ \] )明确首批任务目标与验收标准.*$",
+                rf"\g<1>{focus_task_txt}",
+                readme_txt,
                 count=1,
                 flags=re.MULTILINE,
             )
-            if new_txt != agents_txt:
-                agents_txt = new_txt
-                agents_changed = True
-        if agents_changed:
-            agents_path.write_text(agents_txt, encoding="utf-8", newline="\n")
+            if new_txt != readme_txt:
+                readme_txt = new_txt
+                readme_changed = True
+        if readme_changed:
+            readme_path.write_text(readme_txt, encoding="utf-8", newline="\n")
 
     replacements = {
         "{{PROJECT_NAME}}": args.name,
@@ -592,11 +584,11 @@ def main(
             f"\n你可以手动将 `{archive_name_used}/` 中的文件按 AGENTS.md A2 整理至 src/、docs/、reference/、deliverables/，"
             "或复制以下提示词发给任意 AI 工具协助改造：\n"
             "------------------------------------------------------------\n"
-            f"请先阅读本项目 AGENTS.md。原项目的历史文件已原样存档在 `{archive_name_used}/` 目录下。\n"
+            f"请先阅读本项目 README.md 与 AGENTS.md。原项目的历史文件已原样存档在 `{archive_name_used}/` 目录下。\n"
             f"请你先盘点 `{archive_name_used}/` 的全部内容并给出迁移方案（确认后再动手）：\n"
             "1. 按 AGENTS.md A2 的文件归属规则，将代码、文档、原始只读参考资料与交付件分别归位至 src/、docs/、reference/、deliverables/；\n"
             f"{dep_migrate_line}"
-            "3. 刷新 AGENTS.md 的 B1–B3 项目说明与交付线映射，并运行 `python ai_src/lint.py` 校验通过；\n"
+            "3. 刷新 README.md「当前进展」与 AGENTS.md Part B（B1–B2）操作规范，并运行 `python ai_src/lint.py` 校验通过；\n"
             f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
             "------------------------------------------------------------"
         )

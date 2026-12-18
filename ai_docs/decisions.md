@@ -205,3 +205,9 @@
 - **日期**：2026-12-15
 - **决策**：发布 `v0.1.1`：下沉单源 `extract_compose_service_images` 与 `resolve_docker_bootstrap_plan`，在 `lint.py --sync-plugins` 末尾按本机镜像实测结果输出定制的一行 `&&` 启动命令并补充 `remote-docker` Remote-SSH 两步法；新增第 6 个内置插件 `vscode-devcontainer`（非 root 卷按 `HOST_UID` 隔离为 `awkit_vscode_server_<uid>` 并复用本机底座镜像 `chown`、纯标准库安全合并并校验回滚 `.docker/compose.override.yml`、维护 `.devcontainer/devcontainer.json` 及缺失覆写告警）；保留 `v0.1.0` 到 `v0.1.1` 无冲突平滑升级。
 - **原因**：打通全新服务器/跨机 `git clone` 后的镜像构建提示、Linux 非 root 卷权限隔离与 Dev Containers 共享插件持久化闭环，同时保持现有 `v0.1.0` 业务项目零破坏直接升级。
+
+## D035
+
+- **日期**：2026-12-18
+- **决策**：重划模板核心文档职责并调整 `AGENTS.md` 顺序：`README.md` 回归项目本身（概况、当前进展与交接、人类主导的未来规划与当前任务）；`AGENTS.md` 收敛为纯 AI 规则与项目操作规范，且 **Part B 置顶、Part A 在后**；原模板运维手册下沉至模板受管 `ai_docs/WORKSPACE.md`。
+- **原因**：让人与 AI 都能通过 `README.md` 直接掌握项目现状与推进方向，打开 `AGENTS.md` 第一眼即见本项目操作规范而不被长段通用规则遮挡，同时保持 `awkit upgrade` 对旧版 `Part A` 在前项目的无冲突兼容。

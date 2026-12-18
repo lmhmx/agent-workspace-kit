@@ -148,24 +148,30 @@ class GovernanceTests(unittest.TestCase):
         self.assertIn("五类文件所有权", tpl_agents_txt)
         self.assertNotIn("四类文件所有权", tpl_agents_txt)
         self.assertIn('sh -c "pip freeze > /workspace/.docker/requirements.lock"', tpl_agents_txt)
-        self.assertIn('sh -c "pip freeze > /workspace/.docker/requirements.lock"', (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
-        self.assertNotIn("pip freeze > .docker/requirements.lock", (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8"))
+        tpl_workspace_txt = (TEMPLATE_DIR / "ai_docs" / "WORKSPACE.md").read_text(encoding="utf-8")
+        self.assertIn('sh -c "pip freeze > /workspace/.docker/requirements.lock"', tpl_workspace_txt)
+        self.assertNotIn("pip freeze > .docker/requirements.lock", tpl_workspace_txt)
         for removed_slot in ("<!-- PACK:B2 -->", "<!-- PACK:B4 -->", "<!-- PACK:B5 -->", "{{PACKS}}", "{{BASE_IMAGE}}"):
             self.assertNotIn(removed_slot, tpl_agents_txt, f"template/AGENTS.md 不应残留槽位: {removed_slot}")
 
-        # 底座及插件文档与 Docker 镜像标签彻底解耦：template/AGENTS.md 全文、template/README.md 与 report-cn/SKILL.md 均禁硬编码 common-ai-*；Part B 与 README 禁硬编码模板版本号
+        # 底座及插件文档与 Docker 镜像标签彻底解耦：template/AGENTS.md 全文、template/README.md、template/ai_docs/WORKSPACE.md 与 report-cn/SKILL.md 均禁硬编码 common-ai-*；Part B、README 与 WORKSPACE 禁硬编码模板版本号
         tpl_ver, img_major = _tpl_version_and_series()
-        part_b_txt = tpl_agents_txt.split("<!-- KIT:PART-A END -->", 1)[1]
+        part_b_txt = tpl_agents_txt.split("# Part B", 1)[1].split("<!-- KIT:PART-A BEGIN -->", 1)[0]
         tpl_readme_txt = (TEMPLATE_DIR / "README.md").read_text(encoding="utf-8")
         report_skill_txt = (PLUGINS_DIR / "report-cn" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("本机私有配置", tpl_readme_txt)
-        self.assertIn("docker image prune -f", tpl_readme_txt)
+        self.assertIn("本机私有配置", tpl_workspace_txt)
+        self.assertIn("docker image prune -f", tpl_workspace_txt)
         self.assertIn("> **模板基线** 🔒：`v{{KIT_VERSION}}`\n", tpl_agents_txt)
         self.assertNotIn("common-ai-", tpl_agents_txt, "template/AGENTS.md 全文（含文首）不应硬编码 Docker 镜像标签")
         self.assertNotIn("common-ai-", tpl_readme_txt, "template/README.md 不应硬编码 Docker 镜像标签")
+        self.assertNotIn("common-ai-", tpl_workspace_txt, "template/ai_docs/WORKSPACE.md 不应硬编码 Docker 镜像标签")
         self.assertNotIn("common-ai-", report_skill_txt, "plugins/report-cn/SKILL.md 不应硬编码 Docker 镜像标签")
         self.assertNotIn("0.6", report_skill_txt, "plugins/report-cn/SKILL.md 不应硬编码旧模板/镜像系列号 0.6")
-        for doc_label, doc_txt in (("template/AGENTS.md Part B", part_b_txt), ("template/README.md", tpl_readme_txt)):
+        for doc_label, doc_txt in (
+            ("template/AGENTS.md Part B", part_b_txt),
+            ("template/README.md", tpl_readme_txt),
+            ("template/ai_docs/WORKSPACE.md", tpl_workspace_txt),
+        ):
             self.assertNotIn(f"v{tpl_ver}", doc_txt, f"{doc_label} 不应硬编码模板版本号 v{tpl_ver}")
             self.assertNotIn(f"common-ai-base:{img_major}", doc_txt, f"{doc_label} 不应硬编码基础镜像 common-ai-base:{img_major}")
 
@@ -265,7 +271,7 @@ class GovernanceTests(unittest.TestCase):
         tpl_agents = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(tpl_agents.splitlines()), 155)
         self.assertIn("docker compose -f .docker/compose.yml", tpl_agents)
-        self.assertIn("统一单容器服务 `box`", tpl_agents)
+        self.assertIn("统一单容器 `box`", tpl_agents)
         for seed_rel in (".docker/requirements.txt", ".docker/apt-packages.txt"):
             seed_txt = (TEMPLATE_DIR / seed_rel).read_text(encoding="utf-8")
             self.assertIn("docker compose -f .docker/compose.yml up -d --build", seed_txt, msg=seed_rel)
@@ -480,7 +486,14 @@ class GovernanceTests(unittest.TestCase):
             gi_p.write_text(orig_gi, encoding="utf-8")
 
             # 6. AGENTS.md 代码块中的示例链接不误报断链
-            agents_p.write_text(orig_agents + "\n```markdown\n[demo](nonexistent.md)\n```\n", encoding="utf-8")
+            agents_p.write_text(
+                orig_agents.replace(
+                    "\n---\n<!-- KIT:PART-A BEGIN -->",
+                    "\n```markdown\n[demo](nonexistent.md)\n```\n\n---\n<!-- KIT:PART-A BEGIN -->",
+                    1,
+                ),
+                encoding="utf-8",
+            )
             self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
             agents_p.write_text(orig_agents, encoding="utf-8")
 
@@ -492,13 +505,13 @@ class GovernanceTests(unittest.TestCase):
             )
             stale_res = _run([sys.executable, str(lint_tool)])
             self.assertEqual(stale_res.returncode, 0)
-            self.assertIn("AGENTS.md B1 仍为初始化状态", stale_res.stdout)
+            self.assertIn("README.md「当前进展」仍为初始化状态", stale_res.stdout)
 
-            # 8. B2/B4 缺日期与超长条目告警 + [U] 免检
+            # 8. B1/B3 缺日期与超长条目告警 + [U] 免检
             agents_p.write_text(
                 orig_agents.replace(
-                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
-                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- " + ("超长且无日期测试条目" * 15) + "\n",
+                    "## B3. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
+                    "## B3. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- " + ("超长且无日期测试条目" * 15) + "\n",
                 ),
                 encoding="utf-8",
             )
@@ -509,8 +522,8 @@ class GovernanceTests(unittest.TestCase):
 
             agents_p.write_text(
                 orig_agents.replace(
-                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
-                    "## B4. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- [U] " + ("人类自定义长期规则" * 15) + "\n",
+                    "## B3. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
+                    "## B3. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- [U] " + ("人类自定义长期规则" * 15) + "\n",
                 ),
                 encoding="utf-8",
             )
@@ -691,7 +704,7 @@ class GovernanceTests(unittest.TestCase):
             brief_txt = _run([sys.executable, str(zero_dest / "ai_src" / "lint.py"), "--brief"], cwd=zero_dest)
             self.assertEqual(brief_txt.returncode, 0, msg=brief_txt.stdout + brief_txt.stderr)
             self.assertNotIn("[最近事件]", brief_txt.stdout)
-            self.assertIn("AGENTS.md B1", brief_txt.stdout)
+            self.assertIn("README.md", brief_txt.stdout)
             self.assertNotIn("events.jsonl", brief_txt.stdout)
 
             # 7. 插件 default_options 严格按 plugin_id 隔离（不互相覆盖，也不污染 governance 阈值）
@@ -836,13 +849,19 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
             dec_p.write_text(saved_dec, encoding="utf-8")
 
-            agents_p.write_text(orig_agents + "\n- 大小写测试：[readme](readme.md)\n", encoding="utf-8")
+            agents_p.write_text(
+                orig_agents.replace("\n---\n<!-- KIT:PART-A BEGIN -->", "\n- 大小写测试：[readme](readme.md)\n\n---\n<!-- KIT:PART-A BEGIN -->", 1),
+                encoding="utf-8",
+            )
             self.assertEqual(_run([sys.executable, str(lint_tool), "--only", "governance"]).returncode, 1)
             agents_p.write_text(orig_agents, encoding="utf-8")
 
             (dest / "ai_docs" / "topics" / "specification-demo.md").write_text("# demo\n", encoding="utf-8")
             (dest / "ai_docs" / "topics" / "INDEX.md").write_text("# 索引\n\n- [demo](specification-demo.md)\n", encoding="utf-8")
-            agents_p.write_text(orig_agents.rstrip("\n") + "\n| 索引 | [INDEX](ai_docs/topics/INDEX.md) |\n", encoding="utf-8")
+            agents_p.write_text(
+                orig_agents.replace("\n---\n<!-- KIT:PART-A BEGIN -->", "\n| 索引 | [INDEX](ai_docs/topics/INDEX.md) |\n\n---\n<!-- KIT:PART-A BEGIN -->", 1),
+                encoding="utf-8",
+            )
             idx_json = json.loads(_run([sys.executable, str(lint_tool), "--only", "governance", "--json"]).stdout)
             self.assertTrue(idx_json["ok"])
             self.assertFalse(any("横向互引" in w for w in idx_json["warnings"]))
@@ -911,7 +930,7 @@ class GovernanceTests(unittest.TestCase):
             agents_p = proj / "AGENTS.md"
             orig_agents = agents_p.read_text(encoding="utf-8")
             pad_lines = "\n".join(f"  - 软阈值填充条目 {i:02d}：" + ("甲" * 60) for i in range(68))
-            agents_p.write_text(orig_agents.replace("\n## B4.", f"\n{pad_lines}\n\n## B4.", 1), encoding="utf-8", newline="\n")
+            agents_p.write_text(orig_agents.replace("\n## B3.", f"\n{pad_lines}\n\n## B3.", 1), encoding="utf-8", newline="\n")
             soft_res = _run([sys.executable, str(lint_tool), "--only", "governance"], cwd=proj)
             self.assertEqual(soft_res.returncode, 0, msg=soft_res.stdout + soft_res.stderr)
             self.assertIn("AGENTS.md 全文行数接近上限", soft_res.stdout)
