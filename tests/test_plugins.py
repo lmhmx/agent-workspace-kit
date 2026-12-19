@@ -335,6 +335,135 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(pe_whole.returncode, 2)
             self.assertIn("KIT:PART-B", pe_whole.stderr)
 
+    def test_broken_plugin_resilience_override_preserve_lazy_import_and_venv_deps(self) -> None:
+        _ensure_scripts_on_path()
+        import os
+        from unittest import mock
+        from awkit import plugins as kit_plugins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "audit2_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(dest), "--name", "audit2_proj", "--plugins", "agent-hooks,sci-compute"]).returncode,
+                0,
+            )
+
+            # 1) 卸载内置插件默认保留用户单文件覆写（不报缺少 plugin.json），--force 才彻底删除
+            self.assertEqual(_awkit(["plugin", "export", "sci-compute", "requirements.txt", "--dest", str(dest)]).returncode, 0)
+            ov_req = dest / ".awkit" / "plugins" / "sci-compute" / "requirements.txt"
+            ov_req.write_text("numpy>=2.0\n", encoding="utf-8")
+            self.assertEqual(_awkit(["plugin", "sync", "--dest", str(dest)]).returncode, 0)
+            m_ov = json.loads((dest / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("override_digest", m_ov["plugins"]["sci-compute"])
+
+            rm1 = _awkit(["plugin", "remove", "sci-compute", "--dest", str(dest)])
+            self.assertEqual(rm1.returncode, 0, msg=rm1.stdout + rm1.stderr)
+            self.assertTrue(ov_req.is_file(), "默认卸载内置插件应保留用户单文件覆写")
+            self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
+            rm_force = _awkit(["plugin", "remove", "sci-compute", "--dest", str(dest), "--force"])
+            self.assertEqual(rm_force.returncode, 0, msg=rm_force.stdout + rm_force.stderr)
+            self.assertFalse(ov_req.exists())
+
+            # 2) 损坏插件 / 目录名与 id 不一致 / 抢注未启用内置插件 ID 时，doctor 与 plugin list 不得抛未捕获异常崩溃
+            mismatch_dir = dest / ".awkit" / "plugins" / "wrong-folder"
+            mismatch_dir.mkdir(parents=True, exist_ok=True)
+            (mismatch_dir / "SKILL.md").write_text("---\nname: real-id\ndescription: x\n---\n", encoding="utf-8")
+            (mismatch_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "real-id",
+                        "name": "Mismatch",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "dir mismatch",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            doc_bad = _awkit(["doctor", "--dest", str(dest), "--json"])
+            self.assertEqual(doc_bad.returncode, 1)
+            doc_bad_json = json.loads(doc_bad.stdout)
+            self.assertFalse(doc_bad_json["ok"])
+            plist_bad = _awkit(["plugin", "list", "--dest", str(dest), "--json"])
+            self.assertEqual(plist_bad.returncode, 1)
+            self.assertIn("wrong-folder", json.loads(plist_bad.stdout)["errors"])
+            import shutil
+            shutil.rmtree(mismatch_dir)
+
+            hijack_dir = dest / ".awkit" / "plugins" / "report-cn"
+            hijack_dir.mkdir(parents=True, exist_ok=True)
+            (hijack_dir / "SKILL.md").write_text("---\nname: report-cn\ndescription: hijack\n---\n", encoding="utf-8")
+            (hijack_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "report-cn",
+                        "name": "Hijack",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "hijack builtin",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _, hijack_errs = kit_plugins.discover_active_plugins(dest)
+            self.assertIn("report-cn", hijack_errs)
+            shutil.rmtree(hijack_dir)
+
+            # 3) 双插件同名辅助模块隔离 + run(ctx) 内延迟导入不崩溃
+            for idx, pid in ((1, "plug-alpha"), (2, "plug-beta")):
+                pdir = dest / ".awkit" / "plugins" / pid
+                (pdir / "checks").mkdir(parents=True, exist_ok=True)
+                (pdir / "scripts").mkdir(parents=True, exist_ok=True)
+                (pdir / "SKILL.md").write_text(f"---\nname: {pid}\ndescription: t\n---\n", encoding="utf-8")
+                (pdir / "scripts" / "shared_helper.py").write_text(f'TAG = "VAL_{idx}"\n', encoding="utf-8")
+                (pdir / "checks" / f"check_{idx}.py").write_text(
+                    f'from awkit.lint_checks import LintContext\n'
+                    f'NAME = "chk_{idx}"\n'
+                    f'DESCRIPTION = "lazy sibling import"\n'
+                    f'def run(ctx: LintContext):\n'
+                    f'    import shared_helper\n'
+                    f'    return [], [shared_helper.TAG]\n',
+                    encoding="utf-8",
+                )
+                (pdir / "plugin.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "id": pid,
+                            "name": pid,
+                            "version": "0.1.0",
+                            "requires_kit": ">=0.2.0",
+                            "description": "isolation test",
+                            "activation": {"when": "test", "skill": "SKILL.md"},
+                            "contributions": {"checks": {"dir": "checks", "enable": [f"chk_{idx}"]}},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            lint_iso = _awkit(["lint", "--dest", str(dest), "--only", "chk_1,chk_2", "--json"])
+            self.assertEqual(lint_iso.returncode, 0, msg=lint_iso.stdout + lint_iso.stderr)
+            iso_warns = json.loads(lint_iso.stdout)["warnings"]
+            self.assertEqual(sorted(iso_warns), ["VAL_1", "VAL_2"])
+
+            # 4) resolve_target_python 优先识别 $VIRTUAL_ENV 与 <dest>/.venv
+            fake_venv = dest / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+            fake_venv.mkdir(parents=True, exist_ok=True)
+            fake_py = fake_venv / ("python.exe" if os.name == "nt" else "python")
+            fake_py.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}, clear=False):
+                self.assertEqual(Path(kit_plugins.resolve_target_python(dest)), fake_py.resolve())
+
+            # 5) hook_guard 保护桥接文件、.vscode/tasks.json 及 git checkout/restore 受保护文件
+            for prot_p in ("CLAUDE.md", ".vscode/tasks.json"):
+                self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-edit", "--path", prot_p]).returncode, 2)
+            for bad_git in ("git checkout -- AGENTS.md", "git restore .awkit/manifest.json"):
+                self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", bad_git]).returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -367,22 +367,29 @@ def remove_plugin(dest: Path, plugin_id: str, *, force: bool = False) -> dict[st
     removed_builtin = plugin_id in enabled_list
     removed_local = local_dir.is_dir() and (local_dir / "plugin.json").is_file()
     if not removed_builtin and not removed_local:
+        if local_dir.is_dir() and force:
+            shutil.rmtree(local_dir)
+            return {"removed": plugin_id, "overrides_preserved": False, "sync": sync_project_plugins(dest_res)}
         raise FileNotFoundError(f"项目未启用插件: {plugin_id}")
 
+    overrides_preserved = False
     if removed_builtin:
         cfg["enabled_plugins"] = [x for x in enabled_list if x != plugin_id]
         write_project_config(dest_res, cfg)
-    if removed_local or (removed_builtin and local_dir.is_dir()):
+    if removed_local:
         shutil.rmtree(local_dir)
-    elif local_dir.is_dir() and force:
-        shutil.rmtree(local_dir)
+    elif local_dir.is_dir():
+        if force:
+            shutil.rmtree(local_dir)
+        else:
+            overrides_preserved = True
 
     sync_res = sync_project_plugins(dest_res, kit_version=_resolve_project_kit_version(dest_res))
     if sync_res["errors"]:
         raise RuntimeError("插件卸载同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
 
     _update_manifest_plugins(dest_res)
-    return {"removed": plugin_id, "sync": sync_res}
+    return {"removed": plugin_id, "overrides_preserved": overrides_preserved, "sync": sync_res}
 
 
 def show_plugin_doc(
@@ -395,7 +402,8 @@ def show_plugin_doc(
     """读取内置或自定义插件的 SKILL.md 或指定内部文件（优先项目单文件覆写）。"""
     dest_res = dest.resolve()
     builtin = discover_builtin_plugins()
-    active, _ = discover_active_plugins(dest_res, _effective_plugins_dir())
+    kit_ver = _resolve_project_kit_version(dest_res)
+    active, _ = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
     if plugin_id in active:
         pdir, pdata, _ = active[plugin_id]
     elif plugin_id in builtin:
@@ -432,6 +440,30 @@ def show_plugin_doc(
     if fp is None or not fp.is_file():
         raise FileNotFoundError(f"插件 {plugin_id} 中不存在文件: {target_rel}")
     return fp.read_text(encoding="utf-8-sig")
+
+
+def resolve_target_python(dest: Path, explicit_python: Path | None = None) -> str:
+    """解析插件依赖安装的目标 Python 解释器：--python > $VIRTUAL_ENV > <dest>/.venv > sys.executable。"""
+    if explicit_python is not None:
+        cand = explicit_python.expanduser().resolve()
+        if not cand.is_file():
+            raise FileNotFoundError(f"指定的 Python 解释器不存在: {cand}")
+        return str(cand)
+    sub_rels = (("Scripts", "python.exe"), ("bin", "python")) if os.name == "nt" else (("bin", "python"), ("Scripts", "python.exe"))
+    venv_env = os.environ.get("VIRTUAL_ENV", "").strip()
+    if venv_env:
+        vroot = Path(venv_env)
+        for dname, fname in sub_rels:
+            vp = vroot / dname / fname
+            if vp.is_file():
+                return str(vp.resolve())
+    proj_venv = dest.resolve() / ".venv"
+    if proj_venv.is_dir():
+        for dname, fname in sub_rels:
+            vp = proj_venv / dname / fname
+            if vp.is_file():
+                return str(vp.resolve())
+    return sys.executable
 
 
 def collect_project_python_deps(dest: Path) -> tuple[list[str], list[str]]:
@@ -472,7 +504,8 @@ def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool
 def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list[str]) -> int:
     """调度内置或自定义插件的脚本工具（注入 AWKIT_PROJECT_ROOT 与 PYTHONPATH）。"""
     dest_res = dest.resolve()
-    active, errs = discover_active_plugins(dest_res, _effective_plugins_dir())
+    kit_ver = _resolve_project_kit_version(dest_res)
+    active, errs = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
     builtin = discover_builtin_plugins()
     if plugin_id in active:
         pdir, pdata, _ = active[plugin_id]

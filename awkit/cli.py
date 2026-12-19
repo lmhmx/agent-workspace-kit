@@ -43,12 +43,12 @@ from .plugins import (
     PROJECT_PLUGINS_REL,
     collect_project_python_deps,
     discover_builtin_plugins,
-    discover_project_plugins,
     export_plugin_file,
     format_plugins_list,
     inspect_plugins_health,
     install_plugin,
     remove_plugin,
+    resolve_target_python,
     run_plugin_tool,
     scaffold_new_plugin,
     show_plugin_doc,
@@ -571,17 +571,22 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
             "message": f"docker compose {compose_ver or '可用'}（缺少 {COMPOSE_REL}）",
         }
 
+    issues: list[str] = []
     warnings = []
     missing_images: list[str] = []
-    if _docker_daemon_ready(docker_bin):
-        registry = docker_images.collect_base_images(dest)
+    registry = docker_images.collect_base_images(dest)
+    try:
         required_specs = docker_images.required_images_for_project(dest, registry)
+    except ValueError as exc:
+        issues.append(f"基础镜像依赖链配置错误: {exc}")
+        required_specs = []
+    if not issues and _docker_daemon_ready(docker_bin):
+        host_ver = common.parse_kit_version()
         for spec in required_specs:
             if not _docker_image_present(docker_bin, spec.image):
                 missing_images.append(spec.name)
-            elif spec.name == "base":
+            else:
                 img_ver = docker_images.docker_image_awkit_version(spec.image)
-                host_ver = common.parse_kit_version()
                 if (
                     img_ver
                     and common.parse_semver(img_ver) is not None
@@ -590,7 +595,7 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
                 ):
                     warnings.append(
                         f"本机基础镜像 {spec.image} 内预装的 awkit (v{img_ver}) 低于宿主机版本 (v{host_ver})"
-                        "（建议运行 `awkit docker build-image base --rebuild` 同步容器内 /opt/awkit）"
+                        f"（建议运行 `awkit docker build-image {spec.name} --rebuild` 同步容器内 /opt/awkit）"
                     )
         if missing_images:
             targets = " ".join(missing_images)
@@ -598,11 +603,15 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
                 f"本机尚未构建项目所需共享基础镜像 ({', '.join(missing_images)})（请在宿主机执行 `awkit docker build-image {targets} --dest .`）"
             )
 
-    status = "warn" if warnings else "ok"
+    status = "fail" if issues else ("warn" if warnings else "ok")
     msg = (
-        f"docker compose {compose_ver or '可用'} ({COMPOSE_REL}, 缺失镜像={missing_images})"
-        if missing_images
-        else f"docker compose {compose_ver or '可用'} ({COMPOSE_REL})"
+        issues[0]
+        if issues
+        else (
+            f"docker compose {compose_ver or '可用'} ({COMPOSE_REL}, 缺失镜像={missing_images})"
+            if missing_images
+            else f"docker compose {compose_ver or '可用'} ({COMPOSE_REL})"
+        )
     )
     return {
         "status": status,
@@ -613,7 +622,7 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
         "compose_available": True,
         "compose_version": compose_ver,
         "missing_images": missing_images,
-        "issues": [],
+        "issues": issues,
         "warnings": warnings,
         "message": msg,
     }
@@ -666,9 +675,9 @@ def _doctor_check_env(dest: Path) -> dict[str, Any]:
         if not rdir:
             warnings.append(f"{DOCKER_ENV_REL} 启用了 DOCKER_TARGET=remote-ssh，但缺少 REMOTE_PROJECT_DIR")
 
-    proj_plugins = discover_project_plugins(dest)
+    active_plugins, _ = plugin_runtime.discover_active_plugins(dest, common.PLUGINS_DIR)
     needs_fonts = False
-    for _, pdata in proj_plugins.values():
+    for _, pdata, _ in active_plugins.values():
         contrib = pdata.get("contributions")
         docker_cfg = contrib.get("docker") if isinstance(contrib, dict) else None
         if isinstance(docker_cfg, dict) and bool(docker_cfg.get("needs_host_fonts")):
@@ -823,15 +832,17 @@ def _cmd_plugin_list(argv: list[str]) -> int:
         or (dest / ".awkit" / "config.json").is_file()
         or (dest / PROJECT_PLUGINS_REL).is_dir()
     )
-    installed = discover_project_plugins(dest) if is_project else None
+    installed: dict[str, tuple[Path, dict[str, Any]]] | None = None
     installed_meta: dict[str, dict[str, str]] = {}
-    if is_project and installed:
-        for pid in installed:
-            src_kind = "builtin" if (pid in builtin and not (dest / PROJECT_PLUGINS_REL / pid / "plugin.json").is_file()) else "local"
+    plugin_errs: dict[str, list[str]] = {}
+    if is_project:
+        active_map, plugin_errs = plugin_runtime.discover_active_plugins(dest, common.PLUGINS_DIR)
+        installed = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active_map.items()}
+        for pid, (_, _, src_kind) in active_map.items():
             installed_meta[pid] = {"source": src_kind}
 
     if args.json:
-        payload = {
+        payload: dict[str, Any] = {
             "baseline_version": common.parse_kit_version(),
             "dest": str(dest),
             "is_project": is_project,
@@ -862,11 +873,16 @@ def _cmd_plugin_list(argv: list[str]) -> int:
                 }
                 for pid, (_, pdata) in (installed or {}).items()
             ],
+            "errors": plugin_errs,
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 0
+        return 1 if plugin_errs else 0
 
     print(format_plugins_list(builtin, installed))
+    if plugin_errs:
+        for k, errs in sorted(plugin_errs.items()):
+            print(f"[WARN] 插件 {k} 校验失败: {'; '.join(errs)}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -915,7 +931,11 @@ def _cmd_plugin_add(argv: list[str]) -> int:
         if not is_in_container():
             compose_cmd = f"docker compose -f {COMPOSE_REL}"
             registry = docker_images.collect_base_images(dest_res)
-            required_specs = docker_images.required_images_for_project(dest_res, registry)
+            try:
+                required_specs = docker_images.required_images_for_project(dest_res, registry)
+            except ValueError as exc:
+                print(f"[WARN] 基础镜像依赖链提示: {exc}", file=sys.stderr)
+                required_specs = []
             missing = [
                 spec.name for spec in required_specs
                 if docker_images.docker_image_exists(spec.image) is False
@@ -947,6 +967,8 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
 
     sync = res["sync"]
     print(f"[OK] 已卸载/禁用插件 `{res['removed']}`")
+    if res.get("overrides_preserved"):
+        print(f"  - 已保留项目单文件覆写目录 {PROJECT_PLUGINS_REL}/{res['removed']}/（如需一并删除请传 --force）")
     if sync.get("skills_removed"):
         print(f"  - 已清理技能存根: {', '.join(sync['skills_removed'])}")
     if sync.get("compose_updated"):
@@ -1120,14 +1142,16 @@ def _cmd_plugin_deps(argv: list[str]) -> int:
     )
     ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("-o", "--out", default=None, type=Path, help="将插件依赖受管区块写入/合并到指定 requirements.txt 文件")
-    ap.add_argument("--install", action="store_true", help="使用当前 Python 解释器 (pip install) 直接安装全部插件 Python 依赖")
+    ap.add_argument("--install", action="store_true", help="在目标项目虚拟环境 ($VIRTUAL_ENV / .venv) 或指定解释器中安装插件依赖")
+    ap.add_argument("--python", default=None, type=Path, help="可选：显式指定用于 --install 的目标 Python 解释器路径")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出汇总结果")
     args = ap.parse_args(argv)
 
     dest = resolve_default_dest(args.dest)
     try:
         dep_lines, pkg_specs = collect_project_python_deps(dest)
-    except ValueError as exc:
+        target_py = resolve_target_python(dest, args.python)
+    except (ValueError, FileNotFoundError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "dest": str(dest), "error": str(exc)}, ensure_ascii=False, indent=2))
         else:
@@ -1145,11 +1169,36 @@ def _cmd_plugin_deps(argv: list[str]) -> int:
 
     installed_rc = 0
     if args.install and pkg_specs:
-        res = subprocess.run([sys.executable, "-m", "pip", "install", *pkg_specs], cwd=str(dest), check=False)
+        if args.json:
+            res = subprocess.run(
+                [target_py, "-m", "pip", "install", *pkg_specs],
+                cwd=str(dest),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        else:
+            res = subprocess.run([target_py, "-m", "pip", "install", *pkg_specs], cwd=str(dest), check=False)
         installed_rc = res.returncode
         if installed_rc != 0:
             if args.json:
-                print(json.dumps({"ok": False, "dest": str(dest), "packages": pkg_specs, "exit_code": installed_rc}, ensure_ascii=False, indent=2))
+                err_out = ((res.stderr or "") + "\n" + (res.stdout or "")).strip()[-800:]
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "dest": str(dest),
+                            "python": target_py,
+                            "packages": pkg_specs,
+                            "exit_code": installed_rc,
+                            "error": err_out,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
             return installed_rc
 
     if args.json:
@@ -1158,6 +1207,7 @@ def _cmd_plugin_deps(argv: list[str]) -> int:
                 {
                     "ok": True,
                     "dest": str(dest),
+                    "python": target_py,
                     "lines": dep_lines,
                     "packages": pkg_specs,
                     "out_file": out_written,
@@ -1173,7 +1223,7 @@ def _cmd_plugin_deps(argv: list[str]) -> int:
         print(f"[OK] 已将插件 Python 依赖区块写入: {out_written}（共 {len(pkg_specs)} 项依赖）")
     if args.install:
         if pkg_specs:
-            print(f"[OK] 已在当前 Python 环境中安装 {len(pkg_specs)} 项插件依赖。")
+            print(f"[OK] 已在目标 Python 环境 ({target_py}) 中安装 {len(pkg_specs)} 项插件依赖。")
         else:
             print("[INFO] 当前活跃插件未声明额外 Python 依赖。")
     if not out_written and not args.install:
@@ -1342,7 +1392,7 @@ def _cmd_docker(argv: list[str]) -> int:
         return docker_images.cmd_list_images(dest=resolve_default_dest(largs.dest), as_json=largs.json)
     if subcmd == "show-image":
         sap = argparse.ArgumentParser(prog="awkit docker show-image", description="查看基础镜像 Dockerfile")
-        sap.add_argument("name", nargs="?", default="base", help="镜像名（默认 base）")
+        sap.add_argument("name", nargs="?", default=None, help="镜像名（默认按当前项目活跃插件自动推断，无插件镜像时为 base）")
         sap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         sargs = sap.parse_args(rest)
         return docker_images.cmd_show_image(dest=resolve_default_dest(sargs.dest), name=sargs.name)

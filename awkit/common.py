@@ -453,11 +453,21 @@ def build_plugins_manifest_map(
     )
     out: dict[str, dict[str, str]] = {}
     for pid, (pdir, pdata, src_kind) in sorted(active.items()):
-        out[pid] = {
+        entry_meta: dict[str, str] = {
             "version": str(pdata.get("version", "")),
             "source": str(src_kind),
             "digest": plugin_runtime.sha256_dir(pdir),
         }
+        if src_kind == "builtin":
+            ov_dir = dest / PROJECT_PLUGINS_REL / pid
+            if ov_dir.is_dir() and not (ov_dir / "plugin.json").is_file():
+                has_ov_file = any(
+                    fp.is_file() and "__pycache__" not in fp.parts and fp.suffix.lower() not in (".pyc", ".pyo")
+                    for fp in ov_dir.rglob("*")
+                )
+                if has_ov_file:
+                    entry_meta["override_digest"] = plugin_runtime.sha256_dir(ov_dir)
+        out[pid] = entry_meta
     return out
 
 

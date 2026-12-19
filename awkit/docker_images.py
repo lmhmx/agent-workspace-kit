@@ -33,10 +33,11 @@ class BaseImageSpec:
 
 def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
     """收集全部共享基础镜像：内置 base + 所有声明了 base_dockerfile 的内置/自定义插件。"""
+    default_base_img = common.parse_base_image()
     registry: dict[str, BaseImageSpec] = {
         "base": BaseImageSpec(
             name="base",
-            image="common-ai-base:1",
+            image=default_base_img,
             base_from=None,
             dockerfile=DOCKER_BASE_DIR / "Dockerfile.base",
             context=DOCKER_BASE_DIR,
@@ -233,7 +234,7 @@ def build_image_command(
         if registry and spec.base_from in registry:
             parent_img = registry[spec.base_from].image
         elif spec.base_from == "base":
-            parent_img = "common-ai-base:1"
+            parent_img = common.parse_base_image()
         if parent_img:
             cmd.extend(["--build-arg", f"BASE_IMAGE={parent_img}"])
     cmd.append(str(spec.context))
@@ -406,13 +407,19 @@ def cmd_build_image(
 def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
     dest_res = dest.resolve()
     registry = collect_base_images(dest_res if dest_res.is_dir() else None)
-    required = {s.name for s in required_images_for_project(dest_res, registry)} if dest_res.is_dir() else set()
+    chain_err: str | None = None
+    required: set[str] = set()
+    if dest_res.is_dir():
+        try:
+            required = {s.name for s in required_images_for_project(dest_res, registry)}
+        except ValueError as exc:
+            chain_err = str(exc)
     host_ver = common.parse_kit_version()
     rows: list[dict[str, Any]] = []
     for name in sorted(registry):
         spec = registry[name]
         exists = docker_image_exists(spec.image)
-        img_awkit_ver = docker_image_awkit_version(spec.image) if (exists is True and name == "base") else None
+        img_awkit_ver = docker_image_awkit_version(spec.image) if exists is True else None
         rows.append(
             {
                 "name": spec.name,
@@ -425,9 +432,14 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
             }
         )
     if as_json:
-        print(json.dumps({"images": rows}, ensure_ascii=False, indent=2))
-        return 0
+        payload: dict[str, Any] = {"images": rows}
+        if chain_err:
+            payload["error"] = chain_err
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1 if chain_err else 0
     print("=== 可用共享基础镜像 ===")
+    if chain_err:
+        print(f"  [WARN] 项目基础镜像依赖链异常: {chain_err}")
     for r in rows:
         req_tag = " [本项目需要]" if r["required_by_project"] else ""
         if r["present"] is True:
@@ -446,7 +458,7 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
             st = "未知(容器内/无docker)"
         parent = f" (基于 {r['base_from']})" if r["base_from"] else ""
         print(f"  - {r['name']}: {r['image']}{parent} | 来源={r['source']} | 状态={st}{req_tag}")
-    return 0
+    return 1 if chain_err else 0
 
 
 def cmd_show_image(*, dest: Path, name: str | None = None) -> int:
@@ -454,7 +466,11 @@ def cmd_show_image(*, dest: Path, name: str | None = None) -> int:
     registry = collect_base_images(dest_res if dest_res.is_dir() else None)
     target = name.strip() if name and name.strip() else ""
     if not target:
-        req = required_images_for_project(dest_res, registry) if dest_res.is_dir() else [registry["base"]]
+        try:
+            req = required_images_for_project(dest_res, registry) if dest_res.is_dir() else [registry["base"]]
+        except ValueError as exc:
+            print(f"[FAIL] {exc}")
+            return 1
         target = req[-1].name
     if target not in registry:
         print(f"[FAIL] 未知基础镜像 {target!r}（可用: {', '.join(sorted(registry))}）")

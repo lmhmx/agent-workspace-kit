@@ -39,6 +39,7 @@
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#arch][#tests][fix] 2026-12-19 16:45 · Gemini · 二次复查加固：修复doctor/list崩溃、插件ID防抢注与覆写保留、plugin deps虚拟环境定位、lint模块隔离及悬空devcontainer清理（refs: D042）
 - [C][#docker][#tests][refine] 2026-12-14 14:41 · Antigravity · Dockerfile.base 新增系统级 core.filemode=false 与彩色交互式 bash 提示符及 ls/grep 配色
 - [C][#docker][#tests][refine] 2026-12-14 12:03 · Antigravity · 为 template/.docker/compose.yml 的 box 服务显式配置 hostname，避免容器终端显示随机哈希
 - [C][#tools][#tests][fix] 2026-12-13 17:39 · Antigravity · 插件升级改为文件级增量同步，保留未改动文件原换行与时间戳以消除 Windows Git 假改动
@@ -53,6 +54,5 @@
 - [C][#arch][#tools][refine] 2026-12-12 19:54 · Antigravity · 架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配（refs: D023）
 - [C][#rules][#docker][refine] 2026-12-12 19:14 · Antigravity · 解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example（refs: D022）
 - [C][#docker][#tools][feat] 2026-12-12 18:08 · Antigravity · 新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker（refs: D021）
-- [C][#arch][#tools][refine] 2026-12-12 17:44 · Antigravity · v0.6.0 精修：3文件干净根目录(.docker/)、底座 hook_bus、单源 _plugin_runtime 与 plugin new 脚手架（refs: D020）
 
-> 统计：总计 69 条（M=30, C=39）。
+> 统计：总计 70 条（M=30, C=40）。

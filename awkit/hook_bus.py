@@ -45,7 +45,21 @@ from .plugin_runtime import (  # noqa: E402
 
 def _discover_plugin_hooks(root: Path, event: str) -> list[tuple[str, str, Path | None, str | None, str]]:
     """按插件 id 排序返回 (plugin_id, dir_name, script_path, error, source)。"""
-    active, plugin_errors = discover_active_plugins(root, common.PLUGINS_DIR)
+    kit_ver: str | None = None
+    ap = root / "AGENTS.md"
+    if ap.is_file():
+        try:
+            from .plugin_runtime import parse_kit_version_from_agents
+
+            kit_ver = parse_kit_version_from_agents(ap.read_text(encoding="utf-8-sig"))
+        except OSError:
+            pass
+    if not kit_ver:
+        try:
+            kit_ver = common.parse_kit_version()
+        except Exception:
+            kit_ver = None
+    active, plugin_errors = discover_active_plugins(root, common.PLUGINS_DIR, kit_version=kit_ver)
     entries: list[tuple[str, str, Path | None, str | None, str]] = []
 
     for err_name, errs in sorted(plugin_errors.items()):

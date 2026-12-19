@@ -418,6 +418,75 @@ class ProjectLifecycleTests(unittest.TestCase):
             tier3_cmd = docker_images.build_image_command(registry["tier3-img"], registry=registry)
             self.assertIn("BASE_IMAGE=common-ai-report:1", tier3_cmd)
 
+    def test_disable_docker_devcontainer_cleanup_bad_base_from_and_local_digest(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import plugin_runtime as rt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "audit2_life_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "audit2_life_proj", "--devcontainer"]).returncode,
+                0,
+            )
+            self.assertTrue((proj / ".devcontainer" / "devcontainer.json").is_file())
+
+            # 1) upgrade --no-docker 同时清理未改动的默认 .devcontainer/devcontainer.json，不留悬空引用
+            upg_nd = _awkit(["upgrade", "--dest", str(proj), "--no-docker"])
+            self.assertEqual(upg_nd.returncode, 0, msg=upg_nd.stdout + upg_nd.stderr)
+            self.assertFalse((proj / ".docker").exists())
+            self.assertFalse((proj / ".devcontainer").exists())
+
+            # 2) 本地插件修改代码（不改 version）时 check 识别 digest 漂移并由 upgrade 刷新清单
+            self.assertEqual(_awkit(["plugin", "new", "loc-plug", "--dest", str(proj), "--with-check", "--install"]).returncode, 0)
+            m_before = json.loads((proj / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
+            d_before = m_before["plugins"]["loc-plug"]["digest"]
+            chk_fp = proj / ".awkit" / "plugins" / "loc-plug" / "checks" / "check_loc_plug.py"
+            chk_fp.write_text(chk_fp.read_text(encoding="utf-8") + "\n# local edit\n", encoding="utf-8")
+            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 1)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj)]).returncode, 0)
+            m_after = json.loads((proj / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertNotEqual(m_after["plugins"]["loc-plug"]["digest"], d_before)
+            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+
+            # 3) 断裂的 base_from 在 resolve_docker_bootstrap_plan 显式报错，且 docker list-images / doctor 不抛未捕获异常
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj), "--docker"]).returncode, 0)
+            bad_img_dir = proj / ".awkit" / "plugins" / "bad-chain"
+            (bad_img_dir / "docker").mkdir(parents=True, exist_ok=True)
+            (bad_img_dir / "SKILL.md").write_text("---\nname: bad-chain\ndescription: x\n---\n", encoding="utf-8")
+            (bad_img_dir / "docker" / "Dockerfile.base").write_text("FROM scratch\n", encoding="utf-8")
+            (bad_img_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "bad-chain",
+                        "name": "bad-chain",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "broken base_from",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {
+                            "docker": {
+                                "base_image": "common-ai-bad:1",
+                                "base_from": "missing-parent",
+                                "base_dockerfile": "docker/Dockerfile.base",
+                                "base_context": "docker",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                rt.resolve_docker_bootstrap_plan(proj)
+            li_bad = _awkit(["docker", "list-images", "--dest", str(proj), "--json"])
+            self.assertEqual(li_bad.returncode, 1)
+            self.assertIn("missing-parent", json.loads(li_bad.stdout)["error"])
+            sh_bad = _awkit(["docker", "show-image", "--dest", str(proj)])
+            self.assertEqual(sh_bad.returncode, 1)
+            doc_bad = _awkit(["doctor", "--dest", str(proj), "--json"])
+            self.assertNotIn("Traceback", doc_bad.stderr)
+            self.assertTrue(json.loads(doc_bad.stdout)["checks"]["docker"])
+
 
 if __name__ == "__main__":
     unittest.main()

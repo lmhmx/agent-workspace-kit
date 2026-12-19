@@ -146,6 +146,48 @@ def _load_check_file(
             check_plugins[check_name] = plugin_id
 
 
+@contextlib.contextmanager
+def _plugin_import_scope(search_dirs: list[Path], local_cache: dict[str, Any]):
+    """隔离单个插件的同目录/scripts 搜索路径与本地辅助模块缓存，兼顾 run(ctx) 延迟导入并消除跨插件同名模块串扰。"""
+    resolved_roots = [d.resolve() for d in search_dirs if d.is_dir()]
+    injected: list[str] = []
+    for d in resolved_roots:
+        d_str = str(d)
+        if d_str not in sys.path:
+            sys.path.insert(0, d_str)
+            injected.append(d_str)
+
+    saved_conflicts: dict[str, Any] = {}
+    for mname, mobj in local_cache.items():
+        if mname in sys.modules and sys.modules[mname] is not mobj:
+            saved_conflicts[mname] = sys.modules[mname]
+        sys.modules[mname] = mobj
+
+    before_keys = set(sys.modules.keys())
+    try:
+        yield
+    finally:
+        for entry in injected:
+            if entry in sys.path:
+                sys.path.remove(entry)
+        for mname in list(sys.modules.keys()):
+            if mname.startswith(("awkit.", "kit_plugin_")) or mname in ("awkit", "lint_checks"):
+                continue
+            mobj = sys.modules.get(mname)
+            mfile = getattr(mobj, "__file__", None) if mobj is not None else None
+            if isinstance(mfile, str) and mfile:
+                try:
+                    mfp = Path(mfile).resolve()
+                except OSError:
+                    mfp = None
+                if mfp is not None and any(mfp == r or r in mfp.parents for r in resolved_roots):
+                    if mname not in before_keys or mname in local_cache:
+                        local_cache[mname] = mobj
+                        sys.modules.pop(mname, None)
+        for mname, orig_mod in saved_conflicts.items():
+            sys.modules[mname] = orig_mod
+
+
 def discover_checks(
     checks_dir: Path,
     root: Path | None = None,
@@ -182,15 +224,11 @@ def discover_checks(
         p_scripts_dir = (pdir / "scripts").resolve()
         ov_scripts_dir = ((root / PROJECT_PLUGINS_REL / pid / "scripts").resolve() if root is not None else None)
         safe_pid = re.sub(r"[^A-Za-z0-9_]", "_", pid)
-        injected: list[str] = []
         # 先注入源目录，再将项目单文件覆写目录插到最前，使覆写辅助模块优先被 import
-        for candidate in (p_checks_dir, p_scripts_dir, ov_checks_dir, ov_scripts_dir):
-            if candidate is not None and candidate.is_dir():
-                cand_str = str(candidate)
-                if cand_str not in sys.path:
-                    sys.path.insert(0, cand_str)
-                    injected.append(cand_str)
-        try:
+        scope_dirs = [d for d in (p_checks_dir, p_scripts_dir, ov_checks_dir, ov_scripts_dir) if d is not None and d.is_dir()]
+        plugin_mod_cache: dict[str, Any] = {}
+        before_check_names = set(modules.keys())
+        with _plugin_import_scope(scope_dirs, plugin_mod_cache):
             seen_files: set[str] = set()
             if p_checks_dir.is_dir():
                 for fp in sorted(p_checks_dir.glob("check_*.py")):
@@ -225,10 +263,8 @@ def discover_checks(
                         check_plugins=check_plugins,
                         plugin_id=pid,
                     )
-        finally:
-            for entry in injected:
-                if entry in sys.path:
-                    sys.path.remove(entry)
+        for added_name in set(modules.keys()) - before_check_names:
+            setattr(modules[added_name], "_awkit_import_scope", (scope_dirs, plugin_mod_cache))
 
     return modules, load_errors, check_plugins
 
@@ -644,8 +680,15 @@ def _collect_optional_skills(root: Path) -> list[str]:
 def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     if not dirty_paths:
         return False
-    has_work = any(p.startswith(("src/", "docs/")) for p in dirty_paths)
-    has_handoff = any(p in ("README.md", "AGENTS.md", ".awkit/events.jsonl") for p in dirty_paths)
+    has_work = any(
+        p.startswith(("src/", "awkit/", "plugins/", "template/"))
+        or (p.startswith("docs/") and not p.startswith("docs/dev/"))
+        for p in dirty_paths
+    )
+    has_handoff = any(
+        p in ("README.md", "AGENTS.md", ".awkit/events.jsonl", "docs/dev/changelog.md")
+        for p in dirty_paths
+    )
     return has_work and not has_handoff
 
 
@@ -837,7 +880,16 @@ def _inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dic
         return {"status": "remote", "mode": "remote-ssh", "missing_images": [], "recommended_command": ""}
 
     registry = collect_base_images(root)
-    required = required_images_for_project(root, registry)
+    try:
+        required = required_images_for_project(root, registry)
+    except ValueError as exc:
+        return {
+            "status": "invalid_image_chain",
+            "mode": "local",
+            "missing_images": [],
+            "error": str(exc),
+            "recommended_command": "",
+        }
     up_cmd = f"docker compose -f {COMPOSE_REL} up -d --build"
     if not shutil.which("docker"):
         build_cmd = f"awkit docker build-image --dest {root}"
@@ -918,6 +970,8 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool, sync_skills:
             print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 .docker/README.md 构建并启动容器。")
         elif st == "remote":
             print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
+        elif st == "invalid_image_chain":
+            print(f"[WARN] 基础镜像依赖链配置异常: {bootstrap.get('error', '')}", file=sys.stderr)
     return 0
 
 
@@ -1132,11 +1186,14 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     captured_logs: list[str] = []
 
     for name in to_run:
+        mod_obj = checks[name]
+        imp_scope = getattr(mod_obj, "_awkit_import_scope", None)
+        scope_cm = _plugin_import_scope(imp_scope[0], imp_scope[1]) if imp_scope is not None else contextlib.nullcontext()
         if args.json:
             buf = io.StringIO()
             try:
-                with contextlib.redirect_stdout(buf):
-                    iss, warn = checks[name].run(ctx)
+                with contextlib.redirect_stdout(buf), scope_cm:
+                    iss, warn = mod_obj.run(ctx)
             except Exception as exc:
                 iss = [f"[{name}] 检查模块运行异常 ({type(exc).__name__}): {exc}"]
                 warn = []
@@ -1145,7 +1202,8 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
                 captured_logs.extend(out_txt.splitlines())
         else:
             try:
-                iss, warn = checks[name].run(ctx)
+                with scope_cm:
+                    iss, warn = mod_obj.run(ctx)
             except Exception as exc:
                 iss = [f"[{name}] 检查模块运行异常 ({type(exc).__name__}): {exc}"]
                 warn = []

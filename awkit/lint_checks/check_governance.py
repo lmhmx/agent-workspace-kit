@@ -324,7 +324,7 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
             drifted.append(f"{rel_path}(缺失)")
             continue
         if rel_path == COMPOSE_REL:
-            actual = _sha256_norm(normalize_compose_for_hash(fp.read_text(encoding="utf-8")))
+            actual = _sha256_norm(normalize_compose_for_hash(fp.read_text(encoding="utf-8-sig")))
         else:
             actual = _sha256_file(fp)
         if actual != expected_hash:

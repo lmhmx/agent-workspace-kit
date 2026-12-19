@@ -249,9 +249,11 @@ def _check_protected_edit_path(root: Path, rel: str) -> str | None:
         return f"B3 安全红线阻断直接篡改 Git 内部元数据或钩子文件 {rel}。"
     if any(
         path_eq(rel, hp)
-        for hp in (".claude/settings.json", ".claude/settings.local.json", ".cursor/hooks.json")
+        for hp in (".claude/settings.json", ".claude/settings.local.json", ".cursor/hooks.json", ".vscode/tasks.json")
     ):
-        return f"安全护栏自保护阻断直接修改客户端钩子接线配置 {rel}（需由人类维护或通过 install-client 显式管理）。"
+        return f"安全护栏自保护阻断直接修改客户端钩子或自动任务配置 {rel}（需由人类维护或通过 install-client 显式管理）。"
+    if any(path_eq(rel, bp) for bp in ("CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md")):
+        return f"安全护栏阻断直接修改工具桥接入口文件 {rel}（桥接文件由 awkit 生成并仅指向 AGENTS.md，禁止注入额外指令）。"
 
     managed_files, builtin_plugins = _load_manifest_protection_sets(root)
     for m_rel in managed_files:
@@ -532,7 +534,7 @@ def _extract_docker_inner_tokens(tokens: list[str]) -> list[str] | None:
     return tokens[i:]
 
 
-def _check_destructive_git(tokens: list[str]) -> str | None:
+def _check_destructive_git(tokens: list[str], root: Path | None = None) -> str | None:
     if not tokens or cmd_basename(tokens[0]) != "git":
         return None
     i = 1
@@ -563,6 +565,27 @@ def _check_destructive_git(tokens: list[str]) -> str | None:
                 break
             if tok == "--hard":
                 return "B3 安全红线阻断高危 Git 命令: 禁止未经明确同意执行 `git reset --hard`。"
+    elif subcmd in ("checkout", "restore") and root is not None:
+        path_args: list[str] = []
+        if "--" in rest:
+            dd_idx = rest.index("--")
+            path_args.extend(rest[dd_idx + 1 :])
+        elif subcmd == "restore":
+            j = 0
+            while j < len(rest):
+                rtok = rest[j]
+                if rtok in ("-s", "--source"):
+                    j += 2
+                    continue
+                if rtok.startswith("-"):
+                    j += 1
+                    continue
+                path_args.append(rtok)
+                j += 1
+        for pt in path_args:
+            err = _check_protected_shell_target(root, pt, f"Git 还原受保护文件 (git {subcmd})")
+            if err is not None:
+                return err
     return None
 
 
@@ -989,10 +1012,12 @@ def _check_command_string(root: Path, cmd: str, in_container: bool = False, dept
         docker_inner = _extract_docker_inner_tokens(tokens)
         if docker_inner is not None:
             inner_tokens = strip_leading_wrappers(docker_inner)
-            for chk in (_check_destructive_git, _check_destructive_rm):
-                err = chk(inner_tokens)
-                if err is not None:
-                    return err
+            g_err = _check_destructive_git(inner_tokens, root=root)
+            if g_err is not None:
+                return g_err
+            r_err = _check_destructive_rm(inner_tokens)
+            if r_err is not None:
+                return r_err
             w_err = _check_protected_shell_writes(root, "", inner_tokens)
             if w_err is not None:
                 return w_err
@@ -1013,10 +1038,12 @@ def _check_command_string(root: Path, cmd: str, in_container: bool = False, dept
                 return sub_err
             continue
 
-        for chk in (_check_destructive_git, _check_destructive_rm):
-            err = chk(tokens)
-            if err is not None:
-                return err
+        g_err = _check_destructive_git(tokens, root=root)
+        if g_err is not None:
+            return g_err
+        r_err = _check_destructive_rm(tokens)
+        if r_err is not None:
+            return r_err
 
         mut_err = _check_protected_shell_mutations(root, tokens)
         if mut_err is not None:

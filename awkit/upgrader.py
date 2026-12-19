@@ -301,13 +301,7 @@ def plan_upgrade(
     if not plugins_manifest_drifted and isinstance(old_pmeta, dict):
         for pid, meta in planned_plugins_meta.items():
             prev_m = old_pmeta.get(pid)
-            if not isinstance(prev_m, dict):
-                plugins_manifest_drifted = True
-                break
-            if meta["source"] == "builtin" and prev_m != meta:
-                plugins_manifest_drifted = True
-                break
-            if meta["source"] == "local" and (prev_m.get("source") != "local" or prev_m.get("version") != meta["version"]):
+            if not isinstance(prev_m, dict) or prev_m != meta:
                 plugins_manifest_drifted = True
                 break
     if plugins_manifest_drifted and not adopted_now:
@@ -488,6 +482,15 @@ def plan_upgrade(
                     actions.append(f"清理本机自动生成容器配置: {DOCKER_ENV_REL}")
                 else:
                     remove_plans.append((DOCKER_ENV_REL, "keep_modified"))
+            dc_fp = dest / DEVCONTAINER_REL
+            if dc_fp.is_file():
+                cur_dc = dc_fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+                exp_dc = build_devcontainer_json(project_title).replace("\r\n", "\n")
+                if force or cur_dc == exp_dc:
+                    remove_plans.append((DEVCONTAINER_REL, "delete"))
+                    actions.append(f"清理默认 Dev Container 配置: {DEVCONTAINER_REL}")
+                else:
+                    remove_plans.append((DEVCONTAINER_REL, "keep_modified"))
 
         for _, mig_plan, _ in pending_migrations:
             actions.extend(mig_plan.get("actions", []))

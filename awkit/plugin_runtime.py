@@ -633,6 +633,11 @@ def discover_active_plugins(
     valid: dict[str, tuple[Path, dict[str, Any], str]] = {}
     errors: dict[str, list[str]] = {}
     b_dir = builtin_plugins_dir or _default_builtin_plugins_dir()
+    all_builtin_ids: set[str] = set()
+    if b_dir.is_dir():
+        for b_entry in b_dir.iterdir():
+            if b_entry.is_dir() and not b_entry.name.startswith(".") and (b_entry / "plugin.json").is_file():
+                all_builtin_ids.add(b_entry.name)
 
     enabled_ids: list[str] = []
     cfg_path = root / ".awkit" / "config.json"
@@ -665,16 +670,24 @@ def discover_active_plugins(
                 continue
             pj = entry / "plugin.json"
             if not pj.is_file():
-                # 允许对已启用内置插件的单文件覆写目录（不含 plugin.json）
-                if entry.name in valid:
+                # 允许内置插件的单文件覆写目录（无论当前是否启用，保留用户定制覆写不报错）
+                if entry.name in valid or entry.name in all_builtin_ids:
                     continue
-                errors[entry.name] = ["缺少 plugin.json（若为内置插件单文件覆写，请先在 .awkit/config.json enabled_plugins 中启用该插件）"]
+                errors[entry.name] = ["缺少 plugin.json（若为内置插件单文件覆写，请确认目录名与内置插件 ID 一致）"]
                 continue
             data, errs = validate_plugin_dir(entry, kit_version=kit_version)
             if errs or data is None:
                 errors[entry.name] = errs or ["未知插件校验错误"]
+            elif data["id"] in all_builtin_ids:
+                errors[entry.name] = [
+                    f"自定义插件 id 与内置插件重名: {data['id']}（内置插件单文件定制请使用 awkit plugin export，勿创建 plugin.json）"
+                ]
+            elif data["id"] != entry.name:
+                errors[entry.name] = [
+                    f"自定义插件目录名 ({entry.name!r}) 必须与 plugin.json 中的 id ({data['id']!r}) 一致"
+                ]
             elif data["id"] in valid:
-                errors[entry.name] = [f"自定义插件 id 与已启用的内置插件重复: {data['id']}"]
+                errors[entry.name] = [f"自定义插件 id 重复: {data['id']}"]
             else:
                 valid[data["id"]] = (entry, data, "local")
     return valid, errors
@@ -866,11 +879,22 @@ def parse_default_base_image_from_compose(compose_text: str) -> str:
     return "common-ai-base:1"
 
 
+def _resolve_template_default_base_image() -> str:
+    """从模板底座 compose.yml 读取默认基础镜像名（回退 common-ai-base:1）。"""
+    tpl_compose = _default_builtin_plugins_dir().parent / "template" / COMPOSE_REL
+    if tpl_compose.is_file():
+        try:
+            return parse_default_base_image_from_compose(tpl_compose.read_text(encoding="utf-8-sig"))
+        except OSError:
+            pass
+    return "common-ai-base:1"
+
+
 def resolve_docker_bootstrap_plan(
     root: Path,
     valid_plugins: dict[str, tuple[Path, dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """静态解析当前项目的 Docker 基础镜像依赖链（支持多级 base_from 链式继承）。"""
+    """静态解析当前项目的 Docker 基础镜像依赖链（支持多级 base_from 链式继承，对未知/成环节点显式报错）。"""
     compose_path = root / COMPOSE_REL
     if not compose_path.is_file() or _is_raw_template_root(root):
         return {
@@ -883,7 +907,7 @@ def resolve_docker_bootstrap_plan(
 
     docker_env = read_docker_env(root)
     target = (docker_env.get("DOCKER_TARGET") or "local").strip().lower()
-    default_base = "common-ai-base:1"
+    default_base = _resolve_template_default_base_image()
     plugins_map = valid_plugins if valid_plugins is not None else discover_installed_plugins(root)[0]
     box_base = expected_box_base_image(plugins_map, default_base)
 
@@ -922,20 +946,22 @@ def resolve_docker_bootstrap_plan(
                 if n_img == box_base:
                     matched_pid = pid
                     break
-        seen_walk: set[str] = set()
-        cur_node: str | None = matched_pid
-        rev_chain: list[dict[str, str]] = []
-        while cur_node and cur_node in known_nodes and cur_node not in seen_walk:
-            seen_walk.add(cur_node)
-            n_img, n_from = known_nodes[cur_node]
-            rev_chain.append({"service": cur_node, "image": n_img})
-            cur_node = n_from
-        if rev_chain:
-            if rev_chain[-1]["service"] != "base":
-                rev_chain.append({"service": "base", "image": default_base})
+        if matched_pid:
+            seen_walk: set[str] = set()
+            cur_node: str | None = matched_pid
+            rev_chain: list[dict[str, str]] = []
+            while cur_node is not None:
+                if cur_node in seen_walk:
+                    raise ValueError(f"检测到基础镜像循环依赖: {cur_node}")
+                if cur_node not in known_nodes:
+                    raise ValueError(f"基础镜像 base_from 引用了未知镜像 {cur_node!r}（可用: {', '.join(sorted(known_nodes))}）")
+                seen_walk.add(cur_node)
+                n_img, n_from = known_nodes[cur_node]
+                rev_chain.append({"service": cur_node, "image": n_img})
+                cur_node = n_from
             base_chain = list(reversed(rev_chain))
         else:
-            base_chain = [{"service": "base", "image": default_base}, {"service": matched_pid or "custom", "image": box_base}]
+            base_chain = [{"service": "base", "image": default_base}, {"service": "custom", "image": box_base}]
     else:
         base_chain = [{"service": "base", "image": default_base}]
 
@@ -999,7 +1025,7 @@ def apply_compose_plugin_blocks(
 ) -> str:
     """统一同步 .docker/compose.yml 中的 # KIT:BOX-BASE-IMAGE 与 # KIT:BOX-VOLUMES 区块。"""
     norm = compose_text.replace("\r\n", "\n")
-    def_img = default_base_image or "common-ai-base:1"
+    def_img = default_base_image or _resolve_template_default_base_image()
     box_img = expected_box_base_image(valid_plugins, def_img)
     if BOX_BASE_IMAGE_RE.search(norm):
         norm = BOX_BASE_IMAGE_RE.sub(
@@ -1150,8 +1176,9 @@ def sync_plugins(
     if compose_path.is_file():
         old_compose = compose_path.read_text(encoding="utf-8-sig")
         extra_errors.extend(check_compose_plugin_markers(old_compose, valid_plugins))
-        box_base_image = expected_box_base_image(valid_plugins, "common-ai-base:1")
-        new_compose = apply_compose_plugin_blocks(old_compose, valid_plugins)
+        def_base_img = _resolve_template_default_base_image()
+        box_base_image = expected_box_base_image(valid_plugins, def_base_img)
+        new_compose = apply_compose_plugin_blocks(old_compose, valid_plugins, default_base_image=def_base_img)
         if old_compose.replace("\r\n", "\n") != new_compose:
             compose_path.write_text(new_compose, encoding="utf-8", newline="\n")
             compose_updated = True

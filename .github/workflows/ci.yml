@@ -48,7 +48,7 @@ jobs:
           from pathlib import Path
 
           repo = Path.cwd().resolve()
-          expected_ver = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          expected_ver = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8-sig"))["project"]["version"]
 
           with tempfile.TemporaryDirectory() as tmp:
               tmp_path = Path(tmp)
@@ -57,13 +57,15 @@ jobs:
               bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
               vpy = bin_dir / ("python.exe" if os.name == "nt" else "python")
               awkit = bin_dir / ("awkit.exe" if os.name == "nt" else "awkit")
+              awkit_long = bin_dir / ("agent-workspace-kit.exe" if os.name == "nt" else "agent-workspace-kit")
 
               subprocess.run([str(vpy), "-m", "pip", "install", str(repo)], check=True)
 
-              ver_out = subprocess.run(
-                  [str(awkit), "--version"], cwd=tmp, capture_output=True, text=True, encoding="utf-8", check=True
-              ).stdout.strip()
-              assert expected_ver in ver_out, f"unexpected version: {ver_out!r} vs {expected_ver!r}"
+              for cli_bin in (awkit, awkit_long):
+                  ver_out = subprocess.run(
+                      [str(cli_bin), "--version"], cwd=tmp, capture_output=True, text=True, encoding="utf-8", check=True
+                  ).stdout.strip()
+                  assert expected_ver in ver_out, f"unexpected version from {cli_bin.name}: {ver_out!r} vs {expected_ver!r}"
 
               plist = json.loads(
                   subprocess.run(

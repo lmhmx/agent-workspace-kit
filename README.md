@@ -214,15 +214,15 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 架构重构与全面评估加固完成（`D036`–`D041`）
-- **最近完成与验证结论**：完成架构评估全量改进（`D041`：纯内存 `upgrader` 与对称 `upgrade --no-docker`、`manifest.json` `plugins` 元数据同步、子目录向上寻根、`awkit plugin deps`、多级 `base_from` 镜像链与 `AWKIT_VERSION` 镜像标签、离线 wheel 权限与双入口点、`hook_guard` 自保护加固、中文路径 `quotepath=false`、GUI `pre-commit` 解释器注入及 `doctor` 进程内门禁调用），全套 33 项标准库回归测试与管理/模板双基线 `lint` / `check` / `doctor` 全部零问题通过。
+- **当前阶段**：`v0.2.0` 架构重构与两轮全面评估加固完成（`D036`–`D042`）
+- **最近完成与验证结论**：完成两轮架构评估与深查加固（`D041`–`D042`：纯内存 `upgrader` 与对称 `upgrade --no-docker` 含悬空 `devcontainer.json` 清理、`manifest.json` 插件与 `override_digest` 同步、插件防抢注与覆写默认保留、子目录向上寻根、目标虚拟环境感知的 `awkit plugin deps`、`lint` 插件延迟导入与 `sys.modules` 隔离、多级 `base_from` 拓扑校验与全镜像 `AWKIT_VERSION` 过期检查、离线 wheel 权限与双入口点、`doctor`/`plugin list` 损坏插件零崩溃容错、`hook_guard` 全入口自保护、中文路径 `quotepath=false` 及 GUI `pre-commit` 解释器注入），全套 35 项标准库回归测试与管理/模板双基线 `lint` / `check` / `doctor` 全部零问题通过。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
-- **阻塞 / 待决**：无阻塞，待人工确认后提交并发布 `v0.2.0`。
+- **阻塞 / 待决**：无阻塞，待发布 `v0.2.0`。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固（`D036`–`D041`）与全量回归测试验收
+- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固（`D036`–`D042`）与全量回归测试验收
 - [ ] 提交代码并打标签发布 `v0.2.0`
 
 ### 后续规划
