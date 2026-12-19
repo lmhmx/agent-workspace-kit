@@ -10,6 +10,14 @@
     "skill": "SKILL.md"
   },
   "contributions": {
+    "tools": [
+      {
+        "scenario": "为计算结果 JSON 写入或核查轻量溯源信息（_meta）",
+        "script": "scripts/provenance.py",
+        "summary": "在 results/*.json 写入生成时间、来源脚本、Git 提交与输入哈希，或一键核查过期/未打标结果（纯标准库）",
+        "usage": "awkit run sci-compute provenance -- inspect"
+      }
+    ],
     "docker": {
       "requirements_file": "requirements.txt",
       "needs_host_fonts": false

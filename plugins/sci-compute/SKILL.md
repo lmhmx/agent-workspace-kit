@@ -20,10 +20,17 @@ description: "科学计算、数值仿真、数据分析与 300 DPI 科研绘图
 - **本机无容器模式（`--no-docker`）**：
   - 在项目独立虚拟环境（`.venv` / `conda`）中运行 `awkit plugin deps --install` 一键安装插件依赖（或运行 `awkit plugin deps -o requirements.txt` 导出受管依赖清单），然后直接执行 `python src/simulate.py`（禁止污染全局 Python 环境）。
 
-## 2. 基线数据同源原则
+## 2. 基线数据同源与轻量溯源
 
 - 所有关键数值计算结果、消融指标与实验基线必须固化至结构化数据文件（如 `results/*.json` 或 `results/*.csv`），记录参数配置与随机种子。
 - 科研插图脚本与下游报告/表格必须读取同一份结构化数据源，禁止在绘图脚本或文档中硬编码手工抄录数字。
+- **按需轻量溯源（`_meta`）**：重要基准 `results/*.json` 可按需运行 `provenance` 工具在顶层写入生成时间、来源脚本、Git 提交与输入文件 SHA-256，便于日后撰写报告或复核数据时溯源核账：
+  ```bash
+  # 为已有 JSON 结果写入/刷新 _meta
+  awkit run sci-compute provenance -- stamp results/exp1.json --script src/sim.py --param dt=0.01 --inputs data/case.csv
+  # 核查 results/ 下各结果文件的溯源与代码/输入新鲜度
+  awkit run sci-compute provenance -- inspect
+  ```
 - 过程缓存（`*.npy`、`*.npz`、`*.h5`、`*.mat`、`*.parquet`、`*.pkl`）已由项目根目录 `.gitignore` 统一忽略，中间草稿统一输出至 `.awkit/tmp/`。
 
 ## 3. 300 DPI 科研绘图与无头后端规范

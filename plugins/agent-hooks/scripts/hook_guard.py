@@ -234,13 +234,28 @@ def _load_manifest_protection_sets(root: Path) -> tuple[set[str], set[str]]:
     return managed, builtin_plugins
 
 
-def _check_protected_edit_path(root: Path, rel: str) -> str | None:
+def _check_protected_edit_path(
+    root: Path,
+    rel: str,
+    *,
+    allow_existing_release_dir: bool = False,
+    block_releases_always: bool = False,
+) -> str | None:
     if _is_manifest_path(rel):
         return f"禁止直接编辑机器生成的清单文件 {rel}（该文件仅由模板工具维护，AI 不得手工修改）。"
     if _is_env_secret_path(rel):
         return f"B3 安全红线阻断直接编辑本机环境或密钥文件 {rel}（须由人类维护，缺变量时请告知人类需补全的变量名）。"
 
     norm_rel = rel.lower() if os.name == "nt" else rel
+    if norm_rel == "reference" or norm_rel.startswith("reference/"):
+        return f"B5 只读资料保护阻断修改或删除外部原始资料 {rel}（reference/ 一律只读，如需加工请复制到工作目录）。"
+    if norm_rel == "releases" or norm_rel.startswith("releases/"):
+        target_fp = root / rel
+        if block_releases_always:
+            return f"B2 对外冻结归档保护阻断删除、移动或还原 {rel}（releases/ 仅允许按指令追加新归档，既有冻结文件须由人类管理）。"
+        if target_fp.exists() or target_fp.is_symlink():
+            if not (allow_existing_release_dir and target_fp.is_dir()):
+                return f"B2 对外冻结归档保护阻断改写或覆盖已冻结文件 {rel}（如需新版本请在 releases/ 下新建批次或新文件名）。"
     if norm_rel == ".git" or norm_rel.startswith(".git/"):
         return f"B3 安全红线阻断直接篡改 Git 内部元数据或钩子文件 {rel}。"
     if any(
@@ -634,7 +649,9 @@ def _check_destructive_git(tokens: list[str], root: Path | None = None) -> str |
                 path_args.append(rtok)
                 j += 1
         for pt in path_args:
-            err = _check_protected_shell_target(root, pt, f"Git 还原受保护文件 (git {subcmd})")
+            err = _check_protected_shell_target(
+                root, pt, f"Git 还原受保护文件 (git {subcmd})", block_releases_always=True
+            )
             if err is not None:
                 return err
     return None
@@ -681,7 +698,14 @@ def _check_destructive_rm(tokens: list[str]) -> str | None:
     return None
 
 
-def _check_protected_shell_target(root: Path, raw_tgt: str, action_desc: str) -> str | None:
+def _check_protected_shell_target(
+    root: Path,
+    raw_tgt: str,
+    action_desc: str,
+    *,
+    allow_existing_release_dir: bool = False,
+    block_releases_always: bool = False,
+) -> str | None:
     cleaned = raw_tgt.strip()
     if not cleaned or cleaned in ("/dev/null", "NUL", "nul", "-"):
         return None
@@ -696,7 +720,12 @@ def _check_protected_shell_target(root: Path, raw_tgt: str, action_desc: str) ->
             f"{action_desc}命中只读保护: 禁止通过 Shell 命令直接覆写/修改 AGENTS.md"
             "（以免破坏 Part B 🔒 / [U] 规则；请通过编辑器工具局部更新 Part A ✏️）。"
         )
-    prot_err = _check_protected_edit_path(root, rel)
+    prot_err = _check_protected_edit_path(
+        root,
+        rel,
+        allow_existing_release_dir=allow_existing_release_dir,
+        block_releases_always=block_releases_always,
+    )
     if prot_err is not None:
         return f"{action_desc}命中只读保护: {prot_err}"
     return None
@@ -833,20 +862,19 @@ def _check_protected_shell_mutations(root: Path, tokens: list[str]) -> str | Non
             positional.append(tok)
             i += 1
 
-        dst_candidates: list[str] = []
+        dst_candidates: list[tuple[str, bool]] = []
         sources: list[str] = []
         if target_dir is not None:
             sources = positional
-            dst_candidates.append(target_dir)
+            dst_candidates.append((target_dir, True))
             base_dir = target_dir.replace("\\", "/").rstrip("/")
             for src in sources:
                 src_name = src.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
                 if src_name:
-                    dst_candidates.append(f"{base_dir}/{src_name}" if base_dir else src_name)
+                    dst_candidates.append((f"{base_dir}/{src_name}" if base_dir else src_name, False))
         elif len(positional) >= 2:
             sources = positional[:-1]
             dst = positional[-1]
-            dst_candidates.append(dst)
             dst_norm = dst.replace("\\", "/")
             if dst_norm in ("/workspace", "/workspace/"):
                 dst_probe = "."
@@ -861,20 +889,25 @@ def _check_protected_shell_mutations(root: Path, tokens: list[str]) -> str | Non
                 or len(sources) > 1
                 or (dst_in_repo and dst_rel is not None and (root / dst_rel).is_dir())
             )
+            dst_candidates.append((dst, is_dst_dir))
             if is_dst_dir:
                 prefix = dst_norm.rstrip("/")
                 for src in sources:
                     src_name = src.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
                     if src_name:
-                        dst_candidates.append(f"{prefix}/{src_name}" if prefix else src_name)
+                        dst_candidates.append((f"{prefix}/{src_name}" if prefix else src_name, False))
 
-        for dst_cand in dst_candidates:
-            err = _check_protected_shell_target(root, dst_cand, f"Shell 文件操作 ({base})")
+        for dst_cand, cand_is_dir in dst_candidates:
+            err = _check_protected_shell_target(
+                root, dst_cand, f"Shell 文件操作 ({base})", allow_existing_release_dir=cand_is_dir
+            )
             if err is not None:
                 return err
         if base == "mv":
             for src in sources:
-                err = _check_protected_shell_target(root, src, "Shell 移动受保护文件 (mv)")
+                err = _check_protected_shell_target(
+                    root, src, "Shell 移动受保护文件 (mv)", block_releases_always=True
+                )
                 if err is not None:
                     return err
         return None
@@ -948,7 +981,9 @@ def _check_protected_shell_mutations(root: Path, tokens: list[str]) -> str | Non
             del_targets.append(tok)
             i += 1
         for tgt in del_targets:
-            err = _check_protected_shell_target(root, tgt, f"PowerShell 删除命令 ({tokens[0]})")
+            err = _check_protected_shell_target(
+                root, tgt, f"PowerShell 删除命令 ({tokens[0]})", block_releases_always=True
+            )
             if err is not None:
                 return err
         return None
@@ -964,7 +999,9 @@ def _check_protected_shell_mutations(root: Path, tokens: list[str]) -> str | Non
                 continue
             rm_targets.append(tok)
         for tgt in rm_targets:
-            err = _check_protected_shell_target(root, tgt, f"Shell 删除受保护文件 ({base})")
+            err = _check_protected_shell_target(
+                root, tgt, f"Shell 删除受保护文件 ({base})", block_releases_always=True
+            )
             if err is not None:
                 return err
         return None

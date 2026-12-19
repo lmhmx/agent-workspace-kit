@@ -66,7 +66,7 @@ my_proj/
 
 **内置 6 个可按需安装的插件**：
 
-- **`sci-compute`**：声明式科研 Python 依赖（Docker 模式自动汇总入 `.docker/requirements.txt`，本机模式可通过 `awkit plugin deps --install` 或 `-o requirements.txt` 一键安装/导出）与绘图规范。
+- **`sci-compute`**：声明式科研 Python 依赖（Docker 模式自动汇总入 `.docker/requirements.txt`，本机模式可通过 `awkit plugin deps --install` 或 `-o requirements.txt` 一键安装/导出）、绘图规范与轻量结果溯源工具（`provenance.py`，支持 `stamp` / `inspect` 在 `results/*.json` 写入或核查 `_meta`）。
 - **`report-cn`**：中文技术报告 / 论文 / Word / PPT / LaTeX 交付与去 AI 化自检插件，内置 `markdown`/`tex`/`docx`/`pptx` 四个按需触发检查器与 6 个排版精修脚本；Docker 模式下自动将统一容器 `box` 切至 `common-ai-report:1` 并挂载宿主机字体。支持 `awkit plugin export report-cn checks/terms/general.json` 进行单文件定制覆写。
 - **`changelog`**：结构化分级变更日志套件（`log_tool.py` + `.awkit/events.jsonl` / `.awkit/log_schema.json` / `.awkit/.gitattributes` 与人类可读视图 `docs/dev/changelog.md`）。
 - **`agent-hooks`**：AI 核心运行时护栏插件（`hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `awkit hook`（共享 `awkit/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `awkit hook install git|claude|cursor|all` 按需安装钩子接线配置：
@@ -166,15 +166,14 @@ awkit doctor --dest ./my_proj
 │   ├── plugins.py                # 插件启停、show/export 单文件覆写、run 工具调度与脚手架引擎
 │   ├── docker_base/              # 默认共享底座镜像 Dockerfile.base 与 requirements.base.txt
 │   ├── docker_images.py          # 共享基础镜像注册表、拓扑构建与本地 awkit wheel 离线打包
-│   ├── lint.py                   # 开工快照（brief）、工具总表（tools）与质检调度器
+│   ├── lint.py                   # 开工快照（brief）与纯只读质检调度器
 │   ├── lint_checks/              # 内置治理质检模块（check_governance.py 等）
 │   ├── hook_bus.py / hook_utils.py # 运行时钩子分发总线与跨平台辅助函数
-│   ├── tasks.py                  # 阶段复杂任务清单（docs/dev/tasks/）创建、追踪与完结清理
 │   ├── migrations.py             # 声明式有序版本迁移框架
 │   ├── creator.py                # 从 template/ + plugins/ 派生新业务项目的核心实现
 │   ├── upgrade_support.py        # 升级数据结构、存量反推、Unified Diff 渲染与异常自动回滚守卫
 │   ├── upgrader.py               # Plan-Apply 单一真源升级、内置插件更新、本地插件保留引擎
-│   └── cli.py                    # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/brief/lint/tools/task/plugin/docker/run/hook）
+│   └── cli.py                    # 统一短命令 CLI（awkit 10 项核心命令：init/upgrade/scan/doctor/brief/lint/plugin/docker/run/hook）
 ├── tests/
 │   ├── _helpers.py               # 回归测试共享常量与辅助函数
 │   ├── test_governance.py        # 外层治理、模板基线、lint、check_governance、插件同步与 Skills 测试
@@ -184,7 +183,7 @@ awkit doctor --dest ./my_proj
 │   ├── test_template.py          # 聚合回归入口（一键加载以上 4 个领域模块）
 │   └── test_docker_smoke.py      # 可选真实 Docker 冒烟（base :1 + 插件依赖汇总 + 多目录隔离 + report-cn 统一 box 底座）
 ├── plugins/                      # 内置自包含插件源码（随 awkit 打包分发）
-│   ├── sci-compute/              # plugin.json / SKILL.md / requirements.txt
+│   ├── sci-compute/              # plugin.json / SKILL.md / requirements.txt / scripts/provenance.py
 │   ├── report-cn/                # plugin.json / SKILL.md / docker/ / checks/ / scripts/ / specs/
 │   ├── changelog/                # plugin.json / SKILL.md / scripts/log_tool.py / seed/ / gitattributes
 │   ├── agent-hooks/              # plugin.json / SKILL.md / scripts/hook_guard.py / seed/
@@ -227,16 +226,16 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 全链路体验打磨与架构闭环收口（`D036`–`D045`）
-- **最近完成与验证结论**：完成全链路逻辑边界与日常使用摩擦修复（`D045`：修复 `plugin export` 单文件覆写与 `doctor`/`upgrade --check` 失步打架、手改 `config.json` `enabled_plugins` 同步提醒、`awkit run <plugin> <tool>` 尾随 `--dest` 解析与未启用内置插件越界拦截、`hook install claude|cursor` 隔离环境解释器自动绑定防 GUI `failClosed` 锁死、容器内增删插件重建提醒、护栏自卸/强制升级 `pre-bash` 保护、`report-cn` 最新结果时间戳修复、`init --git` 一键初始化及 `AGENTS.md`/`.gitignore` 细节优化），全套标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 零问题零告警通过。
+- **当前阶段**：`v0.2.0` 全链路体验打磨与架构闭环收口（`D036`–`D046`）
+- **最近完成与验证结论**：新增 `sci-compute` 轻量结果溯源工具 `provenance.py`（`stamp`/`inspect` + `record_provenance()`）及 `agent-hooks` 对 `reference/` 全只读与 `releases/` 只增不改运行时保护（`D046`），同步更新底座文档与外层目录树说明，全套 41 项纯标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 零问题通过。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与精简后的 10 命令 `awkit` CLI。
-- **阻塞 / 待决**：无阻塞，待发布 `v0.2.0`。
+- **阻塞 / 待决**：无阻塞，已完成 `v0.2.0` 提交并打标签。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固、CLI 精简与使用体验打磨（`D036`–`D045`）
-- [ ] 提交代码并打标签发布 `v0.2.0`
+- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固、CLI 精简与使用体验打磨（`D036`–`D046`）
+- [x] 提交代码并打标签发布 `v0.2.0`
 
 ### 后续规划
 - [ ] 按需补充真实容器端到端冒烟验证（`AWKIT_DOCKER_REPORT_SMOKE=1`）

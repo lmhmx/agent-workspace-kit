@@ -572,6 +572,137 @@ class PluginsTests(unittest.TestCase):
             )
             self.assertEqual(pe_rm.returncode, 2)
 
+    def test_hook_guard_reference_readonly_and_releases_append_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "proj"
+            r_new = _awkit(["init", "--dest", str(dest), "--name", "freeze_proj", "--no-docker", "--plugins", "agent-hooks"])
+            self.assertEqual(r_new.returncode, 0, msg=r_new.stdout + r_new.stderr)
+
+            (dest / "reference").mkdir(parents=True, exist_ok=True)
+            (dest / "reference" / "spec.pdf").write_text("orig-spec", encoding="utf-8")
+            (dest / "releases" / "v1").mkdir(parents=True, exist_ok=True)
+            (dest / "releases" / "v1" / "report.docx").write_text("frozen-v1", encoding="utf-8")
+            (dest / "docs" / "draft.docx").write_text("draft", encoding="utf-8")
+
+            # reference/ 一律只读：既有与新建均阻断，但允许从中复制出来
+            for ref_p in ("reference/spec.pdf", "reference/new_note.md"):
+                self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-edit", "--path", ref_p]).returncode, 2)
+            self.assertEqual(
+                _awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", "cp reference/spec.pdf docs/spec_copy.pdf"]).returncode,
+                0,
+            )
+            for bad_ref_cmd in (
+                "cp docs/draft.docx reference/new.docx",
+                "mv reference/spec.pdf docs/spec.pdf",
+                "rm reference/spec.pdf",
+                "Remove-Item reference/spec.pdf",
+                "echo x > reference/a.txt",
+            ):
+                self.assertEqual(
+                    _awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", bad_ref_cmd]).returncode,
+                    2,
+                    msg=f"reference/ 应阻断: {bad_ref_cmd}",
+                )
+
+            # releases/ 只增不改：新建归档放行，既有冻结文件修改/覆写/移动/删除全部阻断
+            self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-edit", "--path", "releases/v1/report.docx"]).returncode, 2)
+            self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-edit", "--path", "releases/v1/appendix.md"]).returncode, 0)
+            self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-edit", "--path", "releases/v2/report.docx"]).returncode, 0)
+
+            for ok_rel_cmd in (
+                "cp docs/draft.docx releases/v1/",
+                "cp docs/draft.docx releases/v1/new_report.docx",
+                "echo ok > releases/v2_note.txt",
+            ):
+                self.assertEqual(
+                    _awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", ok_rel_cmd]).returncode,
+                    0,
+                    msg=f"releases/ 新归档应放行: {ok_rel_cmd}",
+                )
+
+            for bad_rel_cmd in (
+                "cp docs/draft.docx releases/v1/report.docx",
+                "mv releases/v1/report.docx docs/report.docx",
+                "rm releases/v1/report.docx",
+                "Remove-Item releases/v1/report.docx",
+                "echo overwrite > releases/v1/report.docx",
+                "sed -i 's/a/b/' releases/v1/report.docx",
+                "git restore releases/v1/report.docx",
+            ):
+                self.assertEqual(
+                    _awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", bad_rel_cmd]).returncode,
+                    2,
+                    msg=f"releases/ 既有冻结文件应阻断: {bad_rel_cmd}",
+                )
+
+    def test_sci_compute_provenance_stamp_and_inspect(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "sci_proj"
+            r_new = _awkit(["init", "--dest", str(dest), "--name", "sci_proj", "--no-docker", "--plugins", "sci-compute"])
+            self.assertEqual(r_new.returncode, 0, msg=r_new.stdout + r_new.stderr)
+
+            (dest / "src" / "sim.py").write_text("print('ok')\n", encoding="utf-8")
+            (dest / "data").mkdir(parents=True, exist_ok=True)
+            (dest / "data" / "case.csv").write_text("x,y\n1,2\n", encoding="utf-8")
+            (dest / "results").mkdir(parents=True, exist_ok=True)
+            res_fp = dest / "results" / "exp1.json"
+            res_fp.write_text(json.dumps({"loss": 0.12}, ensure_ascii=False), encoding="utf-8")
+
+            r_insp0 = _awkit(["run", "sci-compute", "provenance", "--dest", str(dest), "--", "inspect", "--json"])
+            self.assertEqual(r_insp0.returncode, 0, msg=r_insp0.stdout + r_insp0.stderr)
+            recs0 = json.loads(r_insp0.stdout)
+            self.assertEqual(len(recs0), 1)
+            self.assertEqual(recs0[0]["status"], "untracked")
+
+            r_stamp = _awkit(
+                [
+                    "run",
+                    "sci-compute",
+                    "provenance",
+                    "--dest",
+                    str(dest),
+                    "--",
+                    "stamp",
+                    "results/exp1.json",
+                    "--script",
+                    "src/sim.py",
+                    "--param",
+                    "dt=0.01",
+                    "--param",
+                    "steps=100",
+                    "--inputs",
+                    "data/case.csv",
+                    "--note",
+                    "baseline",
+                ]
+            )
+            self.assertEqual(r_stamp.returncode, 0, msg=r_stamp.stdout + r_stamp.stderr)
+            stamped = json.loads(res_fp.read_text(encoding="utf-8"))
+            self.assertEqual(stamped["loss"], 0.12)
+            self.assertEqual(stamped["_meta"]["script"], "src/sim.py")
+            self.assertEqual(stamped["_meta"]["params"], {"dt": 0.01, "steps": 100})
+            self.assertEqual(stamped["_meta"]["note"], "baseline")
+            self.assertIn("data/case.csv", stamped["_meta"]["inputs"])
+
+            r_insp1 = _awkit(["run", "sci-compute", "provenance", "--dest", str(dest), "--", "inspect", "--json"])
+            self.assertEqual(r_insp1.returncode, 0)
+            recs1 = json.loads(r_insp1.stdout)
+            self.assertEqual(recs1[0]["status"], "ok")
+
+            # 修改输入文件后应检出 input_changed 过期状态
+            (dest / "data" / "case.csv").write_text("x,y\n1,999\n", encoding="utf-8")
+            r_insp2 = _awkit(["run", "sci-compute", "provenance", "--dest", str(dest), "--", "inspect", "--json"])
+            self.assertEqual(r_insp2.returncode, 0)
+            recs2 = json.loads(r_insp2.stdout)
+            self.assertEqual(recs2[0]["status"], "stale")
+            self.assertIn("input_changed:data/case.csv", recs2[0]["flags"])
+
+            # 非 JSON 对象（list）应拒绝打标
+            arr_fp = dest / "results" / "arr.json"
+            arr_fp.write_text("[1, 2, 3]\n", encoding="utf-8")
+            r_bad = _awkit(["run", "sci-compute", "provenance", "--dest", str(dest), "--", "stamp", "results/arr.json"])
+            self.assertNotEqual(r_bad.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

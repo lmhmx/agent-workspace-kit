@@ -38,6 +38,7 @@
 - [M][#arch][#tools][refine] 2026-12-19 16:22 · Gemini · 完成架构评估全量加固：纯内存upgrader与对称--no-docker、manifest插件同步、向上寻根、plugin deps、多级镜像链与hook自保护（refs: D041）
 - [M][#arch][#tools][feat] 2026-12-19 17:05 · Gemini · 增强项目管理与多Agent闭环：新增awkit task、scan --upgrade、子Agent写口隔离、README锚点校验、results新鲜度提示与并发测试（refs: D043）
 - [M][#arch][#tools][refine] 2026-12-19 18:23 · Gemini · 精简合并 awkit 为 10 项核心命令并接入按需 docs/dev/issues.md 问题与排障台账（refs: D044）
+- [M][#rules][#tools][feat] 2026-12-19 20:08 · Gemini · 新增 sci-compute 轻量结果溯源工具 provenance.py 及 agent-hooks 的 reference/ 只读与 releases/ 只增不改护栏（refs: D046）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -57,4 +58,4 @@
 - [C][#arch][#tools][refine] 2026-12-12 19:54 · Antigravity · 架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配（refs: D023）
 - [C][#rules][#docker][refine] 2026-12-12 19:14 · Antigravity · 解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example（refs: D022）
 
-> 统计：总计 73 条（M=32, C=41）。
+> 统计：总计 74 条（M=33, C=41）。

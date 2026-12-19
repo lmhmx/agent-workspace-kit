@@ -30,7 +30,7 @@
 - **状态快照与体检**：`awkit brief` | `awkit lint`
 
 ## 目录结构
-- `src/`：正式源码（按需可建 `data/`、`results/` 存放持久实验数据与计算基准结果）
+- `src/`：正式源码（按需可建 `data/`、`results/` 存放持久实验数据与计算基准结果，`reference/` 存放只读外部资料，`releases/` 存放对外定稿冻结归档）
 - `docs/`：正式文档（报告、开发文档、说明文档；`docs/dev/` 存放关键决策 `decisions.md`、按需问题与排障台账 `issues.md`、长期开发规范及按需阶段任务 `tasks/`）
 - `AGENTS.md`：AI 协作规范与本项目操作约定
 - `.awkit/`：工作区工具配置（`config.json`、`manifest.json`，及不入库的 `tmp/`；自定义插件或单文件覆写按需存于 `.awkit/plugins/`，内置插件由 `awkit` 提供）
