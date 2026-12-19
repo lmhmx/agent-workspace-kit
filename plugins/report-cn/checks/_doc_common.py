@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 try:
-    from lint_checks import resolve_path
+    from awkit.lint_checks import resolve_path
 except ImportError:
     def resolve_path(root: Path, path: Path) -> Path:
         return path if path.is_absolute() else (root / path)
 
 if TYPE_CHECKING:
-    from lint_checks import LintContext
+    from awkit.lint_checks import LintContext
 
 _DEFAULT_AI_TERMS: list[str] = [
     "筑底", "护航", "兜底", "托底", "第一梯队", "前三强", "短板",

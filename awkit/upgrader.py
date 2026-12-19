@@ -351,7 +351,7 @@ def plan_upgrade(
 
         planned_part_b_new = (new_pb[0] + "\n") if part_b_mode == "conflict" else None
 
-        # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块并保留插件编排配置）
+        # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES / # KIT:PLUGINS-SERVICES 区块并保留插件编排配置）
         old_managed = manifest.get("managed", {})
         managed_files = managed_files_for_project(use_docker)
         file_plans: list[tuple[str, str]] = []

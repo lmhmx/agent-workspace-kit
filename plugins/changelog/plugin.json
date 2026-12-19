@@ -14,14 +14,14 @@
       {
         "scenario": "记录或校验 AI 变更日志",
         "script": "scripts/log_tool.py",
-        "summary": "写入 .awkit/events.jsonl、渲染 .awkit/changelog.md 并校验词表与同步性",
+        "summary": "写入 .awkit/events.jsonl、渲染 docs/dev/changelog.md 并校验词表与同步性",
         "usage": "awkit run changelog log_tool -- add --tool <工具名> -l C -a feat -t code -m \"摘要\""
       }
     ],
     "workspace_seeds": {
       "seed/log_schema.json": ".awkit/log_schema.json",
       "seed/events.jsonl": ".awkit/events.jsonl",
-      "seed/changelog.md": ".awkit/changelog.md",
+      "seed/changelog.md": "docs/dev/changelog.md",
       "gitattributes": ".awkit/.gitattributes"
     }
   }

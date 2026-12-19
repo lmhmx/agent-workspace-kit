@@ -3,10 +3,16 @@
 """Docker 共享基础镜像声明式注册、拓扑排序与构建管理（纯标准库）。"""
 from __future__ import annotations
 
+import base64
+import csv
+import hashlib
+import io
 import json
 import shutil
 import subprocess
-from dataclasses import dataclass
+import tempfile
+import zipfile
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +193,88 @@ def build_image_command(
     return cmd
 
 
+def build_local_awkit_wheel(dest_dir: Path) -> Path:
+    """用纯标准库将当前宿主机 awkit（含 _bundled/template 与 _bundled/plugins）打包为本地 wheel。"""
+    ver = common.parse_kit_version()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dist_name = "agent_workspace_kit"
+    whl_path = dest_dir / f"{dist_name}-{ver}-py3-none-any.whl"
+    dist_info = f"{dist_name}-{ver}.dist-info"
+
+    pkg_dir = Path(__file__).resolve().parent
+    records: list[tuple[str, str, int]] = []
+
+    def _skip_rel(parts: tuple[str, ...]) -> bool:
+        if "__pycache__" in parts:
+            return True
+        if parts and parts[-1].endswith((".pyc", ".pyo")):
+            return True
+        return False
+
+    def _collect_tree(src_root: Path, arc_prefix: str, *, skip_top: set[str] | None = None) -> list[tuple[str, Path]]:
+        items: list[tuple[str, Path]] = []
+        if not src_root.is_dir():
+            return items
+        for fp in sorted(src_root.rglob("*"), key=lambda p: p.relative_to(src_root).as_posix()):
+            if not fp.is_file():
+                continue
+            rel = fp.relative_to(src_root)
+            if _skip_rel(rel.parts):
+                continue
+            if skip_top and rel.parts and rel.parts[0] in skip_top:
+                continue
+            if rel.parts[:2] == ("docker_base", "_awkit_dist") and fp.suffix.lower() == ".whl":
+                continue
+            items.append((f"{arc_prefix}/{rel.as_posix()}", fp))
+        return items
+
+    file_entries: list[tuple[str, Path]] = []
+    file_entries.extend(_collect_tree(pkg_dir, "awkit", skip_top={"_bundled"}))
+    file_entries.extend(_collect_tree(common.TEMPLATE_DIR, "awkit/_bundled/template"))
+    file_entries.extend(_collect_tree(common.PLUGINS_DIR, "awkit/_bundled/plugins"))
+
+    with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        def _write_bytes(arcname: str, data: bytes) -> None:
+            zf.writestr(arcname, data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+            records.append((arcname, f"sha256={digest}", len(data)))
+
+        for arcname, src_fp in file_entries:
+            _write_bytes(arcname, src_fp.read_bytes())
+
+        _write_bytes(
+            f"{dist_info}/METADATA",
+            (
+                "Metadata-Version: 2.1\n"
+                "Name: agent-workspace-kit\n"
+                f"Version: {ver}\n"
+                "Requires-Python: >=3.11\n"
+            ).encode("utf-8"),
+        )
+        _write_bytes(
+            f"{dist_info}/WHEEL",
+            (
+                "Wheel-Version: 1.0\n"
+                "Generator: awkit\n"
+                "Root-Is-Purelib: true\n"
+                "Tag: py3-none-any\n"
+            ).encode("utf-8"),
+        )
+        _write_bytes(
+            f"{dist_info}/entry_points.txt",
+            "[console_scripts]\nawkit = awkit.cli:main\n".encode("utf-8"),
+        )
+
+        rec_buf = io.StringIO(newline="")
+        writer = csv.writer(rec_buf, lineterminator="\n")
+        for arcname, sha_val, size in records:
+            writer.writerow([arcname, sha_val, str(size)])
+        writer.writerow([f"{dist_info}/RECORD", "", ""])
+        zf.writestr(f"{dist_info}/RECORD", rec_buf.getvalue().encode("utf-8"))
+
+    return whl_path
+
+
 def cmd_build_image(
     *,
     dest: Path,
@@ -227,14 +315,28 @@ def cmd_build_image(
         if exists is True and not force_build:
             print(f"[SKIP] 基础镜像已存在: {spec.name} ({spec.image})")
             continue
-        cmd = build_image_command(spec, build_args=build_args, no_cache=no_cache)
-        cmd_disp = " ".join(cmd)
         if dry_run:
-            print(f"[DRY-RUN] {spec.name} ({spec.image}): {cmd_disp}")
+            cmd = build_image_command(spec, build_args=build_args, no_cache=no_cache)
+            print(f"[DRY-RUN] {spec.name} ({spec.image}): {' '.join(cmd)}")
             built_any = True
             continue
         print(f"[BUILD] 正在构建 {spec.name} ({spec.image}) ...")
-        res = subprocess.run(cmd, check=False)
+        if spec.name == "base":
+            with tempfile.TemporaryDirectory(prefix="awkit-base-ctx-") as tmp_dir:
+                tmp_ctx = Path(tmp_dir)
+                shutil.copytree(
+                    spec.context,
+                    tmp_ctx,
+                    dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.whl"),
+                )
+                build_local_awkit_wheel(tmp_ctx / "_awkit_dist")
+                eff_spec = replace(spec, dockerfile=tmp_ctx / spec.dockerfile.name, context=tmp_ctx)
+                cmd = build_image_command(eff_spec, build_args=build_args, no_cache=no_cache)
+                res = subprocess.run(cmd, check=False)
+        else:
+            cmd = build_image_command(spec, build_args=build_args, no_cache=no_cache)
+            res = subprocess.run(cmd, check=False)
         if res.returncode != 0:
             print(f"[FAIL] 构建基础镜像失败: {spec.name} ({spec.image})")
             return res.returncode

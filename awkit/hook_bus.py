@@ -3,7 +3,7 @@
 """通用插件运行时钩子事件总线（供 Claude Code / Cursor 调用，纯标准库零依赖）。
 
 将 session-start / pre-edit / pre-bash / stop 事件按插件 id 字典序分发至
-`ai_plugins/*/plugin.json` 中声明的 `contributions.hooks.<event>` 脚本，
+内置与 `.awkit/plugins/` 活跃插件中声明的 `contributions.hooks.<event>` 脚本，
 并在 stdin JSON 中注入统一归一化 `_awkit` 字段（同时完整保留原始协议字段）。
 若当前没有任何插件声明该事件钩子，则安全返回退出码 0（避免卸载插件后锁死 IDE）。
 """
@@ -314,13 +314,13 @@ def _dispatch_advisory(event: str, args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", type=Path, default=None, help="项目根目录（默认按 .awkit/ 或当前工作目录推断）")
+    ap.add_argument("--dest", "--root", dest="root", type=Path, default=None, help="项目根目录（默认按 .awkit/ 或当前工作目录推断）")
     sub = ap.add_subparsers(dest="event", required=True)
     fmt_choices = ("auto", "claude", "cursor", "text")
 
     for ev in HOOK_EVENTS:
         p = sub.add_parser(ev, help=f"分发 {ev} 事件至全部已安装插件钩子")
-        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+        p.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
         p.add_argument("--format", choices=fmt_choices, default="auto", help="输出协议格式（默认 auto）")
         if ev == "pre-edit":
             p.add_argument("--path", default=None, help="目标文件路径（省略时从 stdin hook JSON 解析）")

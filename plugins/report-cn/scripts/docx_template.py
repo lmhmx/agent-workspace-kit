@@ -8,8 +8,8 @@
   - 生成后自动执行 `check_template` 与 `audit_ooxml` 双重校验。
 
 用法示例：
-    python ai_plugins/report-cn/scripts/docx_template.py
-    python ai_plugins/report-cn/scripts/docx_template.py --out docs/templates/样式模板.docx --overwrite
+    awkit run report-cn docx_template
+    awkit run report-cn docx_template -- --out docs/templates/样式模板.docx --overwrite
 """
 from __future__ import annotations
 

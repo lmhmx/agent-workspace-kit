@@ -96,6 +96,22 @@ jobs:
               subprocess.run([str(awkit), "check", "--dest", str(demo_docker)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "lint", "--dest", str(demo_docker), "--only", "governance"], cwd=demo_docker, check=True)
 
+              imgs = json.loads(
+                  subprocess.run(
+                      [str(awkit), "docker", "list-images", "--dest", str(demo_docker), "--json"],
+                      cwd=tmp, capture_output=True, text=True, encoding="utf-8", check=True,
+                  ).stdout
+              )
+              img_names = {x["name"] for x in imgs["images"]}
+              assert {"base", "report-cn"}.issubset(img_names), img_names
+              subprocess.run([str(awkit), "docker", "show-image", "base", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "docker", "build-image", "--dest", str(demo_docker), "--dry-run"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "brief", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "tools", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "plugin", "show", "changelog", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "run", "changelog", "log_tool", "--dest", str(demo_docker), "--", "validate"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "plugin", "export", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
+
               # 本机无容器模式：验证 doctor 全绿
               demo_host = tmp_path / "demo_host"
               subprocess.run(

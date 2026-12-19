@@ -43,8 +43,6 @@ from awkit.plugin_runtime import (  # noqa: F401
     discover_installed_plugins,
     expected_box_base_image,
     expected_box_volumes,
-    extract_compose_service_images,
-    extract_compose_service_names,
     normalize_compose_for_hash,
     parse_default_base_image_from_compose,
     parse_env_text,

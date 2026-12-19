@@ -235,3 +235,9 @@
 - **日期**：2026-12-19
 - **决策**：完成模板细节收口：精简 `template/AGENTS.md`（去除 `A1`/`A2` 与 `B5` 重复、清空 `A3` 默认假坑、五类所有权简化为三类）；删除默认 `TOOLS.md`（由 `awkit --help` / `awkit tools` 替代，后续移除 `KIT:TOOLS-MANAGED` 逻辑）；`template/.gitignore` 保留科研/LaTeX 全家桶并清理旧版根目录 `compose*.yml` 残留及重归类 LaTeX 后缀。
 - **原因**：进一步消除模板冗余与重复维护负担，同时保留科研与文档排版场景的开箱即用忽略规则。
+
+## D040
+
+- **日期**：2026-12-19
+- **决策**：`.awkit/` 极简收口与离线底座打包：取消 `.awkit/tasks/` 与 `.awkit/scripts/`（阶段任务按需归入 `docs/dev/tasks/`），取消预建空 `.awkit/plugins/` 目录（按需自动创建），将 `changelog.md` 视图移至 `docs/dev/changelog.md`；宿主机 `awkit docker build-image base` 自动用纯标准库打包本地 `awkit` wheel 离线装入 `common-ai-base:1` 的 `/opt/awkit`；删除旧版 `scripts/` 兼容垫片并修复 `remote_docker.py` `.awkit/tmp/`、`awkit run --dest` 及单文件覆写盲区。
+- **原因**：将人类可共享文档与工具配置彻底拆分、实现零警告基线与离线同版本容器构建，并消除双真源与架构审查遗留缺陷。

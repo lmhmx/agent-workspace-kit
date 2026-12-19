@@ -425,29 +425,6 @@ def _docker_image_present(docker_bin: str, image: str) -> bool:
         return False
 
 
-def _extract_plugin_base_images(dest: Path) -> list[tuple[str, str, str]]:
-    """提取已安装插件声明的基础镜像及构建服务名，返回 [(plugin_id, image, service_name)]。"""
-    out: list[tuple[str, str, str]] = []
-    for pid, (pdir, pdata) in sorted(discover_project_plugins(dest).items()):
-        dinfo = extract_plugin_docker_info(pdir, pdata)
-        svc_by_img: dict[str, str] = {}
-        for item in dinfo["base_services"]:
-            img = item["image"]
-            if img and img not in svc_by_img:
-                svc_by_img[img] = item["service"]
-        seen: set[str] = set()
-        bimg = dinfo["base_image"]
-        if bimg:
-            seen.add(bimg)
-            out.append((pid, bimg, svc_by_img.get(bimg, "")))
-        for item in dinfo["base_services"]:
-            img = item["image"]
-            if img and img not in seen:
-                seen.add(img)
-                out.append((pid, img, item["service"]))
-    return out
-
-
 def _project_docker_enabled(dest: Path) -> bool:
     """判断项目是否启用 Docker 模式：优先读取清单 docker 字段；无清单时依据 .docker/compose.yml 存在性反推。"""
     mp = resolve_manifest_path(dest)
@@ -1183,12 +1160,46 @@ def _cmd_run(argv: list[str]) -> int:
     ap.add_argument("plugin_id", help="插件 ID（如 changelog / report-cn）")
     ap.add_argument("tool", help="工具脚本名（如 log_tool / tex_to_docx，不含 .py 亦可）")
     ap.add_argument("--dest", default=Path("."), type=Path, help="目标项目根目录（默认当前目录）")
-    ap.add_argument("tool_args", nargs=argparse.REMAINDER, help="透传给插件脚本的参数")
-    args = ap.parse_args(argv)
-    extra = list(args.tool_args)
-    if extra and extra[0] == "--":
-        extra = extra[1:]
-    return run_plugin_tool(args.dest, args.plugin_id, args.tool, extra)
+    if "--" in argv:
+        idx = argv.index("--")
+        head = argv[:idx]
+        extra = argv[idx + 1 :]
+        args = ap.parse_args(head)
+        return run_plugin_tool(args.dest, args.plugin_id, args.tool, extra)
+
+    dest = Path(".")
+    pos: list[str] = []
+    extra: list[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if len(pos) < 2 and tok in ("-h", "--help"):
+            ap.parse_args(["--help"])
+            return 0
+        if not extra and tok == "--dest":
+            if i + 1 >= len(argv):
+                ap.error("argument --dest: expected one argument")
+            dest = Path(argv[i + 1])
+            i += 2
+            continue
+        if not extra and tok.startswith("--dest="):
+            dest = Path(tok.split("=", 1)[1])
+            i += 1
+            continue
+        if len(pos) < 2 and not tok.startswith("-"):
+            pos.append(tok)
+            i += 1
+            continue
+        if len(pos) < 2:
+            ap.parse_args(argv)
+            return 2
+        extra.extend(argv[i:])
+        break
+
+    if len(pos) < 2:
+        ap.parse_args(argv)
+        return 2
+    return run_plugin_tool(dest, pos[0], pos[1], extra)
 
 
 def _cmd_docker(argv: list[str]) -> int:
@@ -1197,7 +1208,7 @@ def _cmd_docker(argv: list[str]) -> int:
         description="管理宿主机共享基础镜像（build-image / list-images / show-image）",
     )
     sub = ap.add_subparsers(dest="subcommand", metavar="<subcommand>")
-    sub.add_parser("build-image", add_help=False, help="在宿主机构建共享基础镜像（core / 插件镜像 / --all）")
+    sub.add_parser("build-image", add_help=False, help="在宿主机构建共享基础镜像（base / 插件镜像 / --all）")
     sub.add_parser("list-images", add_help=False, help="列出可构建的共享基础镜像及本机状态")
     sub.add_parser("show-image", add_help=False, help="输出基础镜像的 Dockerfile 内容")
 

@@ -460,7 +460,7 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
         warnings.append(f"根目录存在疑似杂散临时文件（建议归入 .awkit/tmp/ 或 tests/）: {sorted(stray_hits)}")
 
     scan_dirs: list[Path] = []
-    for rel_dir in ("src", ".awkit/scripts"):
+    for rel_dir in ("src", "scripts"):
         cand = root / rel_dir
         if cand.is_dir():
             scan_dirs.append(cand)
@@ -494,13 +494,13 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
     docs_dev = root / "docs" / "dev"
     awkit_dir = root / ".awkit"
     decisions_path = docs_dev / "decisions.md"
-    md_files: list[Path] = [decisions_path, awkit_dir / "changelog.md"]
+    md_files: list[Path] = [decisions_path]
     if docs_dev.is_dir():
         for extra in sorted(docs_dev.glob("*.md")):
             if extra not in md_files:
                 md_files.append(extra)
 
-    tasks_dir = awkit_dir / "tasks"
+    tasks_dir = docs_dev / "tasks"
     if tasks_dir.is_dir():
         for tp in sorted(tasks_dir.glob("*.md")):
             md_files.append(tp)
@@ -509,7 +509,7 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
             done_cnt = len(re.findall(r"^\s*[-*]\s+\[[xX]\]", tp_txt, re.MULTILINE))
             if open_cnt == 0 and done_cnt > 0:
                 warnings.append(
-                    f".awkit/tasks/{tp.name} 任务项已全部完成（{done_cnt}/{done_cnt}），建议直接删除"
+                    f"docs/dev/tasks/{tp.name} 任务项已全部完成（{done_cnt}/{done_cnt}），建议直接删除"
                 )
 
     broken: list[str] = []

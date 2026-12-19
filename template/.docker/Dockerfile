@@ -43,18 +43,8 @@ RUN --mount=type=bind,target=/tmp/kit-ctx \
     fi; \
     rm -f /tmp/all-requirements.txt /tmp/requirements.lock.clean
 
-# 3. 安装 awkit CLI 到独立虚拟环境（不污染业务 pip freeze / requirements.lock，同时复用容器 site-packages）；
-#    离线或无需容器内 awkit 时可传 --build-arg AWKIT_SPEC="" 跳过，也可按需锁定标签（如 ...@v0.2.0）
-ARG AWKIT_SPEC=git+https://github.com/lmhmx/agent-workspace-kit.git
-RUN --mount=type=cache,target=/root/.cache/pip \
-    set -eu; \
-    if [ -n "${AWKIT_SPEC}" ]; then \
-      python -m venv --system-site-packages /opt/awkit; \
-      PIP_EXTRA_ARGS=""; \
-      if [ -n "${PIP_INDEX_URL}" ]; then PIP_EXTRA_ARGS="-i ${PIP_INDEX_URL}"; fi; \
-      /opt/awkit/bin/pip install --no-deps "${AWKIT_SPEC}" ${PIP_EXTRA_ARGS}; \
-      ln -sf /opt/awkit/bin/awkit /usr/local/bin/awkit; \
-    fi
+# 3. awkit CLI 已在共享底座 common-ai-base:1 预装至独立 /opt/awkit（零 GitHub 联网依赖且与宿主机同版本）
+#    宿主机升级 awkit 后如需同步容器内 CLI，在宿主机执行 `awkit docker build-image base --rebuild` 即可
 
 # === 项目自定义安装区（特殊软件可在此追加 RUN 指令，仅影响本项目镜像） ===
 

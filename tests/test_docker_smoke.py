@@ -73,7 +73,7 @@ def _compose_down(dest: Path, env: dict[str, str] | None = None) -> None:
 @unittest.skipUnless(_docker_available(), "Docker daemon 不可用，跳过容器冒烟测试")
 class DockerSmokeTests(unittest.TestCase):
     def test_base_container_and_plugin_requirements_autocollect(self) -> None:
-        """验证 common-ai-base:1 构建、.docker/Dockerfile.dockerignore 白名单与 ai_plugins/*/requirements.txt 自动汇总安装。"""
+        """验证 common-ai-base:1 构建、.docker/Dockerfile.dockerignore 白名单与 .awkit/plugins/*/requirements.txt 自动汇总安装。"""
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "smoke_proj"
             res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_proj", "--plugins", "none"])
@@ -150,7 +150,7 @@ class DockerSmokeTests(unittest.TestCase):
                         "box",
                         "python",
                         "-c",
-                        "from pathlib import Path; p=Path('/workspace/.ai-tmp/_rw_test'); p.write_text('ok'); p.unlink()",
+                        "from pathlib import Path; p=Path('/workspace/.awkit/tmp/_rw_test'); p.parent.mkdir(parents=True, exist_ok=True); p.write_text('ok'); p.unlink()",
                     ],
                     cwd=dest,
                 )
@@ -215,7 +215,7 @@ class DockerSmokeTests(unittest.TestCase):
                 _compose_down(dir_a)
 
     def test_report_cn_compose_include_config(self) -> None:
-        """快速验证 report-cn 通过 .docker/compose.yml 原生 include 与统一单容器 box（BASE_IMAGE + HOST_FONTS_DIR）正确解析。"""
+        """快速验证 report-cn 统一单容器 box（BASE_IMAGE + HOST_FONTS_DIR）正确解析。"""
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             dest = tmp_dir / "smoke_rc_cfg"

@@ -15,8 +15,8 @@
   10. 规范化 `rPr`/`sectPr`/`pPr`/`tblPr`/`tcPr`/`trPr` 子元素顺序，防止 Word 报损坏。
 
 独立用法：
-    python ai_plugins/report-cn/scripts/docx_polish.py deliverables/raw.docx -o deliverables/final.docx
-    python ai_plugins/report-cn/scripts/docx_polish.py deliverables/final.docx --no-audit
+    awkit run report-cn docx_polish -- deliverables/raw.docx -o deliverables/final.docx
+    awkit run report-cn docx_polish -- deliverables/final.docx --no-audit
 """
 from __future__ import annotations
 

@@ -3,8 +3,8 @@
 """通用 LaTeX 公式 -> PowerPoint 原生 OMML (<a:p>...<m:oMathPara>) 转换器（零第三方依赖）。
 
 用法示例（在 box 容器内执行）：
-    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/latex_to_omml.py --latex "E = mc^2"
-    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/latex_to_omml.py --input docs/equations.json --output .ai-tmp/omml_cache.json --sizes 11,12
+    docker compose -f .docker/compose.yml exec box awkit run report-cn latex_to_omml -- --latex "E = mc^2"
+    docker compose -f .docker/compose.yml exec box awkit run report-cn latex_to_omml -- --input docs/equations.json --output .awkit/tmp/omml_cache.json --sizes 11,12
 """
 from __future__ import annotations
 

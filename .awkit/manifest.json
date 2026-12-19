@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "kit_version": "0.2.0",
-  "kit_commit": "ff82490",
+  "kit_commit": "e1d35a7",
   "kit_source": "https://github.com/lmhmx/agent-workspace-kit.git",
   "docker": false,
   "project": {
@@ -18,7 +18,7 @@
   "devcontainer": false,
   "applied_migrations": [],
   "part_b": {
-    "sha256": "658c77d0d2f2c3c46424a7bdb8c22671ffd67b38609401d24458d449a5c537d4",
+    "sha256": "6ad499ed978291019087231484283303101dd1c792769e58506be9a79bbd5763",
     "sec0_sha256": "b8f4cc89184f7322a40e3340c176af4014cc913af417808e137c85a81e9f9ff1",
     "override": null
   },

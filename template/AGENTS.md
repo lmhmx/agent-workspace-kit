@@ -14,7 +14,7 @@
 
 ## A1. 项目约定与用户规则
 <!-- 人类定制规则请直接在此追加，示例：- [U] 所有对外图表优先采用色盲友好配色 -->
-- 中间复算与临时产物统一输出至 `.awkit/tmp/`，核验无误后再放入对应的文件夹。
+- 中间复算与临时产物统一输出至 `.awkit/tmp/`，核验无误后再放入对应的文件夹（{{INIT_DATE}}）。
 
 ## A2. 运行环境与常用命令
 - **运行环境**：项目所需软件见 [README.md](README.md)；如使用容器，启停方式见 `.docker/README.md`。
@@ -56,19 +56,17 @@
 |---|---|---|
 | 项目门面与规划 | `README.md` | 项目概况、当前进展、未来规划与当前任务（人 & AI 共读；概况与规划由人类主导） |
 | 正式代码与文档 | `src/`、`docs/` | 正式源码与正式文档（报告、开发文档、说明文档） |
-| 工程元文档 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范与参考摘要（供所有协作者阅读） |
-| 临时阶段任务 | `.awkit/tasks/` | 阶段任务清单（过程产物，完成后直接删除，亦可用 GitHub Issues） |
-| AI 辅助 / 质检脚本 | `.awkit/scripts/` | 项目自建辅助/质检脚本（治理引擎由 `awkit` CLI 提供） |
-| 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件放此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
+| 工程元文档与阶段任务 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范、参考摘要与按需阶段任务（`docs/dev/tasks/`，完成后删除） |
+| 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件或单文件覆写按需存于此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
 | 临时输出 / 草稿 | `.awkit/tmp/` | 运行中间产物与草稿（已 `.gitignore`，可随时清空） |
 | 容器编排与环境 | `.docker/` | 可选容器环境配置与说明，🔒 变更前须征得同意 |
 
 - **三类文件所有权**（详见 `.awkit/manifest.json`）：
   - **模板受管 🔒**：`AGENTS.md` Part B 与 `.docker/` 受管配置（由 `awkit` 更新，内置插件随 `awkit` 提供；`.awkit/manifest.json` 由脚本维护禁手改）。
-  - **项目自有 ✏️**：其余入库文件（`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`.awkit/config.json`、`.awkit/scripts/`、`.awkit/tasks/`、自定义 `.awkit/plugins/`）。
+  - **项目自有 ✏️**：其余入库文件（`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`.awkit/config.json`、按需创建的 `.awkit/plugins/`）。
   - **本机私有（不入库）**：`.awkit/tmp/`、`.docker/.env`、`.docker/compose.override.yml`、`AGENTS.local.md`。
 - **不重复写与洁净**
-  - 项目进展与规划写 `README.md`，操作规范写 `AGENTS.md` Part A，长期工程规范放 `docs/dev/` 并在 `A4` 索引，临时任务放 `.awkit/tasks/`（完成后直接删除）。
+  - 项目进展与规划写 `README.md`，操作规范写 `AGENTS.md` Part A，长期工程规范与按需阶段任务放 `docs/dev/` 并在 `A4` 索引（阶段任务完成后直接删除）。
   - 不在根目录新建 `SUMMARY.md`、`notes.txt`、`test_xxx.py`。
 
 ## B3. 安全红线与 Git 规范
@@ -79,7 +77,7 @@
   - 未经要求不自动 `commit / push`；提交信息采用 `<type>(<scope>): <描述>`，`type ∈ feat / fix / refactor / docs / test / chore`。
 
 ## B4. 协作与交接流程
-`README.md`（项目现状与规划）、本文件（AI 规范）、`docs/dev/`（决策与长期规范）与 `.awkit/`（配置与过程任务）共同构成跨工具共享记忆。
+`README.md`（项目现状与规划）、本文件（AI 规范）、`docs/dev/`（决策、规范与阶段任务）与 `.awkit/`（工具配置与插件声明）共同构成跨工具共享记忆。
 
 ### 父 AI 与子 Agent 汇聚规范（对外单一出口）
 - 无论父 AI 内部派发多少子 Agent，治理写口对外唯一；子 Agent 严禁改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md` 或 `.awkit/`，仅返回改动清单、验证输出与建议决策，由父 AI 统一验收与更新。

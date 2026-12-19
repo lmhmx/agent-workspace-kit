@@ -3,8 +3,8 @@
 """将 .docx / .pptx / .pdf 渲染为逐页 PNG 预览图，便于视觉核查排版。
 
 用法（在 box 容器内执行）：
-    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/render_preview.py deliverables/report.docx
-    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/render_preview.py deliverables/slides.pptx --dpi 150
+    docker compose -f .docker/compose.yml exec box awkit run report-cn render_preview -- deliverables/report.docx
+    docker compose -f .docker/compose.yml exec box awkit run report-cn render_preview -- deliverables/slides.pptx --dpi 150
 """
 from __future__ import annotations
 

@@ -45,8 +45,8 @@ my_proj/
 ├── AGENTS.md           # AI 协作规范（Part A 本项目操作规范置顶 + Part B 通用规则）
 ├── .gitignore          # 人类维护的 git 规则
 ├── .docker/            # Docker 模式编排（--no-docker 模式不生成；扁平结构）
-├── .awkit/             # config.json、manifest.json、tasks/、scripts/、plugins/
-├── docs/dev/           # decisions.md 与长期开发规范
+├── .awkit/             # config.json、manifest.json 与 .gitignore 忽略的 tmp/（plugins/ 按需生成）
+├── docs/dev/           # decisions.md、长期开发规范、可选 changelog.md 与按需阶段任务 tasks/
 └── src/ docs/
 ```
 
@@ -60,35 +60,34 @@ my_proj/
 
 ## 核心设计特点
 
-### 1. 自包含插件 + 零侵入核心文档
+### 1. 混合模式自包含插件 + 零侵入核心文档
 
-每个插件完整收敛在派生项目的 `ai_plugins/<id>/` 目录中，由 `plugin.json`声明触发条件与 6 类可选扩展点（`checks`、`tools`、`hooks`、`docker`、`workspace_seeds`、`log_tags`）。
+内置插件随 `awkit` 包分发，项目只需在 `.awkit/config.json` 的 `enabled_plugins` 声明启用；第三方自定义插件或单文件覆写按需存于 `.awkit/plugins/<id>/`，不污染业务目录或 `AGENTS.md`。每个插件由 `plugin.json` 声明触发条件与 6 类可选扩展点（`checks`、`tools`、`hooks`、`docker`、`workspace_seeds`、`log_tags`）。
 
 **内置 6 个可按需安装的插件**：
 
-- **`sci-compute`**：声明式科研 Python 依赖（`requirements.txt` 自动汇总入 `box`，本机模式可直接 `pip install -r`）与绘图规范。
-- **`report-cn`**：中文技术报告 / 论文 / Word / PPT /latex 交付与去 AI 化自检插件，内置 `markdown`/`tex`/`docx`/`pptx` 四个按需触发检查器与 6 个排版精修脚本；Docker 模式下自动将统一容器 `box` 切至 `common-ai-report:1` 并挂载宿主机字体。
-- **`changelog`**：结构化分级变更日志套件（`ai_plugins/changelog/scripts/log_tool.py` + `events.jsonl` / `changelog.md` / `log_schema.json` / `.gitattributes` 种子）。
-- **`agent-hooks`**：AI 核心运行时护栏插件（`ai_plugins/agent-hooks/scripts/hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `ai_src/hook_bus.py`（共享 `ai_src/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `install-client claude|cursor|all` 按需生成对应客户端接线配置：
+- **`sci-compute`**：声明式科研 Python 依赖（`requirements.txt` 自动汇总入 `.docker/requirements.txt`，本机模式可直接 `pip install -r`）与绘图规范。
+- **`report-cn`**：中文技术报告 / 论文 / Word / PPT / LaTeX 交付与去 AI 化自检插件，内置 `markdown`/`tex`/`docx`/`pptx` 四个按需触发检查器与 6 个排版精修脚本；Docker 模式下自动将统一容器 `box` 切至 `common-ai-report:1` 并挂载宿主机字体。支持 `awkit plugin export report-cn checks/terms/general.json` 进行单文件定制覆写。
+- **`changelog`**：结构化分级变更日志套件（`log_tool.py` + `.awkit/events.jsonl` / `.awkit/log_schema.json` / `.awkit/.gitattributes` 与人类可读视图 `docs/dev/changelog.md`）。
+- **`agent-hooks`**：AI 核心运行时护栏插件（`hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `awkit hook`（共享 `awkit/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `awkit run agent-hooks hook_guard -- install-client claude|cursor|all` 按需生成对应客户端接线配置：
   - `session-start`：自动注入开工快照；
-  - `pre-edit`：阻断改写清单、Part A、`[U]` 人类规则、`.docker/.env` 与受管 🔒 文件；
+  - `pre-edit`：阻断改写清单、Part B 🔒、`[U]` 人类规则、`.docker/.env` 与受管 🔒 文件；
   - `pre-bash`：阻断高危命令（`git push -f`、`git reset --hard`、`rm -rf`、受保护写入重定向及经 `docker exec`/`ssh` 透传片段），并在 Docker 模式下阻断宿主机直跑业务 `src/` Python（`--no-docker` 自动放行，其余护栏照常生效）；
-  - `stop`：输出非阻断交接提醒；卸载 `agent-hooks` 后底座 `hook_bus.py` 安全返回 `0`（永不锁死 Cursor `failClosed: true`）。
-- **`remote-docker`**：远程 Linux 服务器 Docker 原位协作插件（`scripts/remote_docker.py` + `scripts/hook_remote_guard.py`），坚持服务器单源模式；首选直连远程工作区（`DOCKER_TARGET=local`，支持 VS Code Remote-SSH + Reopen in Container），无法直连时在 `.docker/.env` 设 `DOCKER_TARGET=remote-ssh` 原位操控并自动拦截 `docker context use` 与本地误跑 `docker compose`。
-- **`vscode-devcontainer`**：VS Code Dev Containers 跨平台初始化与共享插件卷插件（`scripts/setup_devcontainer.py` + `checks/check_devcontainer.py`），一键创建共享插件卷（非 root 宿主机默认按 `HOST_UID` 隔离为 `awkit_vscode_server_<uid>` 并复用本机已有底座镜像自动 `chown`）、安全合并 `.docker/compose.override.yml`（`docker compose config -q` 校验失败即回滚）并维护 `.devcontainer/devcontainer.json`，同时在新机器缺失覆写文件时经 `lint.py` 自动告警。
+  - `stop`：输出非阻断交接提醒；卸载 `agent-hooks` 后底座 `awkit hook` 安全返回 `0`（永不锁死 Cursor `failClosed: true`）。
+- **`remote-docker`**：远程 Linux 服务器 Docker 原位协作插件（`remote_docker.py` + `hook_remote_guard.py`），坚持服务器单源模式；首选直连远程工作区（`DOCKER_TARGET=local`，支持 VS Code Remote-SSH + Reopen in Container），无法直连时在 `.docker/.env` 设 `DOCKER_TARGET=remote-ssh` 原位操控并自动拦截 `docker context use` 与本地误跑 `docker compose`。
+- **`vscode-devcontainer`**：VS Code Dev Containers 跨平台初始化与共享插件卷插件（`setup_devcontainer.py` + `check_devcontainer.py`），一键创建共享插件卷（非 root 宿主机默认按 `HOST_UID` 隔离为 `awkit_vscode_server_<uid>` 并复用本机已有底座镜像自动 `chown`）、安全合并 `.docker/compose.override.yml`（`docker compose config -q` 校验失败即回滚）并维护 `.devcontainer/devcontainer.json`，同时在新机器缺失覆写文件时经 `awkit lint` 自动告警。
 
-### 2. 懒加载技能路由 + 单源插件运行时与动态聚合
+### 2. 统一 `awkit` CLI + 单源插件运行时与懒加载路由
 
-- **单源运行时**：插件契约校验、冲突检测、目录摘要与宿主同步逻辑统一收敛至单源 `template/ai_src/lint_checks/_plugin_runtime.py`（外层 `awkit/plugins.py` 直接复用，零重复实现），并严格校验 `contributions.docker.requirements_file == "requirements.txt"` 与 `apt_packages_file == "apt-packages.txt"`。
-- **一键宿主同步与新机启动指引**：`python ai_src/lint.py --sync-plugins`（或 `awkit plugin sync`）自动同步 `.agents/skills/<id>/SKILL.md` 极薄触发桩、`.docker/compose.yml` 三个插件受管区块（`# KIT:PLUGINS-INCLUDE` / `# KIT:BOX-BASE-IMAGE` / `# KIT:BOX-VOLUMES`）、缺失 `workspace_seeds`、`log_tags` 及 `.docker/.env`，并在 Docker 模式下自动探测本机是否缺少共享基础镜像、直接输出定制好的一行 `&&` 构建与启动命令。
-- **开工快照与动态工具表**：`python ai_src/lint.py --brief` 自动识别 `host` / `local` / `remote-ssh` 模式并输出 `[已安装插件 (N)]` 单行触发路由；`python ai_src/lint.py --tools [--json]` 动态聚合底座与全部插件工具入口。
-- **模块化治理质检**：`ai_src/lint.py` 自动发现 `ai_src/lint_checks/` 与 `ai_plugins/*/checks/check_*.py`，按 `plugin_id` 隔离 `default_options`；`check_governance.py` 机检 Part A 🔒 防篡改、插件契约与目录摘要、容量阈值、嵌套 `**/AGENTS.md`、断链与 `.gitignore` 密钥兜底。
+- **单源运行时**：插件契约校验、冲突检测、目录摘要与宿主同步逻辑统一收敛至 `awkit/plugin_runtime.py`，由 `awkit lint`、`awkit plugin` 与 `awkit upgrade` 共同复用，零重复实现；严格校验 `contributions.docker.requirements_file == "requirements.txt"` 与 `apt_packages_file == "apt-packages.txt"`。
+- **一键宿主同步与按需阅读**：`awkit plugin sync` 自动同步 `.docker/` 依赖与 compose 受管区块、缺失 `workspace_seeds`、`log_tags` 及 `.docker/.env`，并按本机镜像探测结果输出构建与启动指引（可选 `--skills` 导出 `.agents/skills/<id>/SKILL.md`）。默认通过 `awkit brief` 展示 `[已启用插件 (N)]` 单行路由，命中时执行 `awkit plugin show <id>` 按需阅读。
+- **统一入口与动态工具表**：`awkit brief` 自动识别 `host` / `local` / `remote-ssh` 模式；`awkit tools [--json]` 动态聚合底座与活跃插件工具入口；`awkit run <plugin> <tool>` 统一调度插件脚本（支持项目单文件覆写）；`awkit lint` 自动发现 `awkit/lint_checks/` 与活跃插件 `checks/check_*.py`。
 
-### 3. 可选 Docker 模式 + 统一单容器 `box` + 四层独立版本
+### 3. 可选 Docker 模式 + 共享基础镜像离线预装 + 四层独立版本
 
-- **双模无缝切换**：`awkit init` 默认生成 `.docker/` 容器沙箱；追加 `--no-docker` 可派生纯本机独立虚拟环境项目（所有业务插件在双模式下均可用，仅 `--no-docker` 与 `--devcontainer` 互斥）；日后可随时通过 `awkit upgrade --docker` 补装容器编排。
-- **统一单容器 `box` 与镜像源配置**：所有 Docker 项目始终仅运行一个工作容器 `box`，通过顶层 `name:` 原生隔离多项目容器与镜像名，默认启用 `init: true`、`no-new-privileges:true`、`pids_limit: 2048` 安全基线与 `reference/` `:ro` 只读挂载。基础 Dockerfile 默认启用清华 TUNA APT/PyPI 镜像源以加速国内构建；**海外网络或需直连官方源时，在 `.docker/.env` 中取消注释并将 `APT_MIRROR=` 与 `PIP_INDEX_URL=` 置空即可回退官方源**。
-- **Plan-Apply 单一真源升级引擎**：`ai_docs/.kit-manifest.json`（`schema_version: 2`）记录受管文件哈希、运行模式与插件摘要；`awkit/upgrader.py` 通过 `UpgradePlan` 一次规划，`--dry-run` / `--diff` / `--check` / `apply_upgrade` 共享消费，内置异常自动回滚、冲突退出码 `2` 与 `--resolve`/`--adopt`。
+- **双模无缝切换**：`awkit init` 默认生成扁平 `.docker/` 容器沙箱；追加 `--no-docker` 可派生纯本机独立虚拟环境项目（仅 `--no-docker` 与 `--devcontainer` 互斥）；日后可随时通过 `awkit upgrade --docker` 补装容器编排。
+- **统一单容器 `box` 与宿主机共享基础镜像**：所有 Docker 项目仅运行一个工作容器 `box`，通过顶层 `name:` 隔离容器与镜像名，默认启用 `init: true`、`no-new-privileges:true`、`pids_limit: 2048` 安全基线与可选 `reference/` `:ro` 只读挂载。共享基础镜像（`common-ai-base:1`、`common-ai-report:1` 等）在宿主机通过 `awkit docker build-image` 统一构建管理，构建 `base` 时会将当前宿主机 `awkit` 自动打包离线安装至 `/opt/awkit`（不污染业务 `pip freeze`）。
+- **Plan-Apply 单一真源升级引擎**：`.awkit/manifest.json`（`schema_version: 3`）记录受管文件哈希、运行模式与插件摘要；`awkit/upgrader.py` 通过 `UpgradePlan` 一次规划，`--dry-run` / `--diff` / `--check` / `apply_upgrade` 共享消费，内置异常自动回滚、冲突退出码 `2` 与 `--resolve`/`--adopt`。
 - **四层独立版本（单一真源）**：模板整体版本号唯一定义于 [pyproject.toml](pyproject.toml)（`awkit --version` 查询）；各插件独立版本在 `plugins/<id>/plugin.json`；契约/清单使用独立 `schema_version`；Docker 基础镜像采用独立大版本标签 **`:1`**。
 
 ---
@@ -96,66 +95,80 @@ my_proj/
 ## 常用 `awkit` 命令速查
 
 ```bash
-# 1. 插件生命周期管理（支持内置 ID 或本地第三方插件目录）
-awkit plugin list                                              # 查看内置与当前项目已安装插件
+# 1. 开工快照、工具清单与治理体检（项目根目录执行）
+awkit brief
+awkit tools
+awkit lint
+
+# 2. 插件生命周期与单文件覆写管理（支持内置 ID 或本地第三方插件目录）
+awkit plugin list                                              # 查看内置与当前项目已启用插件
+awkit plugin add report-cn --dest ./my_proj                    # 启用内置插件
+awkit plugin show report-cn                                    # 查看插件完整 SKILL.md
+awkit plugin export report-cn checks/terms/general.json        # 导出单文件至 .awkit/plugins/ 进行覆写
 awkit plugin new my-custom-plugin --with-check --with-hook --with-docker
 awkit plugin new my-custom-plugin --dest ./my_proj --with-check --install
-awkit plugin validate ./my-custom-plugin
-awkit plugin add report-cn --dest ./my_proj
-awkit plugin add remote-docker --dest ./my_proj
-awkit plugin add ./my-custom-plugin --dest ./my_proj
+awkit plugin validate ./my_custom-plugin
 awkit plugin sync --dest ./my_proj
 awkit plugin remove report-cn --dest ./my_proj
+awkit run changelog log_tool -- validate                       # 调度插件内置或已覆写工具脚本
 
-# 2. 同步检查、差异预览、安全升级、补装 Docker 与接管存量项目（--dest 默认 .）
+# 3. 宿主机共享基础镜像管理
+awkit docker list-images
+awkit docker show-image base
+awkit docker build-image --dest ./my_proj                      # 按项目启用插件自动拓扑构建所需基础镜像
+
+# 4. 同步检查、差异预览、安全升级、补装 Docker 与接管存量项目（--dest 默认 .）
 awkit check --dest ./my_proj
 awkit upgrade --dest ./my_proj --diff
 awkit upgrade --dest ./my_proj --resolve
 awkit upgrade --dest ./my_host_proj --docker
 awkit upgrade --dest ./legacy_proj --adopt
 
-# 3. 跨目录批量扫描派生项目与综合健康诊断
+# 5. 跨目录批量扫描派生项目与综合健康诊断
 awkit scan ./projects --max-depth 4
 awkit doctor --dest ./my_proj
 ```
 
-> 亦可直接放入第三方插件目录至 `<项目>/ai_plugins/<id>/` 后运行 `python ai_src/lint.py --sync-plugins` 完成即插即用；详细开发规范见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)。
+> 亦可直接放入第三方插件目录至 `<项目>/.awkit/plugins/<id>/` 后运行 `awkit plugin sync` 完成即插即用；详细开发规范见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)。
 
 ---
 
 ## 仓库目录结构与开发维护（管理项目）
 
-本仓库采用**“外层维护项目 + 内层通用底座 `template/` + 内置自包含插件 `plugins/`”**的分层架构，且以 `--no-docker` 模式自举套用于仓库自身：
+本仓库采用**“外层管理项目 + 内层模板项目 `template/` + 内置自包含插件 `plugins/`”**的分层架构，且以 `--no-docker` 模式自举套用于仓库自身：
 
 ```text
 .
-├── AGENTS.md                     # 管理项目协作规范（自举 Part A 🔒 + Part B ✏️，联动矩阵下沉至专题）
+├── AGENTS.md                     # 管理项目协作规范（Part A [U] 维护规则置顶 + 受管 Part B）
 ├── README.md                     # 体系总览、快速上手、插件体系与维护流程
 ├── LICENSE                       # MIT 开源许可证
 ├── PLUGIN_CONTRACT.md            # Plugin Contract v1 契约与第三方插件开发指南
 ├── pyproject.toml                # 零依赖 Hatchling 打包配置与模板版本号唯一真源（暴露 awkit CLI）
-├── ai_docs/                      # 管理项目演进记忆（decisions.md / topics/ / lint_config.json / .kit-manifest.json / 日志）
-├── ai_src/                       # 管理项目本机自举治理脚本副本（由 python -m awkit upgrade --dest . 同步）
-├── ai_plugins/                   # 管理项目本机自举已装插件（agent-hooks / changelog）
-├── .agents/skills/               # 自动同步的插件技能薄存根
+├── .awkit/                       # 管理项目自举工具配置（config.json / manifest.json / events.jsonl / log_schema.json / tmp/）
+├── docs/dev/                     # 管理项目工程文档（decisions.md / changelog.md / specification-模板维护与联动矩阵.md）
 ├── awkit/                        # 纯标准库模板核心引擎包（支持 pip install git+... 与 python -m awkit）
-│   ├── common.py                 # 清单 (schema v2)、目录摘要 sha256_dir、compose 归一哈希、源码/wheel 双模式路径解析
-│   ├── plugins.py                # 插件目录管理、启停与脚手架引擎（单源复用 template _plugin_runtime.py）
-│   ├── migrations.py             # 声明式有序版本迁移框架（按需增量扩展）
+│   ├── common.py                 # 清单 (schema v3)、目录摘要 sha256_dir、compose 归一哈希、源码/wheel 双模式路径解析
+│   ├── plugin_runtime.py         # Plugin Contract v1 校验、冲突检测、依赖同步与混合插件发现单源引擎
+│   ├── plugins.py                # 插件启停、show/export 单文件覆写、run 工具调度与脚手架引擎
+│   ├── docker_base/              # 默认共享底座镜像 Dockerfile.base 与 requirements.base.txt
+│   ├── docker_images.py          # 共享基础镜像注册表、拓扑构建与本地 awkit wheel 离线打包
+│   ├── lint.py                   # 开工快照（brief）、工具总表（tools）与质检调度器
+│   ├── lint_checks/              # 内置治理质检模块（check_governance.py 等）
+│   ├── hook_bus.py / hook_utils.py # 运行时钩子分发总线与跨平台辅助函数
+│   ├── migrations.py             # 声明式有序版本迁移框架
 │   ├── creator.py                # 从 template/ + plugins/ 派生新业务项目的核心实现
 │   ├── upgrade_support.py        # 升级数据结构、存量反推、Unified Diff 渲染与异常自动回滚守卫
 │   ├── upgrader.py               # Plan-Apply 单一真源升级、内置插件更新、本地插件保留引擎
-│   └── cli.py                    # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/plugin ...）
-├── scripts/                      # 向后兼容薄垫片（scripts/kit/*、kit_common.py、create_project.py、upgrade_project.py 委托 awkit）
+│   └── cli.py                    # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/brief/lint/tools/plugin/docker/run/hook）
 ├── tests/
 │   ├── _helpers.py               # 回归测试共享常量与辅助函数
-│   ├── test_governance.py        # 外层治理、模板基线、lint.py、check_governance、插件同步与 Skills 测试
+│   ├── test_governance.py        # 外层治理、模板基线、lint、check_governance、插件同步与 Skills 测试
 │   ├── test_plugins.py           # Plugin Contract v1、6 个内置插件、第三方 Drop-in 插件与钩子总线测试
 │   ├── test_report_cn.py         # report-cn 统一 box 底座编排、文档质检与 OOXML/OMML/TeX 精修脚本测试
 │   ├── test_project_lifecycle.py # 派生、Plan-Apply 升级/回滚、内置/本地插件升级保留、--adopt 与 awkit CLI 测试
 │   ├── test_template.py          # 聚合回归入口（一键加载以上 4 个领域模块）
 │   └── test_docker_smoke.py      # 可选真实 Docker 冒烟（base :1 + 插件依赖汇总 + 多目录隔离 + report-cn 统一 box 底座）
-├── plugins/                      # 内置自包含插件源码（派生/安装时原子复制至 ai_plugins/<id>/）
+├── plugins/                      # 内置自包含插件源码（随 awkit 打包分发）
 │   ├── sci-compute/              # plugin.json / SKILL.md / requirements.txt
 │   ├── report-cn/                # plugin.json / SKILL.md / docker/ / checks/ / scripts/ / specs/
 │   ├── changelog/                # plugin.json / SKILL.md / scripts/log_tool.py / seed/ / gitattributes
@@ -167,8 +180,8 @@ awkit doctor --dest ./my_proj
     ├── README.md                 # 业务项目快速上手指南
     ├── .gitignore                # 人类维护的统一忽略规则
     ├── .docker/                  # compose.yml / Dockerfile.dockerignore / Dockerfile / requirements.txt / apt-packages.txt / README.md
-    ├── .awkit/                   # config.json / scripts/ / plugins/ / tasks/
-    └── docs/dev/                 # decisions.md（.awkit/manifest.json 于派生时生成）
+    ├── .awkit/                   # config.json（manifest.json 与 tmp/ 于派生时生成）
+    └── docs/dev/                 # decisions.md
 ```
 
 ### 回归测试、自举同步与离线构建
@@ -185,12 +198,12 @@ python -m awkit lint --dest template
 python -m awkit check --dest .
 python -m awkit plugin list
 
-# 若修改了 template/ 或 plugins/{agent-hooks,changelog}，一键同步管理项目自举副本
+# 若修改了 template/ 或内置插件，一键同步管理项目自举副本
 python -m awkit upgrade --dest . --allow-dirty
 
 # 3. 记入管理项目演进日志并校验一致性
 python -m awkit run changelog log_tool -- add --tool <工具名> -l C -a refine -t rules,tools -m "更新通用规则并同步测试"
-python -m awkit run changelog log_tool validate
+python -m awkit run changelog log_tool -- validate
 ```
 
 - **离线 wheel 构建与安装（可选）**：运行 `python -m build`（需先 `pip install build`）生成内含 `awkit/_bundled/{template,plugins}` 的纯 Python `.whl`，再在其他机器通过 `pip install dist/agent_workspace_kit-*.whl` 安装。
@@ -199,16 +212,16 @@ python -m awkit run changelog log_tool validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 架构重构（`D036`–`D039`）主体落地中
-- **最近完成与验证结论**：已完成 `awkit/` 引擎、6 个内置插件与管理项目自举迁移（`.awkit/`、`docs/dev/`、`Part A`/`Part B` 互换、混合插件与扁平 `.docker/`）；正在同步更新回归测试并执行全量验证。
+- **当前阶段**：`v0.2.0` 架构重构与全面审查收口（`D036`–`D040`）
+- **最近完成与验证结论**：完成 `awkit` 引擎重构、混合模式插件、扁平 `.docker/`（含宿主机 `common-ai-base:1` 离线预装 `awkit`）、`.awkit/` 极简瘦身（`tasks` 与 `changelog.md` 归入 `docs/dev/`）、`remote-docker` `.awkit/tmp/` 修复与全部文档/契约对齐；全套标准库回归测试与 CI 门禁验证中。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
 - **阻塞 / 待决**：无阻塞。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [x] 完成 `awkit` 引擎迁移、`Part A`/`Part B` 适配、混合插件与扁平 `.docker/` 改造
-- [ ] 完成 `tests/` 全量回归测试通过与最终验收
+- [x] 完成 `v0.2.0` 核心架构重构、全面审查修复（P0/P1/P2）与 `.awkit/` 极简收口
+- [ ] 完成全量回归测试验收并提交打标签发布 `v0.2.0`
 
 ### 后续规划
-- [ ] 提交 `v0.2.0` 重构并打标签发布
+- [ ] 按需补充真实容器端到端冒烟验证（`AWKIT_DOCKER_REPORT_SMOKE=1`）

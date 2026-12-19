@@ -105,8 +105,11 @@ class ProjectLifecycleTests(unittest.TestCase):
             h_res = _awkit(["init", "--dest", str(host_dest), "--name", "host_proj", "--no-docker", "--plugins", "changelog"])
             self.assertEqual(h_res.returncode, 0, msg=h_res.stdout + h_res.stderr)
             self.assertFalse((host_dest / ".docker").exists())
+            self.assertFalse((host_dest / ".awkit" / "plugins").exists())
+            self.assertFalse((host_dest / ".awkit" / "scripts").exists())
+            self.assertFalse((host_dest / ".awkit" / "tasks").exists())
             self.assertTrue((host_dest / ".awkit" / "events.jsonl").is_file())
-            self.assertTrue((host_dest / ".awkit" / "changelog.md").is_file())
+            self.assertTrue((host_dest / "docs" / "dev" / "changelog.md").is_file())
             h_manifest = json.loads((host_dest / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
             self.assertFalse(h_manifest["docker"])
             self.assertEqual(_awkit(["check", "--dest", str(host_dest)]).returncode, 0)
@@ -239,6 +242,81 @@ class ProjectLifecycleTests(unittest.TestCase):
             dry_build = _awkit(["docker", "build-image", "--dest", str(p2), "--dry-run"])
             self.assertEqual(dry_build.returncode, 0, msg=dry_build.stdout + dry_build.stderr)
             self.assertIn("docker build", dry_build.stdout)
+
+    def test_wheel_bundling_run_flags_overrides_remote_tmp_and_hook_dest(self) -> None:
+        import zipfile
+        from awkit import docker_images
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) 本地 wheel 打包验证（纯标准库，供 common-ai-base:1 离线预装）
+            whl_path = docker_images.build_local_awkit_wheel(tmp_dir / "dist")
+            self.assertTrue(whl_path.is_file())
+            with zipfile.ZipFile(whl_path, "r") as zf:
+                names = set(zf.namelist())
+            self.assertFalse(any("__pycache__" in n for n in names))
+            self.assertIn("awkit/cli.py", names)
+            self.assertIn("awkit/docker_base/Dockerfile.base", names)
+            self.assertIn("awkit/_bundled/template/AGENTS.md", names)
+            self.assertIn("awkit/_bundled/plugins/changelog/plugin.json", names)
+            self.assertTrue(any(n.endswith(".dist-info/METADATA") for n in names))
+            self.assertTrue(any(n.endswith(".dist-info/WHEEL") for n in names))
+            self.assertTrue(any(n.endswith(".dist-info/entry_points.txt") for n in names))
+            self.assertTrue(any(n.endswith(".dist-info/RECORD") for n in names))
+
+            # 2) awkit run --dest 置于 <plugin> <tool> 之后
+            proj = tmp_dir / "cli_polish_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "cli_polish_proj", "--plugins", "changelog,report-cn,sci-compute,remote-docker"]).returncode,
+                0,
+            )
+            r1 = _awkit(["run", "changelog", "log_tool", "--dest", str(proj), "--", "validate"])
+            self.assertEqual(r1.returncode, 0, msg=r1.stdout + r1.stderr)
+            r2 = _awkit(["run", "changelog", "log_tool", "--dest", str(proj), "validate"])
+            self.assertEqual(r2.returncode, 0, msg=r2.stdout + r2.stderr)
+
+            # 3) awkit plugin export 单文件覆写对 checks/ 与 requirements.txt 均生效
+            exp_chk = _awkit(["plugin", "export", "report-cn", "checks/check_markdown.py", "--dest", str(proj)])
+            self.assertEqual(exp_chk.returncode, 0, msg=exp_chk.stdout + exp_chk.stderr)
+            ov_chk = proj / ".awkit" / "plugins" / "report-cn" / "checks" / "check_markdown.py"
+            ov_chk.write_text(
+                'from awkit.lint_checks import LintContext\n'
+                'NAME = "markdown"\n'
+                'DESCRIPTION = "override"\n'
+                'def run(ctx: LintContext):\n'
+                '    return [], ["OVERRIDE_CHECK_MARKER"]\n',
+                encoding="utf-8",
+            )
+            lint_ov = _awkit(["lint", "--dest", str(proj), "--only", "markdown", "--json"])
+            self.assertEqual(lint_ov.returncode, 0, msg=lint_ov.stdout + lint_ov.stderr)
+            self.assertIn("OVERRIDE_CHECK_MARKER", json.loads(lint_ov.stdout)["warnings"])
+
+            exp_req = _awkit(["plugin", "export", "sci-compute", "requirements.txt", "--dest", str(proj)])
+            self.assertEqual(exp_req.returncode, 0, msg=exp_req.stdout + exp_req.stderr)
+            ov_req = proj / ".awkit" / "plugins" / "sci-compute" / "requirements.txt"
+            ov_req.write_text("custom-override-pkg>=1.0\n", encoding="utf-8")
+            sync_ov = _awkit(["plugin", "sync", "--dest", str(proj)])
+            self.assertEqual(sync_ov.returncode, 0, msg=sync_ov.stdout + sync_ov.stderr)
+            self.assertIn("custom-override-pkg>=1.0", (proj / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
+
+            # 4) remote-docker 使用 .awkit/tmp/ 且不残留 .ai-tmp/
+            (proj / ".docker" / ".env").write_text(
+                "DOCKER_TARGET=remote-ssh\nREMOTE_SSH_HOST=mock-gpu\nREMOTE_PROJECT_DIR=/data/proj\n",
+                encoding="utf-8",
+            )
+            rf = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(proj), "--", "fetch", "deliverables/a.png", "--dry-run"])
+            self.assertEqual(rf.returncode, 0, msg=rf.stdout + rf.stderr)
+            self.assertIn(".awkit", rf.stdout)
+            self.assertNotIn(".ai-tmp", rf.stdout)
+            rb = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(proj), "--", "run-bg", "--name", "j1", "--dry-run", "--", "python", "-V"])
+            self.assertEqual(rb.returncode, 0, msg=rb.stdout + rb.stderr)
+            self.assertIn(".awkit/tmp/remote-jobs", rb.stdout)
+            self.assertNotIn(".ai-tmp", rb.stdout)
+
+            # 5) awkit hook 支持 --dest
+            hk = _awkit(["hook", "session-start", "--dest", str(proj)])
+            self.assertEqual(hk.returncode, 0, msg=hk.stdout + hk.stderr)
 
 
 if __name__ == "__main__":

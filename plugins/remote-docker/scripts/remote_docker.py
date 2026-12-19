@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """远程 Linux 服务器 Docker 原位执行工具（纯标准库零依赖，不做任何整仓本地/远程同步）。
 
-配置读取自本机 `.docker/.env`（文件顶部附有完整变量与格式说明；缺失时可运行 `python ai_src/lint.py --sync-plugins` 生成）：
+配置读取自本机 `.docker/.env`（文件顶部附有完整变量与格式说明；缺失时可运行 `awkit plugin sync` 生成）：
     DOCKER_TARGET=remote-ssh
     REMOTE_SSH_HOST=my-gpu-server
     REMOTE_PROJECT_DIR=/data/projects/my_proj
@@ -10,14 +10,14 @@
     REMOTE_SSH_OPTS=-o ConnectTimeout=10
 
 用法示例：
-    python ai_plugins/remote-docker/scripts/remote_docker.py status --dry-run
-    python ai_plugins/remote-docker/scripts/remote_docker.py compose -- up -d
-    python ai_plugins/remote-docker/scripts/remote_docker.py exec -- python src/eval.py
-    python ai_plugins/remote-docker/scripts/remote_docker.py run-bg --name train1 -- python src/train.py
-    python ai_plugins/remote-docker/scripts/remote_docker.py ps
-    python ai_plugins/remote-docker/scripts/remote_docker.py kill --name train1
-    python ai_plugins/remote-docker/scripts/remote_docker.py logs --job train1 --tail 80
-    python ai_plugins/remote-docker/scripts/remote_docker.py fetch deliverables/fig1.png
+    awkit run remote-docker remote_docker -- status --dry-run
+    awkit run remote-docker remote_docker -- compose -- up -d
+    awkit run remote-docker remote_docker -- exec -- python src/eval.py
+    awkit run remote-docker remote_docker -- run-bg --name train1 -- python src/train.py
+    awkit run remote-docker remote_docker -- ps
+    awkit run remote-docker remote_docker -- kill --name train1
+    awkit run remote-docker remote_docker -- logs --job train1 --tail 80
+    awkit run remote-docker remote_docker -- fetch deliverables/fig1.png
 """
 from __future__ import annotations
 
@@ -354,7 +354,7 @@ def _cmd_run_bg(args: argparse.Namespace) -> int:
         print("[FAIL] run-bg 子命令缺少容器内执行命令（示例: run-bg --name train1 -- python src/train.py）", file=sys.stderr)
         return 1
 
-    job_dir = "/workspace/.ai-tmp/remote-jobs"
+    job_dir = "/workspace/.awkit/tmp/remote-jobs"
     log_path = f"{job_dir}/{job}.log"
     pid_path = f"{job_dir}/{job}.pid"
     exit_path = f"{job_dir}/{job}.exit"
@@ -377,7 +377,7 @@ def _cmd_run_bg(args: argparse.Namespace) -> int:
     q_service = shlex.quote(service)
     remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} sh -c {shlex.quote(inner_sh)}"
     hints = [
-        f"[INFO] 后台任务文件（远程）: .ai-tmp/remote-jobs/{job}.{{log,pid,exit}}",
+        f"[INFO] 后台任务文件（远程）: .awkit/tmp/remote-jobs/{job}.{{log,pid,exit}}",
         f"[INFO] 查看任务状态: awkit run remote-docker remote_docker -- ps",
         f"[INFO] 查看日志命令: awkit run remote-docker remote_docker -- logs --job {job}",
         f"[INFO] 终止任务命令: awkit run remote-docker remote_docker -- kill --name {job}",
@@ -393,7 +393,7 @@ def _cmd_ps(args: argparse.Namespace) -> int:
     if service is None:
         return 1
     inner_sh = (
-        'dir=/workspace/.ai-tmp/remote-jobs; '
+        'dir=/workspace/.awkit/tmp/remote-jobs; '
         'if [ ! -d "$dir" ]; then echo "(无后台任务)"; exit 0; fi; '
         'found=0; '
         'for pf in "$dir"/*.pid; do '
@@ -409,7 +409,7 @@ def _cmd_ps(args: argparse.Namespace) -> int:
         '  else '
         '    st="stopped(no-exit-code)"; '
         '  fi; '
-        '  printf "%s\\tpid=%s\\tstatus=%s\\tlog=.ai-tmp/remote-jobs/%s.log\\n" "$name" "${pid:-?}" "$st" "$name"; '
+        '  printf "%s\\tpid=%s\\tstatus=%s\\tlog=.awkit/tmp/remote-jobs/%s.log\\n" "$name" "${pid:-?}" "$st" "$name"; '
         'done; '
         'if [ "$found" -eq 0 ]; then echo "(无后台任务)"; fi'
     )
@@ -435,7 +435,7 @@ def _cmd_kill(args: argparse.Namespace) -> int:
         print(f"[FAIL] 不支持的信号 {args.signal!r}（仅允许 {ALLOWED_SIGNALS}）", file=sys.stderr)
         return 1
 
-    pid_path = f"/workspace/.ai-tmp/remote-jobs/{job}.pid"
+    pid_path = f"/workspace/.awkit/tmp/remote-jobs/{job}.pid"
     inner_sh = (
         f'pf={shlex.quote(pid_path)}; '
         f'if [ ! -f "$pf" ]; then echo "[FAIL] 未找到后台任务 PID 文件: {job}" >&2; exit 1; fi; '
@@ -467,7 +467,7 @@ def _cmd_logs(args: argparse.Namespace) -> int:
         job = _validate_job_name(args.job)
         if job is None:
             return 1
-        rel_log = f".ai-tmp/remote-jobs/{job}.log"
+        rel_log = f".awkit/tmp/remote-jobs/{job}.log"
         remote_cmd = f"cd {q_dir} && tail -n {args.tail} {shlex.quote(rel_log)}"
     else:
         service = _validate_service(args.service)
@@ -489,24 +489,24 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
         return 1
 
     root = _resolve_root(args.root)
-    ai_tmp_root = (root / ".ai-tmp").resolve()
+    awkit_tmp_root = (root / ".awkit" / "tmp").resolve()
     if args.out:
         out_clean = args.out.strip().replace("\\", "/")
         if not out_clean or out_clean.startswith("/") or re.match(r"^[A-Za-z]:", out_clean) or ".." in out_clean.split("/"):
-            print(f"[FAIL] --out 必须为 .ai-tmp/ 内的安全相对路径: {args.out!r}", file=sys.stderr)
+            print(f"[FAIL] --out 必须为 .awkit/tmp/ 内的安全相对路径: {args.out!r}", file=sys.stderr)
             return 1
-        out_rel = out_clean.removeprefix(".ai-tmp/").lstrip("/")
+        out_rel = out_clean.removeprefix(".awkit/tmp/").lstrip("/")
         if not out_rel or out_rel.endswith("/"):
             print(f"[FAIL] --out 必须指向具体目标文件名: {args.out!r}", file=sys.stderr)
             return 1
-        local_dst = (ai_tmp_root / Path(*out_rel.split("/"))).resolve()
+        local_dst = (awkit_tmp_root / Path(*out_rel.split("/"))).resolve()
     else:
-        local_dst = (ai_tmp_root / "remote-fetch" / Path(*norm_rel.split("/"))).resolve()
+        local_dst = (awkit_tmp_root / "remote-fetch" / Path(*norm_rel.split("/"))).resolve()
 
     try:
-        local_dst.relative_to(ai_tmp_root)
+        local_dst.relative_to(awkit_tmp_root)
     except ValueError:
-        print(f"[FAIL] 本地落盘目标越界出 .ai-tmp/ 目录: {local_dst}", file=sys.stderr)
+        print(f"[FAIL] 本地落盘目标越界出 .awkit/tmp/ 目录: {local_dst}", file=sys.stderr)
         return 1
 
     remote_full = f"{cfg.project_dir.rstrip('/')}/{norm_rel}"
@@ -559,7 +559,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exec.add_argument("cmd_args", nargs=argparse.REMAINDER, help="容器内执行命令及参数（建议用 -- 分隔）")
     p_exec.set_defaults(func=_cmd_exec)
 
-    p_bg = sub.add_parser("run-bg", help="在远程容器内启动断线不中断的后台任务（落盘 .ai-tmp/remote-jobs/<job>.{log,pid,exit}）")
+    p_bg = sub.add_parser("run-bg", help="在远程容器内启动断线不中断的后台任务（落盘 .awkit/tmp/remote-jobs/<job>.{log,pid,exit}）")
     p_bg.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_bg.add_argument("--name", required=True, help="任务名（匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$）")
     p_bg.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
@@ -584,15 +584,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_logs = sub.add_parser("logs", help="查看远程容器日志或 run-bg 后台任务日志")
     p_logs.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_logs.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box，未传 --job 时生效）")
-    p_logs.add_argument("--job", default="", help="后台任务名（读取远程 .ai-tmp/remote-jobs/<job>.log）")
+    p_logs.add_argument("--job", default="", help="后台任务名（读取远程 .awkit/tmp/remote-jobs/<job>.log）")
     p_logs.add_argument("--tail", type=int, default=100, help="显示末尾行数（默认 100）")
     p_logs.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
     p_logs.set_defaults(func=_cmd_logs)
 
-    p_fetch = sub.add_parser("fetch", help="按需单向拉取单个远程预览图或交付件至本地 .ai-tmp/（严禁整仓/目录同步）")
+    p_fetch = sub.add_parser("fetch", help="按需单向拉取单个远程预览图或交付件至本地 .awkit/tmp/（严禁整仓/目录同步）")
     p_fetch.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_fetch.add_argument("remote_path", help="远程项目目录内的单个文件相对路径（如 deliverables/fig1.png）")
-    p_fetch.add_argument("--out", default="", help="可选：本地 .ai-tmp/ 内的目标相对文件路径（默认 remote-fetch/<remote_path>）")
+    p_fetch.add_argument("--out", default="", help="可选：本地 .awkit/tmp/ 内的目标相对文件路径（默认 remote-fetch/<remote_path>）")
     p_fetch.add_argument("--dry-run", action="store_true", help="仅打印构造的 SCP 命令，不实际下载")
     p_fetch.set_defaults(func=_cmd_fetch)
 

@@ -4,8 +4,7 @@
 
 支持：
 - awkit/lint_checks/ 内置治理检查
-- .awkit/scripts/ 项目自定义 check_*.py
-- 内置插件与 .awkit/plugins/ 混合模式插件的 check_*.py 自动发现
+- 内置插件与 .awkit/plugins/ 混合模式插件的 check_*.py 自动发现（含单文件覆写）
 - --dest / --brief / --tools / --list / --json / --only / --skip / --install-hook
 """
 from __future__ import annotations
@@ -26,7 +25,7 @@ from typing import Any
 from awkit import lint_checks as awkit_lint_checks
 from awkit.common import (
     CONFIG_REL,
-    PROJECT_SCRIPTS_REL,
+    PROJECT_PLUGINS_REL,
     PROJECT_TASKS_REL,
     check_cli_version_against_project,
     is_in_container,
@@ -42,6 +41,7 @@ from awkit.plugin_runtime import (
     discover_active_plugins,
     parse_kit_version_from_agents,
     read_docker_env,
+    resolve_plugin_file,
     sync_plugins,
 )
 
@@ -62,7 +62,7 @@ BASE_TOOLS: tuple[dict[str, Any], ...] = (
         "plugin": None,
         "scenario": "项目交付与治理体检",
         "script": "awkit lint",
-        "summary": "自动加载 awkit 内置检查、.awkit/scripts/ 与活跃插件质检模块",
+        "summary": "自动加载 awkit 内置检查与活跃插件质检模块",
         "usage": "awkit lint --only governance",
     },
     {
@@ -166,59 +166,62 @@ def discover_checks(
                 plugin_id=None,
             )
 
-    if root is not None:
-        proj_scripts = root / PROJECT_SCRIPTS_REL
-        if proj_scripts.is_dir():
-            proj_str = str(proj_scripts.resolve())
-            added = False
-            if proj_str not in sys.path:
-                sys.path.insert(0, proj_str)
-                added = True
-            try:
-                for fp in sorted(proj_scripts.glob("check_*.py")):
-                    _load_check_file(
-                        fp=fp,
-                        mod_name=f"awkit_proj_script_{fp.stem}",
-                        source_label=f"{PROJECT_SCRIPTS_REL}/{fp.name}",
-                        modules=modules,
-                        load_errors=load_errors,
-                        name_sources=name_sources,
-                        check_plugins=check_plugins,
-                        plugin_id=None,
-                    )
-            finally:
-                if added and proj_str in sys.path:
-                    sys.path.remove(proj_str)
-
     for pid, (pdir, pdata, source) in sorted((plugins or {}).items()):
         checks_cfg = (pdata.get("contributions") or {}).get("checks") or {}
         rel_dir = checks_cfg.get("dir")
         if not isinstance(rel_dir, str) or not rel_dir.strip():
             continue
-        p_checks_dir = (pdir / Path(*rel_dir.strip().replace("\\", "/").split("/"))).resolve()
-        if not p_checks_dir.is_dir():
+        norm_rel_dir = rel_dir.strip().replace("\\", "/")
+        p_checks_dir = (pdir / Path(*norm_rel_dir.split("/"))).resolve()
+        ov_checks_dir = ((root / PROJECT_PLUGINS_REL / pid / Path(*norm_rel_dir.split("/"))).resolve() if root is not None else None)
+        if not p_checks_dir.is_dir() and not (ov_checks_dir is not None and ov_checks_dir.is_dir()):
             continue
         p_scripts_dir = (pdir / "scripts").resolve()
+        ov_scripts_dir = ((root / PROJECT_PLUGINS_REL / pid / "scripts").resolve() if root is not None else None)
         safe_pid = re.sub(r"[^A-Za-z0-9_]", "_", pid)
         injected: list[str] = []
-        for candidate in (p_checks_dir, p_scripts_dir):
-            if candidate.is_dir():
+        # 先注入源目录，再将项目单文件覆写目录插到最前，使覆写辅助模块优先被 import
+        for candidate in (p_checks_dir, p_scripts_dir, ov_checks_dir, ov_scripts_dir):
+            if candidate is not None and candidate.is_dir():
                 cand_str = str(candidate)
                 if cand_str not in sys.path:
                     sys.path.insert(0, cand_str)
                     injected.append(cand_str)
         try:
-            for fp in sorted(p_checks_dir.glob("check_*.py")):
-                _load_check_file(
-                    fp=fp,
-                    mod_name=f"kit_plugin_{safe_pid}_{fp.stem}",
-                    source_label=f"{source}:{pid}/{rel_dir}/{fp.name}",
-                    modules=modules,
-                    load_errors=load_errors,
-                    name_sources=name_sources,
-                    check_plugins=check_plugins,
-                    plugin_id=pid,
-                )
+            seen_files: set[str] = set()
+            if p_checks_dir.is_dir():
+                for fp in sorted(p_checks_dir.glob("check_*.py")):
+                    seen_files.add(fp.name)
+                    eff_fp = (
+                        resolve_plugin_file(root, pid, pdir, f"{norm_rel_dir}/{fp.name}")
+                        if root is not None
+                        else fp
+                    ) or fp
+                    eff_src = f"override:{pid}/{norm_rel_dir}/{fp.name}" if eff_fp != fp else f"{source}:{pid}/{rel_dir}/{fp.name}"
+                    _load_check_file(
+                        fp=eff_fp,
+                        mod_name=f"kit_plugin_{safe_pid}_{fp.stem}",
+                        source_label=eff_src,
+                        modules=modules,
+                        load_errors=load_errors,
+                        name_sources=name_sources,
+                        check_plugins=check_plugins,
+                        plugin_id=pid,
+                    )
+            if ov_checks_dir is not None and ov_checks_dir.is_dir():
+                for fp in sorted(ov_checks_dir.glob("check_*.py")):
+                    if fp.name in seen_files:
+                        continue
+                    _load_check_file(
+                        fp=fp,
+                        mod_name=f"kit_plugin_{safe_pid}_{fp.stem}",
+                        source_label=f"override:{pid}/{norm_rel_dir}/{fp.name}",
+                        modules=modules,
+                        load_errors=load_errors,
+                        name_sources=name_sources,
+                        check_plugins=check_plugins,
+                        plugin_id=pid,
+                    )
         finally:
             for entry in injected:
                 if entry in sys.path:
@@ -766,7 +769,7 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         else:
             print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")
     if completed_tasks:
-        print(f"[提醒] 以下任务清单已全部完成，建议归档至 .awkit/tasks/archive/: {', '.join(completed_tasks)}")
+        print(f"[提醒] 以下任务清单已全部完成，建议直接删除（位于 {PROJECT_TASKS_REL}/）: {', '.join(completed_tasks)}")
     return 0
 
 

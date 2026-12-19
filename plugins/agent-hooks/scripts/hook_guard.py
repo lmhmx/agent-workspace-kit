@@ -1110,7 +1110,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--root",
         type=Path,
         default=None,
-        help="项目根目录（默认按 ai_plugins/<id>/scripts/ 或当前工作目录推断）",
+        help="项目根目录（默认按 .awkit/plugins/<id>/scripts/ 或当前工作目录推断）",
     )
     sub = ap.add_subparsers(dest="subcmd", required=True)
 

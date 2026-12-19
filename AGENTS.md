@@ -13,8 +13,8 @@
 > **[U] 用户定制规则入口**：增加项目长期约定或覆写 Part B（B3 红线除外），直接在 **A1** 新增 `- [U] 你的规则`；AI 禁删改、免日期/字数告警，升级永久保留。
 
 ## A1. 项目约定与用户规则
-- [U] 专名区分：本仓库自身（外层维护体系、`scripts/`、`tests/`、`ai_docs/` 及根自举副本）统一称**管理项目**；内层被维护与派生的 `template/` 与 `plugins/` 体系统一称**模板项目**，对话与文档中须严格区分，避免混淆。
-- [U] 维护者视角：本仓库允许 AI 按指令修改 `template/`（含 `template/AGENTS.md` Part A）与 `plugins/`；根目录 `ai_src/`、`ai_plugins/` 与根 `AGENTS.md` Part A 为自举受管副本，改源后经 `awkit upgrade --dest . --allow-dirty` 同步。
+- [U] 专名区分：本仓库自身（外层维护体系、`awkit/`、`tests/`、`docs/dev/` 及根自举配置 `.awkit/`）统一称**管理项目**；内层被维护与派生的 `template/` 与 `plugins/` 体系统一称**模板项目**，对话与文档中须严格区分，避免混淆。
+- [U] 维护者视角：本仓库允许 AI 按指令修改 `template/`（含 `template/AGENTS.md`）与 `plugins/`；根 `AGENTS.md` Part B 🔒 与 `.awkit/manifest.json` 为自举受管状态，改源后经 `python -m awkit upgrade --dest . --allow-dirty` 同步。
 - [U] 不污染载荷与保护目录：外层说明、决策、日志与测试严禁写入 `template/` 或 `plugins/`；不要修改或删除 `.github/modernize/`。
 - [U] 架构联动与四层独立版本：修改核心组件前必核查专题 [specification-模板维护与联动矩阵.md](docs/dev/specification-模板维护与联动矩阵.md)；模板版本唯一真源在 `pyproject.toml`，插件/契约/镜像 `:1` 各自独立演进。
 - [U] 暂不考虑向后兼容性：当前仍处于早期架构探索期，模板与 `awkit` 升级改造完全无需保留旧版兼容逻辑、旧标号回退或迁移垫片，可直接破坏性重构与清理。
@@ -38,7 +38,7 @@
 | 查看或追加模板演进关键决策 | [decisions.md](docs/dev/decisions.md) |
 | 调整本仓库质检开关与 `nested_agents_skip_dirs` | [config.json](.awkit/config.json) |
 | 开发或审计 Plugin Contract v1 插件契约 | [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md) |
-| 查阅模板演进变更日志（自动视图） | [changelog.md](.awkit/changelog.md) |
+| 查阅模板演进变更日志（自动视图） | [changelog.md](docs/dev/changelog.md) |
 | 编辑内层通用底座规范载荷 | [template/AGENTS.md](template/AGENTS.md) |
 
 ---
@@ -63,19 +63,17 @@
 |---|---|---|
 | 项目门面与规划 | `README.md` | 项目概况、当前进展、未来规划与当前任务（人 & AI 共读；概况与规划由人类主导） |
 | 正式代码与文档 | `src/`、`docs/` | 正式源码与正式文档（报告、开发文档、说明文档） |
-| 工程元文档 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范与参考摘要（供所有协作者阅读） |
-| 临时阶段任务 | `.awkit/tasks/` | 阶段任务清单（过程产物，完成后直接删除，亦可用 GitHub Issues） |
-| AI 辅助 / 质检脚本 | `.awkit/scripts/` | 项目自建辅助/质检脚本（治理引擎由 `awkit` CLI 提供） |
-| 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件放此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
+| 工程元文档与阶段任务 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范、参考摘要与按需阶段任务（`docs/dev/tasks/`，完成后删除） |
+| 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件或单文件覆写按需存于此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
 | 临时输出 / 草稿 | `.awkit/tmp/` | 运行中间产物与草稿（已 `.gitignore`，可随时清空） |
 | 容器编排与环境 | `.docker/` | 可选容器环境配置与说明，🔒 变更前须征得同意 |
 
 - **三类文件所有权**（详见 `.awkit/manifest.json`）：
   - **模板受管 🔒**：`AGENTS.md` Part B 与 `.docker/` 受管配置（由 `awkit` 更新，内置插件随 `awkit` 提供；`.awkit/manifest.json` 由脚本维护禁手改）。
-  - **项目自有 ✏️**：其余入库文件（`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`.awkit/config.json`、`.awkit/scripts/`、`.awkit/tasks/`、自定义 `.awkit/plugins/`）。
+  - **项目自有 ✏️**：其余入库文件（`README.md`、`src/`、`docs/`、`AGENTS.md` Part A、`.awkit/config.json`、按需创建的 `.awkit/plugins/`）。
   - **本机私有（不入库）**：`.awkit/tmp/`、`.docker/.env`、`.docker/compose.override.yml`、`AGENTS.local.md`。
 - **不重复写与洁净**
-  - 项目进展与规划写 `README.md`，操作规范写 `AGENTS.md` Part A，长期工程规范放 `docs/dev/` 并在 `A4` 索引，临时任务放 `.awkit/tasks/`（完成后直接删除）。
+  - 项目进展与规划写 `README.md`，操作规范写 `AGENTS.md` Part A，长期工程规范与按需阶段任务放 `docs/dev/` 并在 `A4` 索引（阶段任务完成后直接删除）。
   - 不在根目录新建 `SUMMARY.md`、`notes.txt`、`test_xxx.py`。
 
 ## B3. 安全红线与 Git 规范
@@ -86,7 +84,7 @@
   - 未经要求不自动 `commit / push`；提交信息采用 `<type>(<scope>): <描述>`，`type ∈ feat / fix / refactor / docs / test / chore`。
 
 ## B4. 协作与交接流程
-`README.md`（项目现状与规划）、本文件（AI 规范）、`docs/dev/`（决策与长期规范）与 `.awkit/`（配置与过程任务）共同构成跨工具共享记忆。
+`README.md`（项目现状与规划）、本文件（AI 规范）、`docs/dev/`（决策、规范与阶段任务）与 `.awkit/`（工具配置与插件声明）共同构成跨工具共享记忆。
 
 ### 父 AI 与子 Agent 汇聚规范（对外单一出口）
 - 无论父 AI 内部派发多少子 Agent，治理写口对外唯一；子 Agent 严禁改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md` 或 `.awkit/`，仅返回改动清单、验证输出与建议决策，由父 AI 统一验收与更新。

@@ -40,22 +40,19 @@ AWKIT_DIR_REL = ".awkit"
 MANIFEST_REL = ".awkit/manifest.json"
 CONFIG_REL = ".awkit/config.json"
 PROJECT_PLUGINS_REL = ".awkit/plugins"
-PROJECT_SCRIPTS_REL = ".awkit/scripts"
-PROJECT_TASKS_REL = ".awkit/tasks"
+PROJECT_TASKS_REL = "docs/dev/tasks"
 TMP_DIR_REL = ".awkit/tmp"
 DECISIONS_REL = "docs/dev/decisions.md"
+CHANGELOG_MD_REL = "docs/dev/changelog.md"
 DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
 
 STANDARD_DIRS = (
     "src",
     "docs",
     "docs/dev",
-    ".awkit/plugins",
-    ".awkit/scripts",
-    ".awkit/tasks",
     ".awkit/tmp",
 )
-GITKEEP_DIRS = tuple(d for d in STANDARD_DIRS if d != ".awkit/tmp")
+GITKEEP_DIRS = ("src", "docs")
 
 BASE_MANAGED_FILES: tuple[str, ...] = (
     ".docker/compose.yml",

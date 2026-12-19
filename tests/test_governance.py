@@ -538,7 +538,9 @@ class GovernanceTests(unittest.TestCase):
             cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
             # 2. lint --brief 输出活跃插件路由与任务进度；lint --tools 聚合底座与插件工具
-            (dest / ".awkit" / "tasks" / "roadmap.md").write_text(
+            tasks_dir = dest / "docs" / "dev" / "tasks"
+            tasks_dir.mkdir(parents=True, exist_ok=True)
+            (tasks_dir / "roadmap.md").write_text(
                 "# 阶段计划\n\n- [x] 已完成\n- [ ] 待办一\n- [ ] 待办二\n",
                 encoding="utf-8",
             )
@@ -563,15 +565,34 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("[活跃插件工具", tools_txt.stdout)
             self.assertIn("awkit run report-cn render_preview", tools_txt.stdout)
 
-            # 3. check_governance 扫描 ai_src 自定义脚本硬编码路径
-            custom_ai = dest / ".awkit" / "scripts" / "custom_job.py"
+            # 3. check_governance 扫描 scripts/ 自定义脚本硬编码路径
+            custom_ai = dest / "scripts" / "custom_job.py"
+            custom_ai.parent.mkdir(parents=True, exist_ok=True)
             custom_ai.write_text('PATH = "C:\\\\Users\\\\demo\\\\data.txt"\n', encoding="utf-8")
             gov_abs = _awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"])
             self.assertTrue(any("custom_job.py" in w for w in json.loads(gov_abs.stdout)["warnings"]))
             custom_ai.unlink()
 
             # 4. 宿主机插件加载故障隔离
-            broken_plugin = dest / ".awkit" / "scripts" / "check_container_only.py"
+            broken_plug_dir = dest / ".awkit" / "plugins" / "broken-plug"
+            (broken_plug_dir / "checks").mkdir(parents=True, exist_ok=True)
+            (broken_plug_dir / "SKILL.md").write_text("---\nname: broken-plug\ndescription: broken\n---\n# broken\n", encoding="utf-8")
+            (broken_plug_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "broken-plug",
+                        "name": "Broken Plug",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "broken import test",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {"checks": {"dir": "checks", "on_demand": ["container_only"]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            broken_plugin = broken_plug_dir / "checks" / "check_container_only.py"
             broken_plugin.write_text(
                 "import _nonexistent_container_only_pkg\nNAME = 'container_only'\ndef run(ctx):\n    return [], []\n",
                 encoding="utf-8",
@@ -584,7 +605,7 @@ class GovernanceTests(unittest.TestCase):
             bad_only = _awkit(["lint", "--dest", str(dest), "--only", "container_only", "--json"])
             self.assertEqual(bad_only.returncode, 1)
             self.assertFalse(json.loads(bad_only.stdout)["ok"])
-            broken_plugin.unlink()
+            shutil.rmtree(broken_plug_dir)
 
             # 5. --brief 交接提醒不受 10 条截断与空格路径影响
             self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
@@ -778,12 +799,31 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue(idx_json["ok"])
             agents_p.write_text(orig_agents, encoding="utf-8")
 
-            hijack_plug = dest / ".awkit" / "scripts" / "check_zz.py"
-            hijack_plug.parent.mkdir(parents=True, exist_ok=True)
-            hijack_plug.write_text('NAME = "governance"\ndef run(ctx):\n    return [], []\n', encoding="utf-8")
+            hijack_dir = dest / ".awkit" / "plugins" / "hijack-gov"
+            (hijack_dir / "checks").mkdir(parents=True, exist_ok=True)
+            (hijack_dir / "SKILL.md").write_text("---\nname: hijack-gov\ndescription: test\n---\n# test\n", encoding="utf-8")
+            (hijack_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "hijack-gov",
+                        "name": "Hijack Gov",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "test reserved governance check",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {"checks": {"dir": "checks", "enable": ["zz"]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (hijack_dir / "checks" / "check_zz.py").write_text(
+                'NAME = "governance"\ndef run(ctx):\n    return [], []\n',
+                encoding="utf-8",
+            )
             plug_list = json.loads(_awkit(["lint", "--dest", str(dest), "--list", "--json"]).stdout)
             self.assertIn("check_zz", plug_list["load_errors"])
-            hijack_plug.unlink()
+            shutil.rmtree(hijack_dir)
 
     def test_brief_recent_commits_soft_thresholds_and_nested_agents(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -820,7 +860,8 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("commit-4", recent[-1])
             self.assertFalse(any("commit-1" in c for c in recent))
 
-            topics_dir = proj / ".awkit" / "tasks"
+            topics_dir = proj / "docs" / "dev" / "tasks"
+            topics_dir.mkdir(parents=True, exist_ok=True)
             done_topic = topics_dir / "task-done.md"
             wip_topic = topics_dir / "task-wip.md"
             empty_topic = topics_dir / "task-empty.md"
@@ -1007,7 +1048,7 @@ class GovernanceTests(unittest.TestCase):
                         "activation": {"when": "test conflict", "skill": "SKILL.md"},
                         "contributions": {
                             "checks": {"dir": "checks", "enable": ["markdown"]},
-                            "docker": {"base_image": f"common-ai-cuda:{img_major}", "compose_file": "compose.plugin.yml"},
+                            "docker": {"base_image": f"common-ai-cuda:{img_major}"},
                         },
                     },
                     ensure_ascii=False,
@@ -1251,6 +1292,28 @@ class GovernanceTests(unittest.TestCase):
                 if ai_src_p in sys.path:
                     sys.path.remove(ai_src_p)
 
+
+
+    def test_zero_warning_baseline_on_template_and_fresh_project(self) -> None:
+        tpl_res = _awkit(["lint", "--dest", "template", "--json"])
+        self.assertEqual(tpl_res.returncode, 0, msg=tpl_res.stdout + tpl_res.stderr)
+        tpl_data = json.loads(tpl_res.stdout)
+        self.assertTrue(tpl_data["ok"])
+        self.assertEqual(tpl_data["issues"], [])
+        self.assertEqual(tpl_data["warnings"], [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "fresh_zero_warn"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(proj), "--name", "fresh_zero_warn", "--plugins", "none"]).returncode,
+                0,
+            )
+            lint_res = _awkit(["lint", "--dest", str(proj), "--json"])
+            self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
+            lint_data = json.loads(lint_res.stdout)
+            self.assertTrue(lint_data["ok"])
+            self.assertEqual(lint_data["issues"], [])
+            self.assertEqual(lint_data["warnings"], [])
 
 
 if __name__ == "__main__":

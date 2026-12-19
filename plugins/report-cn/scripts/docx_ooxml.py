@@ -8,8 +8,8 @@
   - 供 `docx_polish.py`、`tex_to_docx.py`、`checks/check_docx.py` 复用，也可独立执行。
 
 独立用法：
-    python ai_plugins/report-cn/scripts/docx_ooxml.py audit deliverables/final.docx
-    python ai_plugins/report-cn/scripts/docx_ooxml.py check-template docs/templates/style.docx
+    awkit run report-cn docx_ooxml -- audit deliverables/final.docx
+    awkit run report-cn docx_ooxml -- check-template docs/templates/style.docx
 """
 from __future__ import annotations
 

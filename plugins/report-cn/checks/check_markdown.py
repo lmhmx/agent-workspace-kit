@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from lint_checks import LintContext
+from awkit.lint_checks import LintContext
 
 
 def _load_doc_common():

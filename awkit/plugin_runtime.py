@@ -352,95 +352,6 @@ def static_check_name(fp: Path) -> str:
     return fallback
 
 
-def extract_compose_service_names(compose_path: Path) -> list[str]:
-    """从插件 compose.plugin.yml 中解析顶级 services: 下的服务名列表（纯标准库）。"""
-    if not compose_path.is_file():
-        return []
-    try:
-        lines = compose_path.read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return []
-    in_services = False
-    services_indent = 0
-    child_indent: int | None = None
-    names: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if not in_services:
-            if re.match(r"^\s*services\s*:\s*(?:#.*)?$", line):
-                in_services = True
-                services_indent = indent
-                child_indent = None
-            continue
-        if indent <= services_indent:
-            in_services = False
-            continue
-        if child_indent is None:
-            child_indent = indent
-        if indent == child_indent:
-            m = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:", line)
-            if m and m.group(1) not in names:
-                names.append(m.group(1))
-    return names
-
-
-def extract_compose_service_images(compose_path: Path) -> list[tuple[str, str]]:
-    """从 compose 文件解析 (service_name, image) 列表（纯标准库，保留声明顺序）。"""
-    if not compose_path.is_file():
-        return []
-    try:
-        lines = compose_path.read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return []
-    in_services = False
-    services_indent = 0
-    child_indent: int | None = None
-    cur_svc: str | None = None
-    svc_prop_indent: int | None = None
-    results: list[tuple[str, str]] = []
-    seen_pairs: set[tuple[str, str]] = set()
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if not in_services:
-            if re.match(r"^\s*services\s*:\s*(?:#.*)?$", line):
-                in_services = True
-                services_indent = indent
-                child_indent = None
-                cur_svc = None
-                svc_prop_indent = None
-            continue
-        if indent <= services_indent:
-            in_services = False
-            cur_svc = None
-            svc_prop_indent = None
-            continue
-        if child_indent is None:
-            child_indent = indent
-        if indent == child_indent:
-            m_svc = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:", line)
-            cur_svc = m_svc.group(1) if m_svc else None
-            svc_prop_indent = None
-            continue
-        if cur_svc is None:
-            continue
-        if svc_prop_indent is None:
-            svc_prop_indent = indent
-        if indent == svc_prop_indent:
-            m_img = re.match(r"^\s*image\s*:\s*([^\s#]+)", line)
-            if m_img:
-                img = m_img.group(1).strip().strip("'\"")
-                if img and (cur_svc, img) not in seen_pairs:
-                    seen_pairs.add((cur_svc, img))
-                    results.append((cur_svc, img))
-    return results
-
-
 def validate_plugin_dir(
     plugin_dir: Path,
     kit_version: str | None = None,
@@ -651,15 +562,6 @@ def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], err
                 elif ctarget is None or not ctarget.is_dir():
                     errs.append(f"contributions.docker.base_context 目录不存在: {docker_cfg['base_context']!r}")
 
-            if "compose_file" in docker_cfg and docker_cfg["compose_file"] is not None:
-                ftarget, ferr = resolve_within_dir(
-                    plugin_dir, docker_cfg["compose_file"], "contributions.docker.compose_file"
-                )
-                if ferr:
-                    errs.append(ferr)
-                elif ftarget is None or not ftarget.is_file():
-                    errs.append(f"contributions.docker.compose_file 文件不存在: {docker_cfg['compose_file']!r}")
-
             if "needs_host_fonts" in docker_cfg and not isinstance(docker_cfg["needs_host_fonts"], bool):
                 errs.append("contributions.docker.needs_host_fonts 必须为布尔值")
 
@@ -795,7 +697,6 @@ def check_plugin_conflicts(plugins: list[tuple[str, Path, dict[str, Any]]]) -> l
     seen_ids: set[str] = set()
     seen_checks: dict[str, str] = {}
     seen_seeds: dict[str, str] = {}
-    seen_services: dict[str, str] = {}
     seen_base_image: tuple[str, str] | None = None
 
     for pid, pdir, pdata in plugins:
@@ -849,18 +750,6 @@ def check_plugin_conflicts(plugins: list[tuple[str, Path, dict[str, Any]]]) -> l
                     f"插件基础镜像 base_image 冲突: {seen_base_image[0]} ({seen_base_image[1]}) vs {pid} ({bimg_s})"
                 )
 
-        cfile_rel = docker_cfg.get("compose_file")
-        if isinstance(cfile_rel, str) and cfile_rel.strip():
-            cpath, cferr = resolve_within_dir(pdir, cfile_rel, "contributions.docker.compose_file")
-            if not cferr and cpath is not None:
-                for svc in extract_compose_service_names(cpath):
-                    if svc in RESERVED_COMPOSE_SERVICES:
-                        errs.append(f"插件 {pid} compose_file 声明了系统保留服务名 {svc!r}")
-                    elif svc in seen_services:
-                        errs.append(f"插件 Compose 服务名冲突 ({svc}): {seen_services[svc]} vs {pid}")
-                    else:
-                        seen_services[svc] = pid
-
     return errs
 
 
@@ -900,15 +789,17 @@ def collect_plugin_dep_lines(
     valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
     field_key: str,
     default_rel: str,
+    *,
+    root: Path | None = None,
 ) -> list[str]:
-    """收集所有已启用插件声明的 requirements.txt 或 apt-packages.txt 依赖行。"""
+    """收集所有已启用插件声明的 requirements.txt 或 apt-packages.txt 依赖行（支持单文件覆写）。"""
     lines: list[str] = []
     for pid, (pdir, pdata) in sorted(valid_plugins.items()):
         docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
         if not isinstance(docker_cfg, dict) or not docker_cfg.get(field_key):
             continue
-        fp = pdir / default_rel
-        if not fp.is_file():
+        fp = resolve_plugin_file(root, pid, pdir, default_rel) if root is not None else (pdir / default_rel)
+        if fp is None or not fp.is_file():
             continue
         pkg_lines = [
             l.strip()
@@ -1187,7 +1078,9 @@ def sync_plugins(
             dep_path = root / dep_rel
             if dep_path.is_file():
                 old_dep = dep_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-                new_dep = apply_dep_file_plugin_block(old_dep, collect_plugin_dep_lines(valid_plugins, fkey, p_rel))
+                new_dep = apply_dep_file_plugin_block(
+                    old_dep, collect_plugin_dep_lines(valid_plugins, fkey, p_rel, root=root)
+                )
                 if old_dep != new_dep:
                     dep_path.write_text(new_dep, encoding="utf-8", newline="\n")
                     deps_updated.append(dep_rel)
@@ -1319,7 +1212,9 @@ def check_plugins_sync_status(root: Path, *, kit_version: str | None = None) -> 
         dep_path = root / dep_rel
         if dep_path.is_file():
             old_dep = dep_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-            new_dep = apply_dep_file_plugin_block(old_dep, collect_plugin_dep_lines(valid_plugins, fkey, p_rel))
+            new_dep = apply_dep_file_plugin_block(
+                old_dep, collect_plugin_dep_lines(valid_plugins, fkey, p_rel, root=root)
+            )
             if old_dep != new_dep:
                 warnings.append(f"{dep_rel} 插件依赖区块未同步（请运行 awkit plugin sync）")
 

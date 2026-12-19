@@ -59,6 +59,17 @@ RUN if ! getent group 1000 >/dev/null 2>&1; then groupadd -g 1000 dev; fi && \
 RUN git config --system core.filemode false && \
     printf '\n# kit: colored interactive bash prompt & aliases (works when HOME=/tmp)\nif [ -n "${PS1:-}" ]; then\n  export TERM="${TERM:-xterm-256color}"\n  _kit_user="$(whoami 2>/dev/null || echo "uid$(id -u)")"\n  PS1=\047\\[\\033[01;32m\\]\047"${_kit_user}"\047@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ \047\n  unset _kit_user\n  alias ls="ls --color=auto"\n  alias ll="ls -alF --color=auto"\n  alias grep="grep --color=auto"\nfi\n' >> /etc/bash.bashrc
 
+# Pre-install host-matched awkit CLI into isolated venv (/opt/awkit) without polluting business pip freeze
+COPY _awkit_dist/ /tmp/_awkit_dist/
+RUN set -eu; \
+    whl=$(ls /tmp/_awkit_dist/agent_workspace_kit-*.whl 2>/dev/null | head -n 1 || true); \
+    if [ -n "$whl" ]; then \
+      python -m venv --system-site-packages /opt/awkit && \
+      /opt/awkit/bin/pip install --no-deps --no-index "$whl" && \
+      ln -sf /opt/awkit/bin/awkit /usr/local/bin/awkit; \
+    fi && \
+    rm -rf /tmp/_awkit_dist
+
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/kit-entrypoint.sh"]
 CMD ["sleep", "infinity"]

@@ -595,7 +595,7 @@ def scaffold_new_plugin(
             "# -*- coding: utf-8 -*-\n"
             f'"""{display_name} 自定义质检模块。"""\n'
             "from __future__ import annotations\n\n"
-            "from lint_checks import LintContext\n\n"
+            "from awkit.lint_checks import LintContext\n\n"
             f'NAME = "{check_name}"\n'
             f'DESCRIPTION = "{display_name} 自定义检查"\n\n\n'
             "def run(ctx: LintContext) -> tuple[list[str], list[str]]:\n"

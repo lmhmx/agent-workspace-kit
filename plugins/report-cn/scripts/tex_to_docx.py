@@ -8,9 +8,9 @@
   - 组合调用 `docx_ooxml.check_template`、`docx_polish.finalize_docx`、`docx_ooxml.audit_ooxml`。
 
 用法示例（在 box 容器内执行）：
-    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex
-    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex --template docs/templates/style.docx --with-pdf
-    docker compose -f .docker/compose.yml exec box python ai_plugins/report-cn/scripts/tex_to_docx.py --tex docs/main.tex --no-polish
+    docker compose -f .docker/compose.yml exec box awkit run report-cn tex_to_docx -- --tex docs/main.tex
+    docker compose -f .docker/compose.yml exec box awkit run report-cn tex_to_docx -- --tex docs/main.tex --template docs/templates/style.docx --with-pdf
+    docker compose -f .docker/compose.yml exec box awkit run report-cn tex_to_docx -- --tex docs/main.tex --no-polish
 """
 from __future__ import annotations
 
@@ -376,7 +376,7 @@ def main() -> int:
     ap.add_argument("--template", type=Path, help="可选：Pandoc 样式参考模板 .docx")
     ap.add_argument("--bib", type=Path, help="可选：参考文献库 .bib")
     ap.add_argument("--csl", type=Path, help="可选：引用样式 .csl")
-    ap.add_argument("--with-pdf", action="store_true", help="同时编译输出 PDF（临时文件放 .ai-tmp/）")
+    ap.add_argument("--with-pdf", action="store_true", help="同时编译输出 PDF（临时文件放 .awkit/tmp/）")
     ap.add_argument("--no-cn-heading", action="store_true", help="关闭 Lua filter 自动中文标题编号")
     ap.add_argument("--no-toc", action="store_true", help="不自动生成目录")
     ap.add_argument("--no-polish", action="store_true", help="跳过 docx_polish 后处理精修")

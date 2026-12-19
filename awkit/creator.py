@@ -522,7 +522,7 @@ def main(
         if not skip_log_render:
             rc_render = plugins.run_plugin_tool(dest_resolved, "changelog", "log_tool", ["render"])
             if rc_render != 0:
-                print("[FAIL] 渲染初始 .awkit/changelog.md 失败", file=sys.stderr)
+                print("[FAIL] 渲染初始 docs/dev/changelog.md 失败", file=sys.stderr)
                 return 1
 
     manifest = common.build_manifest(
@@ -582,7 +582,7 @@ def main(
             if isinstance(req_file, str) and req_file.strip() and src_kind == "local":
                 norm_req = req_file.strip().replace("\\", "/")
                 req_paths.append(f"{PROJECT_PLUGINS_REL}/{pid}/{norm_req}")
-            if docker_cfg.get("base_image") or docker_cfg.get("compose_file") or docker_cfg.get("base_dockerfile"):
+            if docker_cfg.get("base_image") or docker_cfg.get("base_dockerfile"):
                 container_toolchain_plugins.append(pid)
         step_idx = 2
         if req_paths:

@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from lint_checks import LintContext
+from awkit.lint_checks import LintContext
 
 NAME = "devcontainer"
 DESCRIPTION = "检查 .devcontainer/devcontainer.json 引用的本机 Docker 覆写文件是否已初始化"
