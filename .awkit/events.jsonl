@@ -72,3 +72,4 @@
 {"ts": "2026-12-19 18:23", "level": "M", "action": "refine", "tags": ["arch", "tools"], "tool": "Gemini", "summary": "精简合并 awkit 为 10 项核心命令并接入按需 docs/dev/issues.md 问题与排障台账（refs: D044）"}
 {"ts": "2026-12-19 19:24", "level": "C", "action": "fix", "tags": ["arch", "tools"], "tool": "Gemini", "summary": "修复单文件覆写失步、隔离环境客户端钩子锁死、未启用插件越界运行等8项体验与边界问题（refs: D045）"}
 {"ts": "2026-12-19 20:08", "level": "M", "action": "feat", "tags": ["rules", "tools"], "tool": "Gemini", "summary": "新增 sci-compute 轻量结果溯源工具 provenance.py 及 agent-hooks 的 reference/ 只读与 releases/ 只增不改护栏", "refs": ["D046"]}
+{"ts": "2026-12-19 21:58", "level": "C", "action": "refine", "tags": ["tools", "docs"], "tool": "Gemini", "summary": "重构 awkit 核心引擎（拆分超大函数与抽出 diagnostics.py）并新增开发架构文档（D047）"}

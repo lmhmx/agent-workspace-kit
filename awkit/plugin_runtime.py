@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""自包含插件契约 v1 单一真源运行时（纯标准库，无相对导入，供 template 与 scripts/kit 共用）。"""
+"""Plugin Contract v1 单一真源运行时（纯标准库，供 `plugins` / `lint` / `upgrader` 共享）。
+
+核心职责与不变量：
+- 契约校验：`validate_plugin_dir()` 强制路径防穿越（`safe_rel_posix` / `resolve_within_dir`），
+  按 6 类扩展点分治校验（`checks`/`tools`/`hooks`/`docker`/`workspace_seeds`/`log_tags`）。
+- 混合发现与单文件覆写：`discover_active_plugins()` 合并内置插件与 `.awkit/plugins/<id>/`
+  本地插件（禁止抢注未启用内置 ID）；`resolve_plugin_file()` 优先命中本地单文件覆写。
+- 幂等宿主同步：`sync_plugins()` 通过注释锚点块更新 `.docker/` 依赖、compose 区块、`.env`、
+  `workspace_seeds` 与 `log_schema.json`；`normalize_compose_for_hash()` 剥离插件受管块，
+  确保插件切换不触发受管文件误冲突。
+"""
 from __future__ import annotations
 
 import ast
@@ -422,178 +432,189 @@ def validate_plugin_dir(
     return data, errs
 
 
-def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], errs: list[str]) -> None:
-    checks = contributions.get("checks")
-    if checks is not None:
-        if not isinstance(checks, dict):
-            errs.append("contributions.checks 必须为 JSON 对象")
-        else:
-            has_check_lists = bool(checks.get("enable") or checks.get("on_demand"))
-            if "dir" in checks and checks["dir"] is not None:
-                cdir, cerr = resolve_within_dir(plugin_dir, checks["dir"], "contributions.checks.dir")
-                if cerr:
-                    errs.append(cerr)
-                elif cdir is None or not cdir.is_dir():
-                    errs.append(f"contributions.checks.dir 目录不存在: {checks['dir']!r}")
-            elif has_check_lists:
-                errs.append("contributions.checks 声明了 enable/on_demand 但缺少 dir")
-            en_list: list[str] = []
-            od_list: list[str] = []
-            if "enable" in checks and checks["enable"] is not None:
-                en = checks["enable"]
-                if not isinstance(en, list) or not all(isinstance(x, str) and x.strip() for x in en):
-                    errs.append("contributions.checks.enable 必须为非空字符串列表")
-                else:
-                    en_list = [x.strip() for x in en]
-                    if "governance" in en_list:
-                        errs.append("contributions.checks.enable 禁止声明系统保留模块名 'governance'")
-            if "on_demand" in checks and checks["on_demand"] is not None:
-                od = checks["on_demand"]
-                if not isinstance(od, list) or not all(isinstance(x, str) and x.strip() for x in od):
-                    errs.append("contributions.checks.on_demand 必须为非空字符串列表")
-                else:
-                    od_list = [x.strip() for x in od]
-                    if "governance" in od_list:
-                        errs.append("contributions.checks.on_demand 禁止声明系统保留模块名 'governance'")
-            overlap = sorted(set(en_list) & set(od_list))
-            if overlap:
-                errs.append(f"contributions.checks.enable 与 on_demand 存在重复检查名: {overlap}")
-            if "default_options" in checks and checks["default_options"] is not None:
-                if not isinstance(checks["default_options"], dict):
-                    errs.append("contributions.checks.default_options 必须为 JSON 对象")
+def _validate_checks_contribution(plugin_dir: Path, checks: Any, errs: list[str]) -> None:
+    if not isinstance(checks, dict):
+        errs.append("contributions.checks 必须为 JSON 对象")
+        return
+    has_check_lists = bool(checks.get("enable") or checks.get("on_demand"))
+    if "dir" in checks and checks["dir"] is not None:
+        cdir, cerr = resolve_within_dir(plugin_dir, checks["dir"], "contributions.checks.dir")
+        if cerr:
+            errs.append(cerr)
+        elif cdir is None or not cdir.is_dir():
+            errs.append(f"contributions.checks.dir 目录不存在: {checks['dir']!r}")
+    elif has_check_lists:
+        errs.append("contributions.checks 声明了 enable/on_demand 但缺少 dir")
 
-    tools = contributions.get("tools")
-    if tools is not None:
-        if not isinstance(tools, list):
-            errs.append("contributions.tools 必须为数组")
-        else:
-            for idx, item in enumerate(tools):
-                if not isinstance(item, dict):
-                    errs.append(f"contributions.tools[{idx}] 必须为 JSON 对象")
-                    continue
-                for k in ("scenario", "summary", "usage"):
-                    if not isinstance(item.get(k), str) or not item[k].strip():
-                        errs.append(f"contributions.tools[{idx}].{k} 必须为非空字符串")
-                starget, serr = resolve_within_dir(
-                    plugin_dir, item.get("script"), f"contributions.tools[{idx}].script"
-                )
-                if serr:
-                    errs.append(serr)
-                elif starget is None or not starget.is_file():
-                    errs.append(f"contributions.tools[{idx}].script 文件不存在: {item.get('script')!r}")
+    en_list: list[str] = []
+    od_list: list[str] = []
+    for key, target_list in (("enable", en_list), ("on_demand", od_list)):
+        if key not in checks or checks[key] is None:
+            continue
+        raw_items = checks[key]
+        if not isinstance(raw_items, list) or not all(isinstance(x, str) and x.strip() for x in raw_items):
+            errs.append(f"contributions.checks.{key} 必须为非空字符串列表")
+            continue
+        cleaned = [x.strip() for x in raw_items]
+        target_list.extend(cleaned)
+        if "governance" in cleaned:
+            errs.append(f"contributions.checks.{key} 禁止声明系统保留模块名 'governance'")
 
-    hooks = contributions.get("hooks")
-    if hooks is not None:
-        if not isinstance(hooks, dict):
-            errs.append("contributions.hooks 必须为 JSON 对象")
-        else:
-            for ev, rel in hooks.items():
-                if ev not in HOOK_EVENTS:
-                    errs.append(f"contributions.hooks 包含未知事件 {ev!r}（仅支持 {list(HOOK_EVENTS)}）")
-                    continue
-                htarget, herr = resolve_within_dir(plugin_dir, rel, f"contributions.hooks.{ev}")
-                if herr:
-                    errs.append(herr)
-                elif htarget is None or not htarget.is_file():
-                    errs.append(f"contributions.hooks.{ev} 脚本不存在: {rel!r}")
+    overlap = sorted(set(en_list) & set(od_list))
+    if overlap:
+        errs.append(f"contributions.checks.enable 与 on_demand 存在重复检查名: {overlap}")
+    if "default_options" in checks and checks["default_options"] is not None:
+        if not isinstance(checks["default_options"], dict):
+            errs.append("contributions.checks.default_options 必须为 JSON 对象")
 
-    docker_cfg = contributions.get("docker")
-    if docker_cfg is not None:
-        if not isinstance(docker_cfg, dict):
-            errs.append("contributions.docker 必须为 JSON 对象")
-        else:
-            strict_files = (
-                ("requirements_file", "requirements.txt"),
-                ("apt_packages_file", "apt-packages.txt"),
+
+def _validate_tools_contribution(plugin_dir: Path, tools: Any, errs: list[str]) -> None:
+    if not isinstance(tools, list):
+        errs.append("contributions.tools 必须为数组")
+        return
+    for idx, item in enumerate(tools):
+        if not isinstance(item, dict):
+            errs.append(f"contributions.tools[{idx}] 必须为 JSON 对象")
+            continue
+        for k in ("scenario", "summary", "usage"):
+            if not isinstance(item.get(k), str) or not item[k].strip():
+                errs.append(f"contributions.tools[{idx}].{k} 必须为非空字符串")
+        starget, serr = resolve_within_dir(
+            plugin_dir, item.get("script"), f"contributions.tools[{idx}].script"
+        )
+        if serr:
+            errs.append(serr)
+        elif starget is None or not starget.is_file():
+            errs.append(f"contributions.tools[{idx}].script 文件不存在: {item.get('script')!r}")
+
+
+def _validate_hooks_contribution(plugin_dir: Path, hooks: Any, errs: list[str]) -> None:
+    if not isinstance(hooks, dict):
+        errs.append("contributions.hooks 必须为 JSON 对象")
+        return
+    for ev, rel in hooks.items():
+        if ev not in HOOK_EVENTS:
+            errs.append(f"contributions.hooks 包含未知事件 {ev!r}（仅支持 {list(HOOK_EVENTS)}）")
+            continue
+        htarget, herr = resolve_within_dir(plugin_dir, rel, f"contributions.hooks.{ev}")
+        if herr:
+            errs.append(herr)
+        elif htarget is None or not htarget.is_file():
+            errs.append(f"contributions.hooks.{ev} 脚本不存在: {rel!r}")
+
+
+def _validate_docker_contribution(plugin_dir: Path, docker_cfg: Any, errs: list[str]) -> None:
+    if not isinstance(docker_cfg, dict):
+        errs.append("contributions.docker 必须为 JSON 对象")
+        return
+    strict_files = (
+        ("requirements_file", "requirements.txt"),
+        ("apt_packages_file", "apt-packages.txt"),
+    )
+    for fkey, expected_rel in strict_files:
+        if fkey not in docker_cfg or docker_cfg[fkey] is None:
+            continue
+        norm_rel, rerr = safe_rel_posix(docker_cfg[fkey], f"contributions.docker.{fkey}")
+        if rerr:
+            errs.append(rerr)
+        elif norm_rel != expected_rel:
+            errs.append(
+                f"contributions.docker.{fkey} 必须固定为 {expected_rel!r}"
+                f"（与 .docker/Dockerfile.dockerignore 及 .docker/Dockerfile 保持一致，当前: {docker_cfg[fkey]!r}）"
             )
-            for fkey, expected_rel in strict_files:
-                if fkey in docker_cfg and docker_cfg[fkey] is not None:
-                    norm_rel, rerr = safe_rel_posix(docker_cfg[fkey], f"contributions.docker.{fkey}")
-                    if rerr:
-                        errs.append(rerr)
-                    elif norm_rel != expected_rel:
-                        errs.append(
-                            f"contributions.docker.{fkey} 必须固定为 {expected_rel!r}"
-                            f"（与 .docker/Dockerfile.dockerignore 及 .docker/Dockerfile 保持一致，当前: {docker_cfg[fkey]!r}）"
-                        )
-                    else:
-                        ftarget, ferr = resolve_within_dir(plugin_dir, norm_rel, f"contributions.docker.{fkey}")
-                        if ferr:
-                            errs.append(ferr)
-                        elif ftarget is None or not ftarget.is_file():
-                            errs.append(f"contributions.docker.{fkey} 文件不存在: {docker_cfg[fkey]!r}")
-
-            if "base_image" in docker_cfg and docker_cfg["base_image"] is not None:
-                bimg = docker_cfg["base_image"]
-                if not isinstance(bimg, str) or not DOCKER_IMAGE_RE.match(bimg.strip()):
-                    errs.append(f"contributions.docker.base_image 必须为合法镜像标签名: {bimg!r}")
-
-            if "base_from" in docker_cfg and docker_cfg["base_from"] is not None:
-                bf = docker_cfg["base_from"]
-                if not isinstance(bf, str) or not bf.strip():
-                    errs.append("contributions.docker.base_from 必须为非空字符串")
-
-            if "base_dockerfile" in docker_cfg and docker_cfg["base_dockerfile"] is not None:
-                ftarget, ferr = resolve_within_dir(
-                    plugin_dir, docker_cfg["base_dockerfile"], "contributions.docker.base_dockerfile"
-                )
-                if ferr:
-                    errs.append(ferr)
-                elif ftarget is None or not ftarget.is_file():
-                    errs.append(f"contributions.docker.base_dockerfile 文件不存在: {docker_cfg['base_dockerfile']!r}")
-
-            if "base_context" in docker_cfg and docker_cfg["base_context"] is not None:
-                ctarget, cerr = resolve_within_dir(
-                    plugin_dir, docker_cfg["base_context"], "contributions.docker.base_context"
-                )
-                if cerr:
-                    errs.append(cerr)
-                elif ctarget is None or not ctarget.is_dir():
-                    errs.append(f"contributions.docker.base_context 目录不存在: {docker_cfg['base_context']!r}")
-
-            if "needs_host_fonts" in docker_cfg and not isinstance(docker_cfg["needs_host_fonts"], bool):
-                errs.append("contributions.docker.needs_host_fonts 必须为布尔值")
-
-            if "empty_fonts_dir" in docker_cfg and docker_cfg["empty_fonts_dir"] is not None:
-                ef_target, ef_err = resolve_within_dir(
-                    plugin_dir, docker_cfg["empty_fonts_dir"], "contributions.docker.empty_fonts_dir"
-                )
-                if ef_err:
-                    errs.append(ef_err)
-                elif ef_target is None or not ef_target.is_dir():
-                    errs.append(f"contributions.docker.empty_fonts_dir 目录不存在: {docker_cfg['empty_fonts_dir']!r}")
-
-    seeds = contributions.get("workspace_seeds")
-    if seeds is not None:
-        if not isinstance(seeds, dict):
-            errs.append("contributions.workspace_seeds 必须为 JSON 对象")
         else:
-            for src_rel, dst_rel in seeds.items():
-                starget, serr = resolve_within_dir(plugin_dir, src_rel, f"contributions.workspace_seeds[{src_rel!r}]")
-                if serr:
-                    errs.append(serr)
-                elif starget is None or not starget.is_file():
-                    errs.append(f"contributions.workspace_seeds 源文件不存在: {src_rel!r}")
-                norm_dst, derr = safe_rel_posix(dst_rel, f"contributions.workspace_seeds target ({src_rel!r})")
-                if derr:
-                    errs.append(derr)
-                elif norm_dst and (
-                    norm_dst == ".git"
-                    or norm_dst.startswith(".git/")
-                    or norm_dst == ".awkit/manifest.json"
-                ):
-                    errs.append(f"contributions.workspace_seeds 禁止写入受保护路径: {dst_rel!r}")
+            ftarget, ferr = resolve_within_dir(plugin_dir, norm_rel, f"contributions.docker.{fkey}")
+            if ferr:
+                errs.append(ferr)
+            elif ftarget is None or not ftarget.is_file():
+                errs.append(f"contributions.docker.{fkey} 文件不存在: {docker_cfg[fkey]!r}")
 
-    log_tags = contributions.get("log_tags")
-    if log_tags is not None:
-        if not isinstance(log_tags, dict):
-            errs.append("contributions.log_tags 必须为 JSON 对象")
-        else:
-            for k, v in log_tags.items():
-                if not isinstance(k, str) or not LOG_TAG_RE.match(k):
-                    errs.append(f"contributions.log_tags 非法标签名: {k!r}")
-                if not isinstance(v, str) or not v.strip():
-                    errs.append(f"contributions.log_tags[{k!r}] 说明必须为非空字符串")
+    if "base_image" in docker_cfg and docker_cfg["base_image"] is not None:
+        bimg = docker_cfg["base_image"]
+        if not isinstance(bimg, str) or not DOCKER_IMAGE_RE.match(bimg.strip()):
+            errs.append(f"contributions.docker.base_image 必须为合法镜像标签名: {bimg!r}")
+
+    if "base_from" in docker_cfg and docker_cfg["base_from"] is not None:
+        bf = docker_cfg["base_from"]
+        if not isinstance(bf, str) or not bf.strip():
+            errs.append("contributions.docker.base_from 必须为非空字符串")
+
+    if "base_dockerfile" in docker_cfg and docker_cfg["base_dockerfile"] is not None:
+        ftarget, ferr = resolve_within_dir(
+            plugin_dir, docker_cfg["base_dockerfile"], "contributions.docker.base_dockerfile"
+        )
+        if ferr:
+            errs.append(ferr)
+        elif ftarget is None or not ftarget.is_file():
+            errs.append(f"contributions.docker.base_dockerfile 文件不存在: {docker_cfg['base_dockerfile']!r}")
+
+    if "base_context" in docker_cfg and docker_cfg["base_context"] is not None:
+        ctarget, cerr = resolve_within_dir(
+            plugin_dir, docker_cfg["base_context"], "contributions.docker.base_context"
+        )
+        if cerr:
+            errs.append(cerr)
+        elif ctarget is None or not ctarget.is_dir():
+            errs.append(f"contributions.docker.base_context 目录不存在: {docker_cfg['base_context']!r}")
+
+    if "needs_host_fonts" in docker_cfg and not isinstance(docker_cfg["needs_host_fonts"], bool):
+        errs.append("contributions.docker.needs_host_fonts 必须为布尔值")
+
+    if "empty_fonts_dir" in docker_cfg and docker_cfg["empty_fonts_dir"] is not None:
+        ef_target, ef_err = resolve_within_dir(
+            plugin_dir, docker_cfg["empty_fonts_dir"], "contributions.docker.empty_fonts_dir"
+        )
+        if ef_err:
+            errs.append(ef_err)
+        elif ef_target is None or not ef_target.is_dir():
+            errs.append(f"contributions.docker.empty_fonts_dir 目录不存在: {docker_cfg['empty_fonts_dir']!r}")
+
+
+def _validate_workspace_seeds_contribution(plugin_dir: Path, seeds: Any, errs: list[str]) -> None:
+    if not isinstance(seeds, dict):
+        errs.append("contributions.workspace_seeds 必须为 JSON 对象")
+        return
+    for src_rel, dst_rel in seeds.items():
+        starget, serr = resolve_within_dir(plugin_dir, src_rel, f"contributions.workspace_seeds[{src_rel!r}]")
+        if serr:
+            errs.append(serr)
+        elif starget is None or not starget.is_file():
+            errs.append(f"contributions.workspace_seeds 源文件不存在: {src_rel!r}")
+        norm_dst, derr = safe_rel_posix(dst_rel, f"contributions.workspace_seeds target ({src_rel!r})")
+        if derr:
+            errs.append(derr)
+        elif norm_dst and (
+            norm_dst == ".git"
+            or norm_dst.startswith(".git/")
+            or norm_dst == ".awkit/manifest.json"
+        ):
+            errs.append(f"contributions.workspace_seeds 禁止写入受保护路径: {dst_rel!r}")
+
+
+def _validate_log_tags_contribution(log_tags: Any, errs: list[str]) -> None:
+    if not isinstance(log_tags, dict):
+        errs.append("contributions.log_tags 必须为 JSON 对象")
+        return
+    for k, v in log_tags.items():
+        if not isinstance(k, str) or not LOG_TAG_RE.match(k):
+            errs.append(f"contributions.log_tags 非法标签名: {k!r}")
+        if not isinstance(v, str) or not v.strip():
+            errs.append(f"contributions.log_tags[{k!r}] 说明必须为非空字符串")
+
+
+def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], errs: list[str]) -> None:
+    if contributions.get("checks") is not None:
+        _validate_checks_contribution(plugin_dir, contributions["checks"], errs)
+    if contributions.get("tools") is not None:
+        _validate_tools_contribution(plugin_dir, contributions["tools"], errs)
+    if contributions.get("hooks") is not None:
+        _validate_hooks_contribution(plugin_dir, contributions["hooks"], errs)
+    if contributions.get("docker") is not None:
+        _validate_docker_contribution(plugin_dir, contributions["docker"], errs)
+    if contributions.get("workspace_seeds") is not None:
+        _validate_workspace_seeds_contribution(plugin_dir, contributions["workspace_seeds"], errs)
+    if contributions.get("log_tags") is not None:
+        _validate_log_tags_contribution(contributions["log_tags"], errs)
 
 
 def resolve_plugin_file(root: Path, plugin_id: str, plugin_dir: Path, rel_path: str) -> Path | None:

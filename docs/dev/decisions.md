@@ -278,3 +278,9 @@
 - **日期**：2026-12-19
 - **决策**：面向课题攻关、技术报告与小工具协作补齐低仪式感防呆与数据溯源：`sci-compute` 新增纯标准库 `scripts/provenance.py`（`stamp`/`inspect` 与 `record_provenance()`）按需在 `results/*.json` 写入/核查 `_meta`；`agent-hooks`（`hook_guard.py`）新增 `reference/` 全只读拦截与 `releases/` 只增不改拦截（允许归档新文件，阻断改写、覆写、移动或删除既有冻结文件），并同步更新 `template/AGENTS.md`（B2/B5）与 `template/README.md`。
 - **原因**：在不增加日常开发仪式税（不强加 `tests/` 或强制验证命令）的前提下，确保计算基准结果长期可溯源核账，并从运行时防止 AI 误改原始资料或对外冻结定稿。
+
+## D047
+
+- **日期**：2026-12-19
+- **决策**：在不改变对外 CLI/API 行为的前提下完成 `awkit/` 可读性重构与开发文档补齐：拆分 `creator.main`、`upgrader.plan_upgrade` 与 `plugin_runtime._validate_contributions` 三个超大函数，将 `scan`/`doctor` 领域逻辑从 `cli.py` 抽离至独立模块 `awkit/diagnostics.py`，以 `AgentsThresholds` 收拢 `check_governance._lint_agents` 的 12 个参数并修复动态加载质检模块的 `sys.modules` 注册，新增 `docs/dev/architecture-核心引擎架构与开发指南.md` 并在 `AGENTS.md` `A4` 索引。
+- **原因**：降低核心引擎单函数圈复杂度与 `cli.py` 职责耦合，为后续维护与二次开发提供清晰的分层边界与架构文档。

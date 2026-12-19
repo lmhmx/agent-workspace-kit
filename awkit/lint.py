@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""通用模块化项目只读质检与开工状态快照调度器。
+"""通用模块化项目只读质检（lint）与开工状态快照（brief）调度器（纯标准库）。
 
-支持：
-- awkit/lint_checks/ 内置治理检查
-- 内置插件与 .awkit/plugins/ 混合模式插件的 check_*.py 自动发现（含单文件覆写）
-- --dest / --list / --json / --only / --skip
+核心不变量：
+- 始终加载内置 `awkit/lint_checks/check_governance.py`（名称 `governance` 为系统保留，禁止覆盖）；
+- 自动发现活跃内置/本地插件的 `checks/check_*.py`（支持单文件覆写），并通过 `_plugin_import_scope`
+  在 `run(ctx)` 期间隔离各插件同目录辅助模块，防止跨插件同名模块串扰；
+- 全程保持纯只读，不修改业务文件或清单。
 """
 from __future__ import annotations
 
@@ -22,8 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from awkit import lint_checks as awkit_lint_checks
-from awkit.common import (
+from . import lint_checks as awkit_lint_checks
+from .common import (
     CONFIG_REL,
     PROJECT_PLUGINS_REL,
     PROJECT_TASKS_REL,
@@ -32,8 +33,8 @@ from awkit.common import (
     is_in_container,
     resolve_default_dest,
 )
-from awkit.lint_checks import LintContext, resolve_path
-from awkit.plugin_runtime import (
+from .lint_checks import LintContext, resolve_path
+from .plugin_runtime import (
     COMPOSE_REL,
     discover_active_plugins,
     parse_kit_version_from_agents,
@@ -73,9 +74,17 @@ def _load_check_file(
         load_errors[fallback_name] = f"无法创建模块加载器: {source_label}"
         return
     mod = importlib.util.module_from_spec(spec)
+    # Python 3.12+ 下，含 `from __future__ import annotations` 与 `@dataclass` 的动态加载模块
+    # 会在类定义阶段查询 `sys.modules[cls.__module__]`，须先注册并在异常时回滚。
+    prev_mod = sys.modules.get(mod_name)
+    sys.modules[mod_name] = mod
     try:
         spec.loader.exec_module(mod)
     except Exception as exc:
+        if prev_mod is None:
+            sys.modules.pop(mod_name, None)
+        else:
+            sys.modules[mod_name] = prev_mod
         load_errors[fallback_name] = f"{type(exc).__name__}: {exc}"
         return
     check_name = getattr(mod, "NAME", fallback_name)

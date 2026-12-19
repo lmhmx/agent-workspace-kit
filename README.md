@@ -159,7 +159,7 @@ awkit doctor --dest ./my_proj
 ├── PLUGIN_CONTRACT.md            # Plugin Contract v1 契约与第三方插件开发指南
 ├── pyproject.toml                # 零依赖 Hatchling 打包配置与模板版本号唯一真源（暴露 awkit CLI）
 ├── .awkit/                       # 管理项目自举工具配置（config.json / manifest.json / events.jsonl / log_schema.json / tmp/）
-├── docs/dev/                     # 管理项目工程文档（decisions.md / changelog.md / specification-模板维护与联动矩阵.md）
+├── docs/dev/                     # 管理项目工程文档（decisions.md / changelog.md / specification-* / architecture-*）
 ├── awkit/                        # 纯标准库模板核心引擎包（支持 pip install git+... 与 python -m awkit）
 │   ├── common.py                 # 清单 (schema v3)、目录摘要 sha256_dir、compose 归一哈希、源码/wheel 双模式路径解析
 │   ├── plugin_runtime.py         # Plugin Contract v1 校验、冲突检测、依赖同步与混合插件发现单源引擎
@@ -173,6 +173,7 @@ awkit doctor --dest ./my_proj
 │   ├── creator.py                # 从 template/ + plugins/ 派生新业务项目的核心实现
 │   ├── upgrade_support.py        # 升级数据结构、存量反推、Unified Diff 渲染与异常自动回滚守卫
 │   ├── upgrader.py               # Plan-Apply 单一真源升级、内置插件更新、本地插件保留引擎
+│   ├── diagnostics.py            # 跨目录派生项目扫描（scan）与综合健康体检（doctor）领域引擎
 │   └── cli.py                    # 统一短命令 CLI（awkit 10 项核心命令：init/upgrade/scan/doctor/brief/lint/plugin/docker/run/hook）
 ├── tests/
 │   ├── _helpers.py               # 回归测试共享常量与辅助函数
@@ -226,10 +227,10 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 全链路体验打磨与架构闭环收口（`D036`–`D046`）
-- **最近完成与验证结论**：新增 `sci-compute` 轻量结果溯源工具 `provenance.py`（`stamp`/`inspect` + `record_provenance()`）及 `agent-hooks` 对 `reference/` 全只读与 `releases/` 只增不改运行时保护（`D046`），同步更新底座文档与外层目录树说明，全套 41 项纯标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 零问题通过。
-- **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与精简后的 10 命令 `awkit` CLI。
-- **阻塞 / 待决**：无阻塞，已完成 `v0.2.0` 提交并打标签。
+- **当前阶段**：`v0.2.0` 核心引擎可读性重构与开发文档补齐（`D047`）
+- **最近完成与验证结论**：完成 `awkit/` 核心引擎可读性重构（拆分 `creator.main`/`upgrader.plan_upgrade`/`plugin_runtime._validate_contributions`、抽出 `diagnostics.py` 瘦身 `cli.py`、引入 `AgentsThresholds` 并统一内部相对导入），新增 [architecture-核心引擎架构与开发指南.md](docs/dev/architecture-核心引擎架构与开发指南.md)；41 项纯标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 全部通过。
+- **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包（含 `diagnostics.py`）与开发架构文档。
+- **阻塞 / 待决**：无阻塞（重构与文档改动待按需提交）。
 
 ## 未来规划与当前任务
 

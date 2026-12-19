@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from awkit.plugin_runtime import (  # noqa: F401
+from ..plugin_runtime import (  # noqa: F401
     BOX_BASE_IMAGE_BEGIN,
     BOX_BASE_IMAGE_END,
     BOX_BASE_IMAGE_RE,

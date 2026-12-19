@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""从 template/ 与可选 plugins/ 一键派生新业务项目的生成器（零第三方依赖）。
+"""从 template/ 与可选 plugins/ 一键派生新业务项目的生成器（纯标准库）。
 
-用法示例：
-    awkit init --dest ../my_proj --name my_proj
-    awkit init --dest ../my_proj --name my_proj --plugins none
-    awkit init --dest ../my_proj --name my_proj --plugins sci-compute,report-cn --title "科研报告项目"
-    awkit init --dest ../my_proj --name my_proj --plugins ./my-local-plugin --bridges claude
+架构与阶段流水线（通过 `_InitContext` 顺序串联，避免隐式共享状态）：
+1. 参数校验与环境探测（`--no-docker` 与 `--devcontainer` 互斥、插件 ID/字体/UID 探测）；
+2. `--dry-run` 预演短路；
+3. 可选归档非空目标目录（`--archive-existing` -> `legacy/`）；
+4. 拷贝 `template/` 骨架（`--no-docker` 跳过 `.docker/`）与第三方本地插件；
+5. 占位符渲染并断言零残留（`LEFTOVER_RE`）；
+6. 写入初始 `decisions.md`、`manifest.json`（schema v3）并执行 `sync_project_plugins`；
+7. 可选 `--git` 初始化仓库、设置 `core.quotepath false` 并安装 `pre-commit`；
+8. 输出面向当前模式与镜像状态的后续指引。
 """
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import re
 import shutil
@@ -18,6 +23,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from . import common, docker_images, plugins
 from .common import (
@@ -127,52 +133,64 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     return ap
 
 
-def main(
-    argv: list[str] | None = None,
-    *,
-    prog: str | None = None,
-    configure_io: bool = True,
-    skip_log_render: bool = False,
-) -> int:
-    if configure_io:
-        configure_stdio()
-    ap = build_parser(prog=prog)
-    args = ap.parse_args(argv)
+@dataclass
+class _InitContext:
+    """经前置校验的派生项目上下文，供初始化流水线各阶段共享。"""
 
+    dest_resolved: Path
+    template_dir: Path
+    name: str
+    title: str
+    desc: str
+    docker_enabled: bool
+    bridges: list[str]
+    selected_entries: list[tuple[str, Path, dict[str, Any], str]]
+    selected_ids: list[str]
+    tpl_version: str
+    kit_commit: str
+    kit_source: str
+    base_image: str
+    box_base_img: str
+    needs_host_fonts: bool
+    today: str
+    now_ts: str
+    existing_entries: list[Path]
+    planned_archive_name: str
+    has_changelog: bool
+    preview_tags: dict[str, str]
+    uid_gid: tuple[int, int]
+    detected_fonts: str
+
+
+def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
+    """校验命令行参数、插件契约与目标路径，构造初始化上下文；失败时打印 [FAIL] 并返回 None。"""
     builtin_plugins = plugins.discover_builtin_plugins()
 
     if not args.dest or not args.name:
         print("[FAIL] 必须提供 --dest 与 --name（查看可用插件请运行 `awkit plugin list`）", file=sys.stderr)
-        return 1
+        return None
     if not NAME_RE.match(args.name):
         print(f"[FAIL] 非法 --name {args.name!r}（须以小写字母或数字开头，仅含 a-z/0-9/_/-）", file=sys.stderr)
-        return 1
+        return None
     if not DIR_NAME_RE.match(args.archive_dir) or args.archive_dir == ".git":
         print(f"[FAIL] 非法 --archive-dir {args.archive_dir!r}（须为有效子目录名且不能为 .git）", file=sys.stderr)
-        return 1
+        return None
     if args.no_docker and args.devcontainer:
         print("[FAIL] --devcontainer 依赖 Docker 容器编排，不能与 --no-docker 同时使用", file=sys.stderr)
-        return 1
-
-    docker_enabled = not args.no_docker
+        return None
 
     template_dir = common.TEMPLATE_DIR
     repo_root = common.REPO_ROOT
     if not template_dir.is_dir():
         print(f"[FAIL] 未找到模板目录: {template_dir}", file=sys.stderr)
-        return 1
+        return None
 
     try:
         bridges = parse_bridges(args.bridges)
-    except ValueError as exc:
-        print(f"[FAIL] {exc}", file=sys.stderr)
-        return 1
-
-    try:
         selected_entries = resolve_plugin_specs(args.plugins, builtin_plugins)
     except ValueError as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
-        return 1
+        return None
 
     tpl_version = common.parse_kit_version()
     plugin_errs: list[str] = []
@@ -183,7 +201,7 @@ def main(
     if plugin_errs:
         for e in plugin_errs:
             print(f"[FAIL] {e}", file=sys.stderr)
-        return 1
+        return None
 
     seed_top_levels: set[str] = set()
     for _, _, pdata, _ in selected_entries:
@@ -201,18 +219,7 @@ def main(
     )
     if args.archive_dir.lower() in {n.lower() for n in reserved_archive_names}:
         print(f"[FAIL] --archive-dir {args.archive_dir!r} 与模板保留目录重名，请更换其他名称", file=sys.stderr)
-        return 1
-
-    kit_commit = common.get_kit_commit()
-    kit_source = common.get_kit_source()
-    base_image = common.parse_base_image()
-    selected_plugins_map = {pid: (pdir, pdata) for pid, pdir, pdata, _ in selected_entries}
-    box_base_img = plugins.expected_box_base_image(selected_plugins_map, base_image)
-    needs_host_fonts = any(
-        bool((pdata.get("contributions", {}) or {}).get("docker", {}).get("needs_host_fonts"))
-        for _, _, pdata, _ in selected_entries
-    )
-    selected_ids = [pid for pid, _, _, _ in selected_entries]
+        return None
 
     repo_resolved = repo_root.resolve()
     dest_resolved = args.dest.resolve()
@@ -223,29 +230,16 @@ def main(
         or dest_resolved.parent == dest_resolved
     ):
         print(f"[FAIL] 目标路径不得位于模板仓库内或包含模板仓库: {dest_resolved}", file=sys.stderr)
-        return 1
+        return None
     if dest_resolved.exists() and not dest_resolved.is_dir():
         print(f"[FAIL] 目标路径是已存在的文件，无法初始化: {dest_resolved}", file=sys.stderr)
-        return 1
+        return None
 
-    title = args.title or args.name
-    now_bj = datetime.now(BJ_TZ)
-    today = now_bj.strftime("%Y-%m-%d")
-    now_ts = now_bj.strftime("%Y-%m-%d %H:%M")
-
-    existing_entries: list[Path] = []
-    planned_archive_name = ""
-    if dest_resolved.is_dir():
-        existing_entries = [p for p in sorted(dest_resolved.iterdir()) if p.name != ".git"]
-        if existing_entries:
-            planned_archive_name = args.archive_dir
-            if (dest_resolved / planned_archive_name).exists():
-                planned_archive_name = f"{args.archive_dir}_{now_bj.strftime('%Y%m%d-%H%M%S')}"
-
+    selected_ids = [pid for pid, _, _, _ in selected_entries]
     has_changelog = "changelog" in selected_ids
     if args.tags and not has_changelog:
         print("[FAIL] --tags 仅在启用 changelog 插件时可用（请追加 --plugins changelog）", file=sys.stderr)
-        return 1
+        return None
 
     preview_tags: dict[str, str] = {}
     if has_changelog:
@@ -264,91 +258,130 @@ def main(
                 preview_tags = _parse_tags(args.tags, preview_tags)
             except ValueError as exc:
                 print(f"[FAIL] {exc}", file=sys.stderr)
-                return 1
+                return None
 
-    uid_gid = detect_host_uid_gid()
-    detected_fonts = detect_host_fonts_dir() if needs_host_fonts else ""
-
-    if args.dry_run:
-        print(f"[DRY-RUN] 预演派生新项目 -> {dest_resolved}")
+    base_image = common.parse_base_image()
+    selected_plugins_map = {pid: (pdir, pdata) for pid, pdir, pdata, _ in selected_entries}
+    box_base_img = plugins.expected_box_base_image(selected_plugins_map, base_image)
+    needs_host_fonts = any(
+        bool((pdata.get("contributions", {}) or {}).get("docker", {}).get("needs_host_fonts"))
+        for _, _, pdata, _ in selected_entries
+    )
+    now_bj = datetime.now(BJ_TZ)
+    existing_entries: list[Path] = []
+    planned_archive_name = ""
+    if dest_resolved.is_dir():
+        existing_entries = [p for p in sorted(dest_resolved.iterdir()) if p.name != ".git"]
         if existing_entries:
-            print(f"  - 存档原有 {len(existing_entries)} 项内容 -> {planned_archive_name}/（根目录 .git/ 将保留）")
-        if docker_enabled:
-            print("  - 运行模式: Docker 容器沙箱 (box)")
-            img_summary = (
-                f"底座基础镜像 {base_image}, box 镜像 {box_base_img}"
-                if box_base_img != base_image
-                else f"基础镜像 {base_image}"
-            )
-            print(f"  - 复制底座 {template_dir} (v{tpl_version}, {img_summary}) -> {dest_resolved}")
-        else:
-            print("  - 运行模式: 本机虚拟环境 (--no-docker，不生成 .docker/)")
-            print(f"  - 复制底座 {template_dir} (v{tpl_version}, 跳过 .docker/) -> {dest_resolved}")
-        plug_disp = [f"{pid} ({src_kind})" for pid, _, _, src_kind in selected_entries] or ["(无)"]
-        print(f"  - 插件: {plug_disp}")
-        print(f"  - 工具桥接文件: {bridges or ['(不生成)']}")
-        if args.devcontainer:
-            print(f"  - 生成 Dev Container 桥接: {DEVCONTAINER_REL}")
-        print(f"  - 创建标准目录: {', '.join(STANDARD_DIRS)}")
-        print(f"  - 生成受管清单: {MANIFEST_REL}")
-        if docker_enabled:
-            print(f"  - 生成自解释本机环境配置: {DOCKER_ENV_REL}")
-            if needs_host_fonts and detected_fonts:
-                print(f"  - 探测宿主机字体目录: {detected_fonts} -> {DOCKER_ENV_REL}")
-            if uid_gid != (0, 0):
-                print(f"  - 探测宿主机 UID/GID: {uid_gid[0]}:{uid_gid[1]} -> {DOCKER_ENV_REL}")
-        if has_changelog:
-            print(f"  - 日志 tags: {list(preview_tags)}")
-        if args.git:
-            print("  - 初始化 Git 仓库并安装 pre-commit 治理门禁钩子")
-        return 0
+            planned_archive_name = args.archive_dir
+            if (dest_resolved / planned_archive_name).exists():
+                planned_archive_name = f"{args.archive_dir}_{now_bj.strftime('%Y%m%d-%H%M%S')}"
 
-    archive_name_used = ""
-    archived_count = 0
-    if existing_entries:
-        if not args.archive_existing:
-            print(f"[WARN] 目标目录已存在（含 {len(existing_entries)} 项原有内容，.git/ 将保留在根目录）: {dest_resolved}")
-            try:
-                ans = input(f"是否将原有内容存档至 {planned_archive_name}/ 并初始化模板？[y/N]: ")
-            except EOFError:
-                print("[CANCEL] 已取消初始化（检测到无交互输入）；如确认需要存档原目录，请追加 --archive-existing 参数重新运行。")
-                return 1
-            except KeyboardInterrupt:
-                print("\n[CANCEL] 已取消初始化，原目录未做任何改动。")
-                return 1
-            if ans.strip().lower() not in ("y", "yes"):
-                print("[CANCEL] 已取消初始化，原目录未做任何改动。")
-                return 1
-        archive_path = dest_resolved / planned_archive_name
-        archive_path.mkdir(parents=True, exist_ok=True)
-        for item in existing_entries:
-            shutil.move(str(item), str(archive_path / item.name))
-        archive_name_used = planned_archive_name
-        archived_count = len(existing_entries)
+    return _InitContext(
+        dest_resolved=dest_resolved,
+        template_dir=template_dir,
+        name=args.name,
+        title=args.title or args.name,
+        desc=args.desc,
+        docker_enabled=not args.no_docker,
+        bridges=bridges,
+        selected_entries=selected_entries,
+        selected_ids=selected_ids,
+        tpl_version=tpl_version,
+        kit_commit=common.get_kit_commit(),
+        kit_source=common.get_kit_source(),
+        base_image=base_image,
+        box_base_img=box_base_img,
+        needs_host_fonts=needs_host_fonts,
+        today=now_bj.strftime("%Y-%m-%d"),
+        now_ts=now_bj.strftime("%Y-%m-%d %H:%M"),
+        existing_entries=existing_entries,
+        planned_archive_name=planned_archive_name,
+        has_changelog=has_changelog,
+        preview_tags=preview_tags,
+        uid_gid=detect_host_uid_gid(),
+        detected_fonts=detect_host_fonts_dir() if needs_host_fonts else "",
+    )
 
+
+def _print_dry_run_plan(ctx: _InitContext, args: argparse.Namespace) -> int:
+    print(f"[DRY-RUN] 预演派生新项目 -> {ctx.dest_resolved}")
+    if ctx.existing_entries:
+        print(f"  - 存档原有 {len(ctx.existing_entries)} 项内容 -> {ctx.planned_archive_name}/（根目录 .git/ 将保留）")
+    if ctx.docker_enabled:
+        print("  - 运行模式: Docker 容器沙箱 (box)")
+        img_summary = (
+            f"底座基础镜像 {ctx.base_image}, box 镜像 {ctx.box_base_img}"
+            if ctx.box_base_img != ctx.base_image
+            else f"基础镜像 {ctx.base_image}"
+        )
+        print(f"  - 复制底座 {ctx.template_dir} (v{ctx.tpl_version}, {img_summary}) -> {ctx.dest_resolved}")
+    else:
+        print("  - 运行模式: 本机虚拟环境 (--no-docker，不生成 .docker/)")
+        print(f"  - 复制底座 {ctx.template_dir} (v{ctx.tpl_version}, 跳过 .docker/) -> {ctx.dest_resolved}")
+    plug_disp = [f"{pid} ({src_kind})" for pid, _, _, src_kind in ctx.selected_entries] or ["(无)"]
+    print(f"  - 插件: {plug_disp}")
+    print(f"  - 工具桥接文件: {ctx.bridges or ['(不生成)']}")
+    if args.devcontainer:
+        print(f"  - 生成 Dev Container 桥接: {DEVCONTAINER_REL}")
+    print(f"  - 创建标准目录: {', '.join(STANDARD_DIRS)}")
+    print(f"  - 生成受管清单: {MANIFEST_REL}")
+    if ctx.docker_enabled:
+        print(f"  - 生成自解释本机环境配置: {DOCKER_ENV_REL}")
+        if ctx.needs_host_fonts and ctx.detected_fonts:
+            print(f"  - 探测宿主机字体目录: {ctx.detected_fonts} -> {DOCKER_ENV_REL}")
+        if ctx.uid_gid != (0, 0):
+            print(f"  - 探测宿主机 UID/GID: {ctx.uid_gid[0]}:{ctx.uid_gid[1]} -> {DOCKER_ENV_REL}")
+    if ctx.has_changelog:
+        print(f"  - 日志 tags: {list(ctx.preview_tags)}")
+    if args.git:
+        print("  - 初始化 Git 仓库并安装 pre-commit 治理门禁钩子")
+    return 0
+
+
+def _archive_existing_contents(ctx: _InitContext, archive_existing: bool) -> tuple[str, int] | None:
+    """处理非空目标目录的交互确认与归档；用户取消时返回 None。"""
+    if not ctx.existing_entries:
+        return "", 0
+    if not archive_existing:
+        print(f"[WARN] 目标目录已存在（含 {len(ctx.existing_entries)} 项原有内容，.git/ 将保留在根目录）: {ctx.dest_resolved}")
+        try:
+            ans = input(f"是否将原有内容存档至 {ctx.planned_archive_name}/ 并初始化模板？[y/N]: ")
+        except EOFError:
+            print("[CANCEL] 已取消初始化（检测到无交互输入）；如确认需要存档原目录，请追加 --archive-existing 参数重新运行。")
+            return None
+        except KeyboardInterrupt:
+            print("\n[CANCEL] 已取消初始化，原目录未做任何改动。")
+            return None
+        if ans.strip().lower() not in ("y", "yes"):
+            print("[CANCEL] 已取消初始化，原目录未做任何改动。")
+            return None
+    archive_path = ctx.dest_resolved / ctx.planned_archive_name
+    archive_path.mkdir(parents=True, exist_ok=True)
+    for item in ctx.existing_entries:
+        shutil.move(str(item), str(archive_path / item.name))
+    return ctx.planned_archive_name, len(ctx.existing_entries)
+
+
+def _copy_template_and_plugins(ctx: _InitContext) -> None:
+    """复制模板底座、标准业务目录，并写入混合模式插件配置。"""
     copy_ignore = (
         shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
-        if docker_enabled
+        if ctx.docker_enabled
         else shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".docker")
     )
-    shutil.copytree(
-        template_dir,
-        dest_resolved,
-        dirs_exist_ok=True,
-        ignore=copy_ignore,
-    )
+    shutil.copytree(ctx.template_dir, ctx.dest_resolved, dirs_exist_ok=True, ignore=copy_ignore)
     for rel_dir in STANDARD_DIRS:
-        (dest_resolved / rel_dir).mkdir(parents=True, exist_ok=True)
+        (ctx.dest_resolved / rel_dir).mkdir(parents=True, exist_ok=True)
     for rel_dir in GITKEEP_DIRS:
-        gk = dest_resolved / rel_dir / ".gitkeep"
+        gk = ctx.dest_resolved / rel_dir / ".gitkeep"
         if not gk.exists():
             gk.write_text("", encoding="utf-8")
 
-    # 混合模式插件配置：内置插件写入 .awkit/config.json 的 enabled_plugins，仅本地自定义插件拷贝至 .awkit/plugins/<id>/
-    builtin_selected_ids = [pid for pid, _, _, src_kind in selected_entries if src_kind == "builtin"]
-    for pid, pdir, _pdata, src_kind in selected_entries:
+    builtin_selected_ids = [pid for pid, _, _, src_kind in ctx.selected_entries if src_kind == "builtin"]
+    for pid, pdir, _pdata, src_kind in ctx.selected_entries:
         if src_kind == "local":
-            dst_pdir = dest_resolved / PROJECT_PLUGINS_REL / pid
+            dst_pdir = ctx.dest_resolved / PROJECT_PLUGINS_REL / pid
             if dst_pdir.exists():
                 shutil.rmtree(dst_pdir)
             shutil.copytree(
@@ -356,15 +389,18 @@ def main(
                 dst_pdir,
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
             )
-    proj_cfg = read_project_config(dest_resolved)
+    proj_cfg = read_project_config(ctx.dest_resolved)
     proj_cfg["enabled_plugins"] = builtin_selected_ids
-    write_project_config(dest_resolved, proj_cfg)
+    write_project_config(ctx.dest_resolved, proj_cfg)
 
-    readme_path = dest_resolved / "README.md"
+
+def _render_workspace_placeholders(ctx: _InitContext, archive_name_used: str) -> bool:
+    """按运行模式与归档状态调整 README.md，并全量替换模板占位符。"""
+    readme_path = ctx.dest_resolved / "README.md"
     if readme_path.is_file():
         readme_txt = readme_path.read_text(encoding="utf-8")
         readme_changed = False
-        if not docker_enabled:
+        if not ctx.docker_enabled:
             host_readme_updates = (
                 (
                     r"^(- \*\*最近完成与验证结论\*\*：).*$",
@@ -383,7 +419,7 @@ def main(
         if archive_name_used:
             focus_task_txt = (
                 f"启动容器，将 `{archive_name_used}/` 中的原有文件按 AGENTS.md B2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
-                if docker_enabled
+                if ctx.docker_enabled
                 else f"在项目独立虚拟环境中将 `{archive_name_used}/` 中的原有文件按 AGENTS.md B2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
             )
             new_txt = re.sub(
@@ -400,18 +436,17 @@ def main(
             readme_path.write_text(readme_txt, encoding="utf-8", newline="\n")
 
     replacements = {
-        "{{PROJECT_NAME}}": args.name,
-        "{{PROJECT_TITLE}}": title,
-        "{{PROJECT_DESC}}": args.desc,
-        "{{INIT_DATE}}": today,
-        "{{KIT_VERSION}}": tpl_version,
+        "{{PROJECT_NAME}}": ctx.name,
+        "{{PROJECT_TITLE}}": ctx.title,
+        "{{PROJECT_DESC}}": ctx.desc,
+        "{{INIT_DATE}}": ctx.today,
+        "{{KIT_VERSION}}": ctx.tpl_version,
     }
-
     leftovers: list[str] = []
-    for fp in dest_resolved.rglob("*"):
+    for fp in ctx.dest_resolved.rglob("*"):
         if not fp.is_file():
             continue
-        rel_parts = fp.relative_to(dest_resolved).parts
+        rel_parts = fp.relative_to(ctx.dest_resolved).parts
         if (
             ".git" in rel_parts
             or "/".join(rel_parts[:2]) == PROJECT_PLUGINS_REL
@@ -426,151 +461,137 @@ def main(
         fp.write_text(txt, encoding="utf-8", newline="\n")
         hits = LEFTOVER_RE.findall(txt)
         if hits:
-            leftovers.append(f"{fp.relative_to(dest_resolved)}: {sorted(set(hits))}")
+            leftovers.append(f"{fp.relative_to(ctx.dest_resolved)}: {sorted(set(hits))}")
 
     if leftovers:
         print(f"[FAIL] 存在未替换的模板占位符: {leftovers}", file=sys.stderr)
-        return 1
+        return False
+    return True
 
-    # Docker 模式下生成带完整顶部说明的自解释 .docker/.env（保留人类配置区并写入宿主机探测项）
-    if docker_enabled:
-        write_docker_env(
-            dest_resolved,
-            fonts_dir=detected_fonts if (needs_host_fonts and detected_fonts) else None,
-            uid_gid=uid_gid if uid_gid != (0, 0) else None,
-        )
 
-    # 统一执行插件宿主同步（.docker/ 依赖与 compose 编排、缺失 workspace_seeds、log_tags、.docker/.env 幂等校验）
-    sync_res = sync_project_plugins(dest_resolved, sync_skills=args.skills)
-    if sync_res["errors"]:
-        for err in sync_res["errors"]:
-            print(f"[FAIL] 插件同步校验失败: {err}", file=sys.stderr)
-        return 1
-
-    written_bridges = write_bridge_files(dest_resolved, bridges)
-    written_devcontainer = write_devcontainer_file(dest_resolved, title) if args.devcontainer else None
-
-    plugins_desc = ", ".join(selected_ids) if selected_ids else "无（纯净通用底座）"
+def _write_initial_decisions_and_changelog(
+    ctx: _InitContext,
+    tags_raw: str | None,
+    archive_name_used: str,
+    archived_count: int,
+    skip_log_render: bool,
+) -> bool:
+    """写入初始 D001 决策记录，并在启用 changelog 时初始化事件底账与视图。"""
+    plugins_desc = ", ".join(ctx.selected_ids) if ctx.selected_ids else "无（纯净通用底座）"
     box_img_desc = (
-        f"底座镜像 `{base_image}`、`box` 使用 `{box_base_img}`"
-        if box_base_img != base_image
-        else f"基础镜像 `{base_image}`"
+        f"底座镜像 `{ctx.base_image}`、`box` 使用 `{ctx.box_base_img}`"
+        if ctx.box_base_img != ctx.base_image
+        else f"基础镜像 `{ctx.base_image}`"
     )
     archive_note = f"；原有 {archived_count} 项内容已存档至 `{archive_name_used}/`" if archive_name_used else ""
-    if docker_enabled:
+    if ctx.docker_enabled:
         d001_decision = (
-            f"基于模板 v{tpl_version}（{box_img_desc}，插件：{plugins_desc}）初始化 `{args.name}`，"
+            f"基于模板 v{ctx.tpl_version}（{box_img_desc}，插件：{plugins_desc}）初始化 `{ctx.name}`，"
             f"采用原生 Docker Compose（`{COMPOSE_REL}` 服务 `box`）与 `AGENTS.md` + `.awkit/` + `docs/dev/` 协作体系{archive_note}。"
         )
     else:
         d001_decision = (
-            f"基于模板 v{tpl_version}（本机无容器模式，插件：{plugins_desc}）初始化 `{args.name}`，"
+            f"基于模板 v{ctx.tpl_version}（本机无容器模式，插件：{plugins_desc}）初始化 `{ctx.name}`，"
             f"采用独立虚拟环境与 `AGENTS.md` + `.awkit/` + `docs/dev/` 协作体系{archive_note}。"
         )
     decisions_txt = (
         "# 关键决策记录\n\n"
         "> 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。\n\n"
         "## D001\n\n"
-        f"- **日期**：{today}\n"
+        f"- **日期**：{ctx.today}\n"
         f"- **决策**：{d001_decision}\n"
         "- **原因**：隔离运行环境、固化依赖并保障多 AI 协作交接与插件扩展一致性。\n"
     )
-    decisions_file = dest_resolved / DECISIONS_REL
+    decisions_file = ctx.dest_resolved / DECISIONS_REL
     decisions_file.parent.mkdir(parents=True, exist_ok=True)
     decisions_file.write_text(decisions_txt, encoding="utf-8", newline="\n")
 
-    schema_dst = dest_resolved / ".awkit" / "log_schema.json"
-    if has_changelog and schema_dst.is_file():
-        schema = json.loads(schema_dst.read_text(encoding="utf-8-sig"))
-        schema_tags = schema.setdefault("tags", {})
-        for _, _, pdata, _ in selected_entries:
-            schema_tags.update((pdata.get("contributions", {}) or {}).get("log_tags") or {})
-        if args.tags:
-            schema["tags"] = _parse_tags(args.tags, schema_tags)
-        schema_dst.write_text(
-            json.dumps(schema, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+    schema_dst = ctx.dest_resolved / ".awkit" / "log_schema.json"
+    if not (ctx.has_changelog and schema_dst.is_file()):
+        return True
 
-        allowed_tags = list(schema.get("tags", {}))
-        init_tags = [t for t in ("docs", "env") if t in allowed_tags][:2]
-        if not init_tags:
-            init_tags = allowed_tags[:1]
-        ev_summary = f"基于模板 v{tpl_version} 初始化 {args.name}（plugins: {','.join(selected_ids) or 'none'}）"
-        if archive_name_used:
-            ev_summary = f"基于模板 v{tpl_version} 接管初始化 {args.name}（旧内容已存档至 {archive_name_used}/）"
-        if len(ev_summary) > 100:
-            ev_summary = ev_summary[:97] + "..."
-        init_event = {
-            "ts": now_ts,
-            "level": "M",
-            "action": "feat",
-            "tags": init_tags,
-            "tool": "create_project",
-            "summary": ev_summary,
-            "refs": ["D001"],
-        }
-        (dest_resolved / ".awkit" / "events.jsonl").write_text(
-            json.dumps(init_event, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+    schema = json.loads(schema_dst.read_text(encoding="utf-8-sig"))
+    schema_tags = schema.setdefault("tags", {})
+    for _, _, pdata, _ in ctx.selected_entries:
+        schema_tags.update((pdata.get("contributions", {}) or {}).get("log_tags") or {})
+    if tags_raw:
+        schema["tags"] = _parse_tags(tags_raw, schema_tags)
+    schema_dst.write_text(json.dumps(schema, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
-        if not skip_log_render:
-            rc_render = plugins.run_plugin_tool(dest_resolved, "changelog", "log_tool", ["render"])
-            if rc_render != 0:
-                print("[FAIL] 渲染初始 docs/dev/changelog.md 失败", file=sys.stderr)
-                return 1
-
-    manifest = common.build_manifest(
-        dest=dest_resolved,
-        kit_version=tpl_version,
-        kit_commit=kit_commit,
-        project_name=args.name,
-        project_title=title,
-        project_desc=args.desc,
-        base_image=base_image if docker_enabled else "",
-        enabled_plugins=selected_ids,
-        bridges=bridges,
-        devcontainer=args.devcontainer,
-        applied_migrations=all_migration_ids(),
-        kit_source=kit_source or None,
-        docker=docker_enabled,
+    allowed_tags = list(schema.get("tags", {}))
+    init_tags = [t for t in ("docs", "env") if t in allowed_tags][:2] or allowed_tags[:1]
+    ev_summary = (
+        f"基于模板 v{ctx.tpl_version} 接管初始化 {ctx.name}（旧内容已存档至 {archive_name_used}/）"
+        if archive_name_used
+        else f"基于模板 v{ctx.tpl_version} 初始化 {ctx.name}（plugins: {','.join(ctx.selected_ids) or 'none'}）"
     )
-    common.write_manifest(dest_resolved, manifest)
+    if len(ev_summary) > 100:
+        ev_summary = ev_summary[:97] + "..."
+    init_event = {
+        "ts": ctx.now_ts,
+        "level": "M",
+        "action": "feat",
+        "tags": init_tags,
+        "tool": "create_project",
+        "summary": ev_summary,
+        "refs": ["D001"],
+    }
+    (ctx.dest_resolved / ".awkit" / "events.jsonl").write_text(
+        json.dumps(init_event, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    if not skip_log_render:
+        rc_render = plugins.run_plugin_tool(ctx.dest_resolved, "changelog", "log_tool", ["render"])
+        if rc_render != 0:
+            print("[FAIL] 渲染初始 docs/dev/changelog.md 失败", file=sys.stderr)
+            return False
+    return True
 
-    print(f"[OK] 新项目已生成 (模板 v{tpl_version}, plugins={selected_ids or ['none']}): {dest_resolved}")
+
+def _init_git_repo_and_hooks(dest_resolved: Path) -> None:
+    if not (dest_resolved / ".git").exists():
+        git_res = subprocess.run(
+            ["git", "init"],
+            cwd=str(dest_resolved),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if git_res.returncode == 0:
+            print(f"[OK] 已初始化 Git 仓库: {dest_resolved / '.git'}")
+        else:
+            print(f"[WARN] git init 失败: {(git_res.stderr or git_res.stdout).strip()}", file=sys.stderr)
+    if (dest_resolved / ".git").exists():
+        from . import hook_bus
+
+        hook_bus.install_git_pre_commit_hook(dest_resolved)
+
+
+def _print_post_init_guidance(
+    ctx: _InitContext,
+    args: argparse.Namespace,
+    written_bridges: list[str],
+    written_devcontainer: Path | None,
+    archive_name_used: str,
+    archived_count: int,
+) -> int:
+    print(f"[OK] 新项目已生成 (模板 v{ctx.tpl_version}, plugins={ctx.selected_ids or ['none']}): {ctx.dest_resolved}")
     if args.git:
-        if not (dest_resolved / ".git").exists():
-            git_res = subprocess.run(
-                ["git", "init"],
-                cwd=str(dest_resolved),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-            if git_res.returncode == 0:
-                print(f"[OK] 已初始化 Git 仓库: {dest_resolved / '.git'}")
-            else:
-                print(f"[WARN] git init 失败: {(git_res.stderr or git_res.stdout).strip()}", file=sys.stderr)
-        if (dest_resolved / ".git").exists():
-            from . import hook_bus
-
-            hook_bus.install_git_pre_commit_hook(dest_resolved)
-    if not docker_enabled:
+        _init_git_repo_and_hooks(ctx.dest_resolved)
+    if not ctx.docker_enabled:
         print("[INFO] 运行模式: 本机虚拟环境 (--no-docker，未生成 .docker/)")
     if written_bridges:
         print(f"[INFO] 已生成工具桥接文件: {written_bridges}")
     if written_devcontainer:
         print(f"[INFO] 已生成 Dev Container 桥接: {DEVCONTAINER_REL}")
     if archive_name_used:
-        print(f"[INFO] 原目录 {archived_count} 项内容已原封不动存档至: {dest_resolved / archive_name_used}")
+        print(f"[INFO] 原目录 {archived_count} 项内容已原封不动存档至: {ctx.dest_resolved / archive_name_used}")
         dep_migrate_line = (
             "2. 提取原有环境依赖至 .docker/requirements.txt 或 .docker/apt-packages.txt；\n"
-            if docker_enabled
+            if ctx.docker_enabled
             else "2. 提取原有环境依赖至项目独立虚拟环境（如 requirements.txt / pyproject.toml）；\n"
         )
         print(
@@ -585,13 +606,13 @@ def main(
             f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
             "------------------------------------------------------------"
         )
-    if not docker_enabled:
+    if not ctx.docker_enabled:
         host_steps: list[str] = [
-            f"  1) 进入项目并运行基线体检：cd {dest_resolved} && awkit brief && awkit lint",
+            f"  1) 进入项目并运行基线体检：cd {ctx.dest_resolved} && awkit brief && awkit lint",
         ]
         dep_plugins: list[str] = []
         container_toolchain_plugins: list[str] = []
-        for pid, _, pdata, _src_kind in selected_entries:
+        for pid, _, pdata, _src_kind in ctx.selected_entries:
             docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
             if not isinstance(docker_cfg, dict):
                 continue
@@ -613,7 +634,7 @@ def main(
                 "如需启用其完整容器工具链，可随时执行：awkit upgrade --dest . --docker"
             )
             step_idx += 1
-        if "remote-docker" in selected_ids:
+        if "remote-docker" in ctx.selected_ids:
             host_steps.append(
                 f"  {step_idx}) 已选插件 remote-docker：如需本机 .docker/compose.yml 与 .docker/.env 配合远程编排，"
                 "可执行：awkit upgrade --dest . --docker"
@@ -621,33 +642,102 @@ def main(
             step_idx += 1
         print("\n后续步骤（本机无容器模式，建议在项目独立虚拟环境中运行业务代码）：\n" + "\n".join(host_steps))
         return 0
+
     if args.build_image:
-        rc_img = docker_images.cmd_build_image(dest=dest_resolved, targets=[])
+        rc_img = docker_images.cmd_build_image(dest=ctx.dest_resolved, targets=[])
         if rc_img != 0:
             return rc_img
 
     compose_cmd = f"docker compose -f {COMPOSE_REL}"
-    registry = docker_images.collect_base_images(dest_resolved)
-    required_specs = docker_images.required_images_for_project(dest_resolved, registry)
+    registry = docker_images.collect_base_images(ctx.dest_resolved)
+    required_specs = docker_images.required_images_for_project(ctx.dest_resolved, registry)
     missing_imgs = [
         spec.name for spec in required_specs
         if docker_images.docker_image_exists(spec.image) is False
     ]
     if not missing_imgs:
         steps = [
-            f"  1) 启动容器：cd {dest_resolved} && {compose_cmd} up -d --build",
+            f"  1) 启动容器：cd {ctx.dest_resolved} && {compose_cmd} up -d --build",
             f"  2) 运行基线体检：awkit brief && {compose_cmd} exec box awkit lint",
         ]
-        print(f"\n后续步骤（本机已有 {box_base_img}）：\n" + "\n".join(steps))
+        print(f"\n后续步骤（本机已有 {ctx.box_base_img}）：\n" + "\n".join(steps))
     else:
         targets = " ".join(missing_imgs)
         print(
             "\n后续步骤：\n"
-            f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {dest_resolved} && awkit docker build {targets} --dest .\n"
+            f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {ctx.dest_resolved} && awkit docker build {targets} --dest .\n"
             f"  2) 启动统一工作容器 box：{compose_cmd} up -d --build\n"
             f"  3) 运行基线体检：awkit brief && {compose_cmd} exec box awkit lint"
         )
     return 0
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    prog: str | None = None,
+    configure_io: bool = True,
+    skip_log_render: bool = False,
+) -> int:
+    if configure_io:
+        configure_stdio()
+    args = build_parser(prog=prog).parse_args(argv)
+
+    ctx = _resolve_and_validate_init(args)
+    if ctx is None:
+        return 1
+    if args.dry_run:
+        return _print_dry_run_plan(ctx, args)
+
+    archived = _archive_existing_contents(ctx, args.archive_existing)
+    if archived is None:
+        return 1
+    archive_name_used, archived_count = archived
+
+    _copy_template_and_plugins(ctx)
+    if not _render_workspace_placeholders(ctx, archive_name_used):
+        return 1
+
+    if ctx.docker_enabled:
+        write_docker_env(
+            ctx.dest_resolved,
+            fonts_dir=ctx.detected_fonts if (ctx.needs_host_fonts and ctx.detected_fonts) else None,
+            uid_gid=ctx.uid_gid if ctx.uid_gid != (0, 0) else None,
+        )
+
+    sync_res = sync_project_plugins(ctx.dest_resolved, sync_skills=args.skills)
+    if sync_res["errors"]:
+        for err in sync_res["errors"]:
+            print(f"[FAIL] 插件同步校验失败: {err}", file=sys.stderr)
+        return 1
+
+    written_bridges = write_bridge_files(ctx.dest_resolved, ctx.bridges)
+    written_devcontainer = write_devcontainer_file(ctx.dest_resolved, ctx.title) if args.devcontainer else None
+
+    if not _write_initial_decisions_and_changelog(
+        ctx, args.tags, archive_name_used, archived_count, skip_log_render
+    ):
+        return 1
+
+    manifest = common.build_manifest(
+        dest=ctx.dest_resolved,
+        kit_version=ctx.tpl_version,
+        kit_commit=ctx.kit_commit,
+        project_name=ctx.name,
+        project_title=ctx.title,
+        project_desc=ctx.desc,
+        base_image=ctx.base_image if ctx.docker_enabled else "",
+        enabled_plugins=ctx.selected_ids,
+        bridges=ctx.bridges,
+        devcontainer=args.devcontainer,
+        applied_migrations=all_migration_ids(),
+        kit_source=ctx.kit_source or None,
+        docker=ctx.docker_enabled,
+    )
+    common.write_manifest(ctx.dest_resolved, manifest)
+    return _print_post_init_guidance(
+        ctx, args, written_bridges, written_devcontainer, archive_name_used, archived_count
+    )
 
 
 if __name__ == "__main__":

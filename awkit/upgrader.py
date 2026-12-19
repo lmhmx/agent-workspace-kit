@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""将已有派生项目安全升级至当前模板基线或接管无清单的存量项目（Plan-Apply 单一真源，零第三方依赖）。
+"""Plan-Apply 单一真源升级引擎（纯标准库，配合 `upgrade_support.py` 与 `migrations.py`）。
 
-用法示例：
-    awkit upgrade --dest ../my_proj --dry-run
-    awkit upgrade --dest ../my_proj --diff
-    awkit upgrade --dest ../my_proj --check
-    awkit upgrade --dest ../legacy_proj --adopt
+核心设计不变量：
+- 纯内存规划：`plan_upgrade()` 在内存中渲染最新 `template/`，分 4 个子阶段（Part B 三方比对、
+  受管文件与 `--docker/--no-docker` 模式切换、退役文件清理、Dockerfile 底座对齐）生成唯一
+  `UpgradePlan`；`--check`、`--dry-run`、`--diff` 与 `apply_upgrade()` 共享消费，杜绝预演与实写分叉。
+- 事务安全与 fail-closed：损坏插件在规划阶段即抛 `PlanError` 阻断；本地冲突默认返回退出码 `2`
+  （需显式 `--resolve` 或 `--force`）；落盘全程由 `_RollbackGuard` 托管，异常按逆序回滚。
+- 存量接管：`--adopt` 通过 `_infer_legacy_project()` 反推无清单旧项目元数据并纳入受管体系。
 """
 from __future__ import annotations
 
@@ -178,6 +180,289 @@ def _plan_env(dest: Path, *, needs_host_fonts: bool, allow_create: bool = False)
     return EnvPlan(action="noop", content="")
 
 
+def _plan_part_b_upgrade(
+    cur_agents: str,
+    new_agents: str,
+    manifest: dict[str, Any],
+    old_resolved: dict[str, dict],
+    new_resolved: dict[str, dict],
+    *,
+    force: bool,
+    resolve: bool,
+    actions: list[str],
+    conflicts: list[str],
+) -> tuple[str, tuple[str, int, int], tuple[str, int, int] | None, str, str, str, str, Any, str | None]:
+    """规划 AGENTS.md 文首基线与 Part B 🔒 升级模式，返回计算好的哈希与模式元组。"""
+    new_pb = extract_part_b(new_agents)
+    assert new_pb is not None
+    cur_pb = extract_part_b(cur_agents)
+    expected_pb_hash = manifest.get("part_b", {}).get("sha256", "")
+    expected_sec0_hash = manifest.get("part_b", {}).get("sec0_sha256", "")
+    override_note = manifest.get("part_b", {}).get("override")
+
+    new_sec0_norm = extract_sec0_normalized(new_agents)
+    cur_sec0_norm = extract_sec0_normalized(cur_agents)
+    new_sec0_hash = sha256_text(new_sec0_norm)
+    cur_sec0_hash = sha256_text(cur_sec0_norm)
+    new_pb_hash = sha256_text(new_pb[0])
+
+    part_b_mode = "update"
+    if cur_pb is None:
+        pb_res = old_resolved.get("AGENTS.md")
+        pb_upstream_key = f"{new_sec0_hash}:{new_pb_hash}"
+        pb_merged_key = sha256_text(cur_agents)
+        if pb_res and pb_res.get("upstream_sha256") == pb_upstream_key and pb_res.get("merged_sha256") == pb_merged_key:
+            part_b_mode = "resolved_noop"
+            new_resolved["AGENTS.md"] = pb_res
+        elif resolve:
+            part_b_mode = "resolved"
+            override_note = override_note or "manual-resolve"
+            new_resolved["AGENTS.md"] = {"upstream_sha256": pb_upstream_key, "merged_sha256": pb_merged_key}
+        else:
+            part_b_mode = "conflict"
+    else:
+        cur_pb_hash = sha256_text(cur_pb[0])
+        pb_matches_new = (cur_pb_hash == new_pb_hash) and (cur_sec0_norm == new_sec0_norm)
+        pb_unmodified = (
+            bool(expected_pb_hash)
+            and (cur_pb_hash == expected_pb_hash)
+            and (not expected_sec0_hash or cur_sec0_hash == expected_sec0_hash)
+            and not override_note
+        )
+        pb_res = old_resolved.get("AGENTS.md")
+        pb_upstream_key = f"{new_sec0_hash}:{new_pb_hash}"
+        pb_merged_key = f"{cur_sec0_hash}:{cur_pb_hash}"
+        if pb_matches_new:
+            part_b_mode = "noop"
+            if force:
+                override_note = None
+        elif force or pb_unmodified:
+            part_b_mode = "update"
+            if force:
+                override_note = None
+        elif pb_res and pb_res.get("upstream_sha256") == pb_upstream_key and pb_res.get("merged_sha256") == pb_merged_key:
+            part_b_mode = "resolved_noop"
+            new_resolved["AGENTS.md"] = pb_res
+        elif resolve:
+            part_b_mode = "resolved"
+            override_note = override_note or "manual-resolve"
+            new_resolved["AGENTS.md"] = {"upstream_sha256": pb_upstream_key, "merged_sha256": pb_merged_key}
+        else:
+            part_b_mode = "conflict"
+
+    if part_b_mode == "update":
+        actions.append("更新 AGENTS.md 文首基线与 Part B 🔒（严格保留 Part A ✏️）")
+    elif part_b_mode == "resolved":
+        actions.append("确认已人工合并 AGENTS.md Part B 冲突并同步基线")
+    elif part_b_mode == "conflict":
+        conflicts.append("AGENTS.md Part B 🔒 存在本地修改或标记缺失 -> 已生成 AGENTS.md.part-b.new")
+
+    planned_part_b_new = (new_pb[0] + "\n") if part_b_mode == "conflict" else None
+    return (
+        part_b_mode,
+        new_pb,
+        cur_pb,
+        expected_pb_hash,
+        expected_sec0_hash,
+        new_pb_hash,
+        new_sec0_hash,
+        override_note,
+        planned_part_b_new,
+    )
+
+
+def _plan_managed_files_upgrade(
+    dest: Path,
+    ref_texts: dict[str, str],
+    old_managed: dict[str, str],
+    old_resolved: dict[str, dict],
+    new_resolved: dict[str, dict],
+    planned_plugins_map: dict[str, tuple[Path, dict]],
+    *,
+    use_docker: bool,
+    enable_docker_now: bool,
+    target_base_image: str,
+    force: bool,
+    resolve: bool,
+    actions: list[str],
+    conflicts: list[str],
+) -> tuple[list[tuple[str, str]], dict[str, bytes], dict[str, str], dict[str, bytes]]:
+    """对比受管文件与上游模板摘要，规划新增/覆盖/冲突/冲突已合入及容器种子文件。"""
+    managed_files = managed_files_for_project(use_docker)
+    file_plans: list[tuple[str, str]] = []
+    staged_managed_bytes: dict[str, bytes] = {}
+    staged_managed_hashes: dict[str, str] = {}
+    for rel in managed_files:
+        if rel not in ref_texts:
+            continue
+        src_txt = ref_texts[rel]
+        dst_fp = dest / rel
+        stage_h = (
+            sha256_text(common.normalize_compose_for_hash(src_txt))
+            if rel == COMPOSE_REL
+            else sha256_text(src_txt)
+        )
+        staged_managed_hashes[rel] = stage_h
+        if rel == COMPOSE_REL:
+            rendered_compose = apply_compose_plugin_blocks(
+                src_txt,
+                planned_plugins_map,
+                default_base_image=target_base_image,
+            )
+            target_bytes = rendered_compose.encode("utf-8")
+        else:
+            target_bytes = src_txt.encode("utf-8")
+
+        if not dst_fp.is_file():
+            file_plans.append((rel, "copy"))
+            staged_managed_bytes[rel] = target_bytes
+            actions.append(f"新增受管文件: {rel}")
+            continue
+        cur_h = sha256_managed_file(dst_fp, rel)
+        exp_h = old_managed.get(rel)
+        f_res = old_resolved.get(rel)
+        if cur_h == stage_h:
+            if (dest / f"{rel}.new").is_file() or exp_h != cur_h:
+                file_plans.append((rel, "synced"))
+        elif force or (exp_h and cur_h == exp_h):
+            file_plans.append((rel, "overwrite"))
+            staged_managed_bytes[rel] = target_bytes
+            actions.append(f"更新受管文件: {rel}")
+        elif f_res and f_res.get("upstream_sha256") == stage_h and f_res.get("merged_sha256") == cur_h:
+            file_plans.append((rel, "resolved_noop"))
+            new_resolved[rel] = f_res
+        elif resolve:
+            file_plans.append((rel, "resolved"))
+            new_resolved[rel] = {"upstream_sha256": stage_h, "merged_sha256": cur_h}
+            actions.append(f"确认合并冲突基线: {rel}")
+        else:
+            file_plans.append((rel, "conflict"))
+            staged_managed_bytes[rel] = target_bytes
+            conflicts.append(f"受管文件有本地改动: {rel} -> 生成 {rel}.new")
+
+    staged_docker_seeds: dict[str, bytes] = {}
+    if enable_docker_now:
+        for rel in DOCKER_SEED_FILES:
+            dst_fp = dest / rel
+            if not dst_fp.is_file() and rel in ref_texts:
+                staged_docker_seeds[rel] = ref_texts[rel].encode("utf-8")
+                actions.append(f"新增容器模板文件: {rel}")
+
+    return file_plans, staged_managed_bytes, staged_managed_hashes, staged_docker_seeds
+
+
+def _plan_retired_files_cleanup(
+    dest: Path,
+    ref_texts: dict[str, str],
+    old_managed: dict[str, str],
+    *,
+    use_docker: bool,
+    disable_docker_now: bool,
+    project_title: str,
+    force: bool,
+    actions: list[str],
+) -> list[tuple[str, str]]:
+    """规划已退役受管文件及 --no-docker 切换时未改动容器种子/配置的安全清理。"""
+    remaining_managed_set = set(managed_files_for_project(use_docker))
+    remove_plans: list[tuple[str, str]] = []
+    for rel, exp_h in old_managed.items():
+        if rel in remaining_managed_set:
+            continue
+        fp = dest / rel
+        if not fp.is_file():
+            continue
+        actual_h = sha256_managed_file(fp, rel)
+        if force or (exp_h and actual_h == exp_h):
+            remove_plans.append((rel, "delete"))
+            actions.append(f"清理已退役受管文件: {rel}")
+        else:
+            remove_plans.append((rel, "keep_modified"))
+
+    if not disable_docker_now:
+        return remove_plans
+
+    for rel in DOCKER_SEED_FILES:
+        fp = dest / rel
+        if not fp.is_file():
+            continue
+        ref_seed = ref_texts.get(rel, "")
+        cur_seed = fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        if rel in (".docker/requirements.txt", ".docker/apt-packages.txt"):
+            cur_norm = plugin_runtime.apply_dep_file_plugin_block(cur_seed, [])
+            ref_norm = plugin_runtime.apply_dep_file_plugin_block(ref_seed, [])
+        else:
+            cur_norm = cur_seed
+            ref_norm = ref_seed
+        if force or cur_norm == ref_norm:
+            remove_plans.append((rel, "delete"))
+            actions.append(f"移除默认容器种子文件: {rel}")
+        else:
+            remove_plans.append((rel, "keep_modified"))
+
+    env_fp = dest / DOCKER_ENV_REL
+    if env_fp.is_file():
+        env_keys = set(parse_env_text(env_fp.read_text(encoding="utf-8-sig")).keys())
+        if force or env_keys <= {"HOST_UID", "HOST_GID", "HOST_FONTS_DIR"}:
+            remove_plans.append((DOCKER_ENV_REL, "delete"))
+            actions.append(f"清理本机自动生成容器配置: {DOCKER_ENV_REL}")
+        else:
+            remove_plans.append((DOCKER_ENV_REL, "keep_modified"))
+
+    dc_fp = dest / DEVCONTAINER_REL
+    if dc_fp.is_file():
+        cur_dc = dc_fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        exp_dc = build_devcontainer_json(project_title).replace("\r\n", "\n")
+        if force or cur_dc == exp_dc:
+            remove_plans.append((DEVCONTAINER_REL, "delete"))
+            actions.append(f"清理默认 Dev Container 配置: {DEVCONTAINER_REL}")
+        else:
+            remove_plans.append((DEVCONTAINER_REL, "keep_modified"))
+    return remove_plans
+
+
+def _plan_dockerfile_base_image(
+    dest: Path,
+    *,
+    use_docker: bool,
+    target_base_image: str,
+    compose_in_conflict: bool,
+    actions: list[str],
+) -> tuple[bool, str, str]:
+    """检查并规划 .docker/Dockerfile 的 ARG BASE_IMAGE / 旧版 FROM 同步更新。"""
+    dockerfile_path = dest / ".docker" / "Dockerfile"
+    if not (use_docker and dockerfile_path.is_file()):
+        return False, "", ""
+
+    cur_dockerfile = dockerfile_path.read_text(encoding="utf-8-sig")
+    m_arg = re.search(r"^ARG\s+BASE_IMAGE=(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
+    m_from = re.search(r"^FROM\s+(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
+    if m_arg:
+        if m_arg.group(1) != target_base_image and not compose_in_conflict:
+            planned = re.sub(
+                r"^ARG\s+BASE_IMAGE=common-ai-[a-z0-9-]+:\S+",
+                lambda _m: f"ARG BASE_IMAGE={target_base_image}",
+                cur_dockerfile,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            actions.append(f"更新 .docker/Dockerfile 默认基础镜像: {m_arg.group(1)} -> {target_base_image}")
+            return True, cur_dockerfile, planned
+    elif m_from:
+        migrated_base_img = m_from.group(1) if compose_in_conflict else target_base_image
+        planned = re.sub(
+            r"^FROM\s+common-ai-[a-z0-9-]+:\S+",
+            lambda _m: f"ARG BASE_IMAGE={migrated_base_img}\nFROM ${{BASE_IMAGE}}",
+            cur_dockerfile,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        actions.append(
+            f"升级 .docker/Dockerfile 支持动态 BASE_IMAGE: {m_from.group(1)} -> ARG BASE_IMAGE={migrated_base_img}"
+        )
+        return True, cur_dockerfile, planned
+    return False, cur_dockerfile, ""
+
+
 def plan_upgrade(
     dest: Path,
     *,
@@ -268,12 +553,11 @@ def plan_upgrade(
     new_resolved: dict[str, dict] = {}
 
     # 0. 规划活跃插件（混合模式：内置插件不复制进项目，仅本地插件与覆盖文件留在 .awkit/plugins/）
-    rt = plugin_runtime
-    active_plugins, plugin_errors = rt.discover_active_plugins(dest, kit_version=tpl_version)
+    active_plugins, plugin_errors = plugin_runtime.discover_active_plugins(dest, kit_version=tpl_version)
     if plugin_errors:
         err_lines = [f"  - {k}: {'; '.join(v)}" for k, v in sorted(plugin_errors.items())]
         raise PlanError("目标项目存在契约错误或不兼容插件，已中止升级（fail-closed）:\n" + "\n".join(err_lines))
-    conflict_errs = rt.check_plugin_conflicts(
+    conflict_errs = plugin_runtime.check_plugin_conflicts(
         [(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(active_plugins.items())],
         root=dest,
     )
@@ -305,8 +589,7 @@ def plan_upgrade(
                 plugins_manifest_drifted = True
                 break
             if meta.get("source") == "builtin":
-                core_keys = ("version", "source", "digest")
-                if any(prev_m.get(k) != meta.get(k) for k in core_keys):
+                if any(prev_m.get(k) != meta.get(k) for k in ("version", "source", "digest")):
                     plugins_manifest_drifted = True
                     break
             elif prev_m != meta:
@@ -315,270 +598,110 @@ def plan_upgrade(
     if plugins_manifest_drifted and not adopted_now:
         actions.append("刷新受管清单插件摘要记录（可执行 awkit plugin sync）")
 
+    # 1. 纯内存渲染上游模板并规划 Part B、受管文件与退役文件清理
     ref_texts = _render_template_reference(proj, tpl_version, include_docker_files=(use_docker or disable_docker_now))
-    if True:
-        # 1. Part B 检查与升级（保留 Part A 项目规范）
-        cur_agents = agents_path.read_text(encoding="utf-8-sig")
-        new_agents = ref_texts["AGENTS.md"]
-        new_pb = extract_part_b(new_agents)
-        assert new_pb is not None
-        cur_pb = extract_part_b(cur_agents)
-        expected_pb_hash = manifest.get("part_b", {}).get("sha256", "")
-        expected_sec0_hash = manifest.get("part_b", {}).get("sec0_sha256", "")
-        override_note = manifest.get("part_b", {}).get("override")
+    cur_agents = agents_path.read_text(encoding="utf-8-sig")
+    new_agents = ref_texts["AGENTS.md"]
+    (
+        part_b_mode,
+        new_pb,
+        cur_pb,
+        expected_pb_hash,
+        expected_sec0_hash,
+        new_pb_hash,
+        new_sec0_hash,
+        override_note,
+        planned_part_b_new,
+    ) = _plan_part_b_upgrade(
+        cur_agents,
+        new_agents,
+        manifest,
+        old_resolved,
+        new_resolved,
+        force=force,
+        resolve=resolve,
+        actions=actions,
+        conflicts=conflicts,
+    )
 
-        new_sec0_norm = extract_sec0_normalized(new_agents)
-        cur_sec0_norm = extract_sec0_normalized(cur_agents)
-        new_sec0_hash = sha256_text(new_sec0_norm)
-        cur_sec0_hash = sha256_text(cur_sec0_norm)
-        new_pb_hash = sha256_text(new_pb[0])
+    old_managed = manifest.get("managed", {})
+    file_plans, staged_managed_bytes, staged_managed_hashes, staged_docker_seeds = _plan_managed_files_upgrade(
+        dest,
+        ref_texts,
+        old_managed,
+        old_resolved,
+        new_resolved,
+        planned_plugins_map,
+        use_docker=use_docker,
+        enable_docker_now=enable_docker_now,
+        target_base_image=target_base_image,
+        force=force,
+        resolve=resolve,
+        actions=actions,
+        conflicts=conflicts,
+    )
+    remove_plans = _plan_retired_files_cleanup(
+        dest,
+        ref_texts,
+        old_managed,
+        use_docker=use_docker,
+        disable_docker_now=disable_docker_now,
+        project_title=project_title,
+        force=force,
+        actions=actions,
+    )
 
-        part_b_mode = "update"
-        if cur_pb is None:
-            pb_res = old_resolved.get("AGENTS.md")
-            pb_upstream_key = f"{new_sec0_hash}:{new_pb_hash}"
-            pb_merged_key = sha256_text(cur_agents)
-            if pb_res and pb_res.get("upstream_sha256") == pb_upstream_key and pb_res.get("merged_sha256") == pb_merged_key:
-                part_b_mode = "resolved_noop"
-                new_resolved["AGENTS.md"] = pb_res
-            elif resolve:
-                part_b_mode = "resolved"
-                override_note = override_note or "manual-resolve"
-                new_resolved["AGENTS.md"] = {"upstream_sha256": pb_upstream_key, "merged_sha256": pb_merged_key}
-            else:
-                part_b_mode = "conflict"
-        else:
-            cur_pb_hash = sha256_text(cur_pb[0])
-            pb_matches_new = (cur_pb_hash == new_pb_hash) and (cur_sec0_norm == new_sec0_norm)
-            pb_unmodified = (
-                bool(expected_pb_hash)
-                and (cur_pb_hash == expected_pb_hash)
-                and (not expected_sec0_hash or cur_sec0_hash == expected_sec0_hash)
-                and not override_note
-            )
-            pb_res = old_resolved.get("AGENTS.md")
-            pb_upstream_key = f"{new_sec0_hash}:{new_pb_hash}"
-            pb_merged_key = f"{cur_sec0_hash}:{cur_pb_hash}"
-            if pb_matches_new:
-                part_b_mode = "noop"
-                if force:
-                    override_note = None
-            elif force or pb_unmodified:
-                part_b_mode = "update"
-                if force:
-                    override_note = None
-            elif pb_res and pb_res.get("upstream_sha256") == pb_upstream_key and pb_res.get("merged_sha256") == pb_merged_key:
-                part_b_mode = "resolved_noop"
-                new_resolved["AGENTS.md"] = pb_res
-            elif resolve:
-                part_b_mode = "resolved"
-                override_note = override_note or "manual-resolve"
-                new_resolved["AGENTS.md"] = {"upstream_sha256": pb_upstream_key, "merged_sha256": pb_merged_key}
-            else:
-                part_b_mode = "conflict"
+    for _, mig_plan, _ in pending_migrations:
+        actions.extend(mig_plan.get("actions", []))
 
-        if part_b_mode == "update":
-            actions.append("更新 AGENTS.md 文首基线与 Part B 🔒（严格保留 Part A ✏️）")
-        elif part_b_mode == "resolved":
-            actions.append("确认已人工合并 AGENTS.md Part B 冲突并同步基线")
-        elif part_b_mode == "conflict":
-            conflicts.append("AGENTS.md Part B 🔒 存在本地修改或标记缺失 -> 已生成 AGENTS.md.part-b.new")
+    # 2. 规划 .docker/Dockerfile 基础镜像、桥接文件、AGENTS.md 终态与 .docker/.env
+    compose_in_conflict = any(rel == COMPOSE_REL and mode == "conflict" for rel, mode in file_plans)
+    update_dockerfile_from, cur_dockerfile, planned_dockerfile = _plan_dockerfile_base_image(
+        dest,
+        use_docker=use_docker,
+        target_base_image=target_base_image,
+        compose_in_conflict=compose_in_conflict,
+        actions=actions,
+    )
 
-        planned_part_b_new = (new_pb[0] + "\n") if part_b_mode == "conflict" else None
+    pending_bridges: list[str] = []
+    for bk in extra_bridges:
+        brel = BRIDGE_SPECS[bk][0]
+        if not (dest / brel).is_file():
+            pending_bridges.append(bk)
+            actions.append(f"新增工具桥接文件: {brel}")
 
-        # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块并保留插件编排配置）
-        old_managed = manifest.get("managed", {})
-        managed_files = managed_files_for_project(use_docker)
-        file_plans: list[tuple[str, str]] = []
-        staged_managed_bytes: dict[str, bytes] = {}
-        staged_managed_hashes: dict[str, str] = {}
-        for rel in managed_files:
-            if rel not in ref_texts:
-                continue
-            src_txt = ref_texts[rel]
-            dst_fp = dest / rel
-            stage_h = (
-                sha256_text(common.normalize_compose_for_hash(src_txt))
-                if rel == COMPOSE_REL
-                else sha256_text(src_txt)
-            )
-            staged_managed_hashes[rel] = stage_h
-            if rel == COMPOSE_REL:
-                rendered_compose = apply_compose_plugin_blocks(
-                    src_txt,
-                    planned_plugins_map,
-                    default_base_image=target_base_image,
-                )
-                target_bytes = rendered_compose.encode("utf-8")
-            else:
-                target_bytes = src_txt.encode("utf-8")
+    if add_devcontainer:
+        actions.append(f"生成 Dev Container 桥接: {DEVCONTAINER_REL}")
 
-            if not dst_fp.is_file():
-                file_plans.append((rel, "copy"))
-                staged_managed_bytes[rel] = target_bytes
-                actions.append(f"新增受管文件: {rel}")
-                continue
-            cur_h = sha256_managed_file(dst_fp, rel)
-            exp_h = old_managed.get(rel)
-            f_res = old_resolved.get(rel)
-            if cur_h == stage_h:
-                if (dest / f"{rel}.new").is_file() or exp_h != cur_h:
-                    file_plans.append((rel, "synced"))
-            elif force or (exp_h and cur_h == exp_h):
-                file_plans.append((rel, "overwrite"))
-                staged_managed_bytes[rel] = target_bytes
-                actions.append(f"更新受管文件: {rel}")
-            elif f_res and f_res.get("upstream_sha256") == stage_h and f_res.get("merged_sha256") == cur_h:
-                file_plans.append((rel, "resolved_noop"))
-                new_resolved[rel] = f_res
-            elif resolve:
-                file_plans.append((rel, "resolved"))
-                new_resolved[rel] = {"upstream_sha256": stage_h, "merged_sha256": cur_h}
-                actions.append(f"确认合并冲突基线: {rel}")
-            else:
-                file_plans.append((rel, "conflict"))
-                staged_managed_bytes[rel] = target_bytes
-                conflicts.append(f"受管文件有本地改动: {rel} -> 生成 {rel}.new")
+    header_ver = old_kit_version if (conflicts and old_kit_version) else tpl_version
+    planned_agents = _compute_planned_agents(
+        cur_agents=cur_agents,
+        new_agents=new_agents,
+        new_pb=new_pb,
+        part_b_mode=part_b_mode,
+        header_ver=header_ver,
+        pending_migrations=pending_migrations,
+    )
+    if planned_agents != cur_agents and not any("AGENTS.md" in a for a in actions):
+        actions.append("更新 AGENTS.md 文首基线或 Part B 内容")
 
-        staged_docker_seeds: dict[str, bytes] = {}
-        if enable_docker_now:
-            for rel in DOCKER_SEED_FILES:
-                dst_fp = dest / rel
-                if not dst_fp.is_file() and rel in ref_texts:
-                    staged_docker_seeds[rel] = ref_texts[rel].encode("utf-8")
-                    actions.append(f"新增容器模板文件: {rel}")
+    env_plan = (
+        _plan_env(dest, needs_host_fonts=needs_host_fonts, allow_create=enable_docker_now)
+        if use_docker
+        else EnvPlan(action="noop", content="")
+    )
 
-        # 3. 清理已退役基础受管文件（及 --no-docker 切换时未改动的容器种子文件）
-        remaining_managed_set = set(managed_files_for_project(use_docker))
-        remove_plans: list[tuple[str, str]] = []
-        for rel, exp_h in old_managed.items():
-            if rel in remaining_managed_set:
-                continue
-            fp = dest / rel
-            if not fp.is_file():
-                continue
-            actual_h = sha256_managed_file(fp, rel)
-            if force or (exp_h and actual_h == exp_h):
-                remove_plans.append((rel, "delete"))
-                actions.append(f"清理已退役受管文件: {rel}")
-            else:
-                remove_plans.append((rel, "keep_modified"))
-
-        if disable_docker_now:
-            for rel in DOCKER_SEED_FILES:
-                fp = dest / rel
-                if not fp.is_file():
-                    continue
-                ref_seed = ref_texts.get(rel, "")
-                cur_seed = fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-                if rel in (".docker/requirements.txt", ".docker/apt-packages.txt"):
-                    cur_norm = rt.apply_dep_file_plugin_block(cur_seed, [])
-                    ref_norm = rt.apply_dep_file_plugin_block(ref_seed, [])
-                else:
-                    cur_norm = cur_seed
-                    ref_norm = ref_seed
-                if force or cur_norm == ref_norm:
-                    remove_plans.append((rel, "delete"))
-                    actions.append(f"移除默认容器种子文件: {rel}")
-                else:
-                    remove_plans.append((rel, "keep_modified"))
-            env_fp = dest / DOCKER_ENV_REL
-            if env_fp.is_file():
-                env_keys = set(parse_env_text(env_fp.read_text(encoding="utf-8-sig")).keys())
-                if force or env_keys <= {"HOST_UID", "HOST_GID", "HOST_FONTS_DIR"}:
-                    remove_plans.append((DOCKER_ENV_REL, "delete"))
-                    actions.append(f"清理本机自动生成容器配置: {DOCKER_ENV_REL}")
-                else:
-                    remove_plans.append((DOCKER_ENV_REL, "keep_modified"))
-            dc_fp = dest / DEVCONTAINER_REL
-            if dc_fp.is_file():
-                cur_dc = dc_fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-                exp_dc = build_devcontainer_json(project_title).replace("\r\n", "\n")
-                if force or cur_dc == exp_dc:
-                    remove_plans.append((DEVCONTAINER_REL, "delete"))
-                    actions.append(f"清理默认 Dev Container 配置: {DEVCONTAINER_REL}")
-                else:
-                    remove_plans.append((DEVCONTAINER_REL, "keep_modified"))
-
-        for _, mig_plan, _ in pending_migrations:
-            actions.extend(mig_plan.get("actions", []))
-
-        # 4. 检查 .docker/Dockerfile 默认基础镜像是否需要同步（旧版硬编码 FROM 统一迁移为 ARG BASE_IMAGE + FROM ${BASE_IMAGE}）
-        compose_in_conflict = any(rel == COMPOSE_REL and mode == "conflict" for rel, mode in file_plans)
-        dockerfile_path = dest / ".docker" / "Dockerfile"
-        update_dockerfile_from = False
-        cur_dockerfile = ""
-        planned_dockerfile = ""
-        if use_docker and dockerfile_path.is_file():
-            cur_dockerfile = dockerfile_path.read_text(encoding="utf-8-sig")
-            m_arg = re.search(r"^ARG\s+BASE_IMAGE=(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
-            m_from = re.search(r"^FROM\s+(common-ai-[a-z0-9-]+:\S+)", cur_dockerfile, re.MULTILINE)
-            if m_arg:
-                if m_arg.group(1) != target_base_image and not compose_in_conflict:
-                    update_dockerfile_from = True
-                    planned_dockerfile = re.sub(
-                        r"^ARG\s+BASE_IMAGE=common-ai-[a-z0-9-]+:\S+",
-                        lambda _m: f"ARG BASE_IMAGE={target_base_image}",
-                        cur_dockerfile,
-                        count=1,
-                        flags=re.MULTILINE,
-                    )
-                    actions.append(f"更新 .docker/Dockerfile 默认基础镜像: {m_arg.group(1)} -> {target_base_image}")
-            elif m_from:
-                migrated_base_img = m_from.group(1) if compose_in_conflict else target_base_image
-                update_dockerfile_from = True
-                planned_dockerfile = re.sub(
-                    r"^FROM\s+common-ai-[a-z0-9-]+:\S+",
-                    lambda _m: f"ARG BASE_IMAGE={migrated_base_img}\nFROM ${{BASE_IMAGE}}",
-                    cur_dockerfile,
-                    count=1,
-                    flags=re.MULTILINE,
-                )
-                actions.append(
-                    f"升级 .docker/Dockerfile 支持动态 BASE_IMAGE: {m_from.group(1)} -> ARG BASE_IMAGE={migrated_base_img}"
-                )
-
-        # 5. 检查待新增桥接文件与 Dev Container
-        pending_bridges: list[str] = []
-        for bk in extra_bridges:
-            brel = BRIDGE_SPECS[bk][0]
-            if not (dest / brel).is_file():
-                pending_bridges.append(bk)
-                actions.append(f"新增工具桥接文件: {brel}")
-
-        if add_devcontainer:
-            actions.append(f"生成 Dev Container 桥接: {DEVCONTAINER_REL}")
-
-        # 6. 单一真源计算 planned_agents
-        header_ver = old_kit_version if (conflicts and old_kit_version) else tpl_version
-        planned_agents = _compute_planned_agents(
-            cur_agents=cur_agents,
-            new_agents=new_agents,
-            new_pb=new_pb,
-            part_b_mode=part_b_mode,
-            header_ver=header_ver,
-            pending_migrations=pending_migrations,
-        )
-        if planned_agents != cur_agents and not any("AGENTS.md" in a for a in actions):
-            actions.append("更新 AGENTS.md 文首基线或 Part B 内容")
-
-        # 7. 规划 .docker/.env 与最终 applied_migrations
-        env_plan = (
-            _plan_env(dest, needs_host_fonts=needs_host_fonts, allow_create=enable_docker_now)
-            if use_docker
-            else EnvPlan(action="noop", content="")
-        )
-
-        final_applied_migrations = list(applied_migrations)
-        for mig_id, _, _ in pending_migrations:
-            if mig_id not in final_applied_migrations:
+    final_applied_migrations = list(applied_migrations)
+    for mig_id, _, _ in pending_migrations:
+        if mig_id not in final_applied_migrations:
+            final_applied_migrations.append(mig_id)
+    for mig_ver, mig_id, _, _ in MIGRATIONS:
+        if mig_id not in final_applied_migrations:
+            if (old_ver is not None and old_ver >= mig_ver) or (
+                not conflicts and new_ver is not None and new_ver >= mig_ver
+            ):
                 final_applied_migrations.append(mig_id)
-        for mig_ver, mig_id, _, _ in MIGRATIONS:
-            if mig_id not in final_applied_migrations:
-                if (old_ver is not None and old_ver >= mig_ver) or (
-                    not conflicts and new_ver is not None and new_ver >= mig_ver
-                ):
-                    final_applied_migrations.append(mig_id)
 
     return UpgradePlan(
         dest=dest,

@@ -3,11 +3,13 @@
 """核心内置质检模块：AGENTS.md 容量与 Part B 防篡改、A3/A4 上限、插件契约与同步、decisions/桥接/密钥兜底校验。"""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import importlib.util
 import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from awkit import common
 from awkit.lint_checks import (
@@ -88,19 +90,41 @@ def _extract_h2_section(text: str, prefix: str) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class AgentsThresholds:
+    """AGENTS.md 容量、软阈值与分区条目上限配置。"""
+
+    max_total_lines: int = 240
+    warn_total_lines: int = 160
+    max_part_a_lines: int = 120
+    warn_part_a_lines: int = 90
+    max_total_chars: int = 14000
+    warn_total_chars: int = 10000
+    max_part_a_chars: int = 7500
+    a3_max_items: int = 8
+    a4_max_rows: int = 12
+    bullet_max_chars: int = 120
+
+    @classmethod
+    def from_options(cls, opts: dict[str, Any]) -> "AgentsThresholds":
+        return cls(
+            max_total_lines=int(opts.get("agents_max_lines", 240)),
+            warn_total_lines=int(opts.get("agents_warn_lines", 160)),
+            max_part_a_lines=int(opts.get("part_a_max_lines", 120)),
+            warn_part_a_lines=int(opts.get("part_a_warn_lines", 90)),
+            max_total_chars=int(opts.get("agents_max_chars", 14000)),
+            warn_total_chars=int(opts.get("agents_warn_chars", 10000)),
+            max_part_a_chars=int(opts.get("part_a_max_chars", 7500)),
+            a3_max_items=int(opts.get("a3_max_items", 8)),
+            a4_max_rows=int(opts.get("a4_max_rows", 12)),
+            bullet_max_chars=int(opts.get("bullet_max_chars", 120)),
+        )
+
+
 def _lint_agents(
     root: Path,
     agents_path: Path,
-    max_total_lines: int,
-    max_part_a_lines: int,
-    max_total_chars: int,
-    max_part_a_chars: int,
-    a3_max_items: int,
-    a4_max_rows: int,
-    bullet_max_chars: int,
-    warn_total_lines: int = 160,
-    warn_part_a_lines: int = 90,
-    warn_total_chars: int = 10000,
+    cfg: AgentsThresholds,
 ) -> tuple[list[str], list[str], str]:
     issues: list[str] = []
     warnings: list[str] = []
@@ -133,31 +157,31 @@ def _lint_agents(
     part_a_chars = len(part_a_txt)
 
     print(
-        f"[AGENTS] 行数={total_lines}/{max_total_lines} (Part A={part_a_lines}/{max_part_a_lines}), "
-        f"字符数={total_chars}/{max_total_chars} (Part A={part_a_chars}/{max_part_a_chars})"
+        f"[AGENTS] 行数={total_lines}/{cfg.max_total_lines} (Part A={part_a_lines}/{cfg.max_part_a_lines}), "
+        f"字符数={total_chars}/{cfg.max_total_chars} (Part A={part_a_chars}/{cfg.max_part_a_chars})"
     )
     if part_a_idx is None:
         issues.append("AGENTS.md 缺少 '# Part A' 一级标题")
-    if total_lines > max_total_lines:
-        issues.append(f"AGENTS.md 全文行数超限: {total_lines} > {max_total_lines}")
-    elif warn_total_lines > 0 and total_lines > warn_total_lines:
-        warnings.append(f"AGENTS.md 全文行数接近上限（建议精简或下沉至 docs/dev/）: {total_lines} > {warn_total_lines}（硬限 {max_total_lines}）")
-    if part_a_lines > max_part_a_lines:
-        issues.append(f"AGENTS.md Part A 行数超限: {part_a_lines} > {max_part_a_lines}")
-    elif warn_part_a_lines > 0 and part_a_lines > warn_part_a_lines:
-        warnings.append(f"AGENTS.md Part A 行数接近上限（建议精简或下沉至 docs/dev/）: {part_a_lines} > {warn_part_a_lines}（硬限 {max_part_a_lines}）")
-    if total_chars > max_total_chars:
-        issues.append(f"AGENTS.md 全文字符数超限: {total_chars} > {max_total_chars}")
-    elif warn_total_chars > 0 and total_chars > warn_total_chars:
-        warnings.append(f"AGENTS.md 全文字符数接近上限（建议精简或下沉至 docs/dev/）: {total_chars} > {warn_total_chars}（硬限 {max_total_chars}）")
-    if part_a_chars > max_part_a_chars:
-        issues.append(f"AGENTS.md Part A 字符数超限: {part_a_chars} > {max_part_a_chars}")
+    if total_lines > cfg.max_total_lines:
+        issues.append(f"AGENTS.md 全文行数超限: {total_lines} > {cfg.max_total_lines}")
+    elif cfg.warn_total_lines > 0 and total_lines > cfg.warn_total_lines:
+        warnings.append(f"AGENTS.md 全文行数接近上限（建议精简或下沉至 docs/dev/）: {total_lines} > {cfg.warn_total_lines}（硬限 {cfg.max_total_lines}）")
+    if part_a_lines > cfg.max_part_a_lines:
+        issues.append(f"AGENTS.md Part A 行数超限: {part_a_lines} > {cfg.max_part_a_lines}")
+    elif cfg.warn_part_a_lines > 0 and part_a_lines > cfg.warn_part_a_lines:
+        warnings.append(f"AGENTS.md Part A 行数接近上限（建议精简或下沉至 docs/dev/）: {part_a_lines} > {cfg.warn_part_a_lines}（硬限 {cfg.max_part_a_lines}）")
+    if total_chars > cfg.max_total_chars:
+        issues.append(f"AGENTS.md 全文字符数超限: {total_chars} > {cfg.max_total_chars}")
+    elif cfg.warn_total_chars > 0 and total_chars > cfg.warn_total_chars:
+        warnings.append(f"AGENTS.md 全文字符数接近上限（建议精简或下沉至 docs/dev/）: {total_chars} > {cfg.warn_total_chars}（硬限 {cfg.max_total_chars}）")
+    if part_a_chars > cfg.max_part_a_chars:
+        issues.append(f"AGENTS.md Part A 字符数超限: {part_a_chars} > {cfg.max_part_a_chars}")
 
     a3_sec = _extract_h2_section(part_a_txt, "A3.")
     if a3_sec:
         a3_items = [l for l in a3_sec.splitlines() if l.lstrip().startswith("- ")]
-        if len(a3_items) > a3_max_items:
-            issues.append(f"AGENTS.md A3 条目超限: {len(a3_items)} > {a3_max_items}")
+        if len(a3_items) > cfg.a3_max_items:
+            issues.append(f"AGENTS.md A3 条目超限: {len(a3_items)} > {cfg.a3_max_items}")
 
     date_suffix_re = re.compile(r"（(?:\d{4}-\d{2}-\d{2}|\{\{INIT_DATE\}\})）[。.]?\s*$")
     for sec_name in ("A1.", "A3."):
@@ -167,8 +191,8 @@ def _lint_agents(
         for item in [l.strip() for l in sec_txt.splitlines() if l.lstrip().startswith("- ")]:
             if "[U]" in item:
                 continue
-            if len(item) > bullet_max_chars:
-                warnings.append(f"AGENTS.md {sec_name} 存在过长条目（{len(item)} > {bullet_max_chars} 字）: {item[:36]}…")
+            if len(item) > cfg.bullet_max_chars:
+                warnings.append(f"AGENTS.md {sec_name} 存在过长条目（{len(item)} > {cfg.bullet_max_chars} 字）: {item[:36]}…")
             if not date_suffix_re.search(item):
                 warnings.append(f"AGENTS.md {sec_name} 条目建议在末尾标注日期（YYYY-MM-DD）: {item[:36]}…")
 
@@ -176,8 +200,8 @@ def _lint_agents(
     if a4_sec:
         tbl_rows = [l for l in a4_sec.splitlines() if l.lstrip().startswith("|")]
         data_rows = max(0, len(tbl_rows) - 2) if len(tbl_rows) >= 2 else 0
-        if data_rows > a4_max_rows:
-            issues.append(f"AGENTS.md A4 路由表条目超限: {data_rows} > {a4_max_rows}")
+        if data_rows > cfg.a4_max_rows:
+            issues.append(f"AGENTS.md A4 路由表条目超限: {data_rows} > {cfg.a4_max_rows}")
 
     cleaned_txt = re.sub(r"```[\s\S]*?```", "", txt)
     cleaned_txt = re.sub(r"`[^`\n]+`", "", cleaned_txt)
@@ -764,13 +788,7 @@ def _lint_skills(root: Path, max_lines: int) -> tuple[list[str], list[str]]:
 
 def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     opts = ctx.options(NAME)
-    max_total_lines = int(opts.get("agents_max_lines", 240))
-    warn_total_lines = int(opts.get("agents_warn_lines", 160))
-    max_part_a_lines = int(opts.get("part_a_max_lines", 120))
-    warn_part_a_lines = int(opts.get("part_a_warn_lines", 90))
-    max_total_chars = int(opts.get("agents_max_chars", 14000))
-    warn_total_chars = int(opts.get("agents_warn_chars", 10000))
-    max_part_a_chars = int(opts.get("part_a_max_chars", 7500))
+    agents_cfg = AgentsThresholds.from_options(opts)
     nested_max_lines = int(opts.get("nested_agents_max_lines", 80))
     raw_nested_skips = opts.get("nested_agents_skip_dirs") or []
     extra_nested_skips = (
@@ -778,29 +796,13 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         if isinstance(raw_nested_skips, list)
         else set()
     )
-    a3_max_items = int(opts.get("a3_max_items", 8))
-    a4_max_rows = int(opts.get("a4_max_rows", 12))
-    bullet_max_chars = int(opts.get("bullet_max_chars", 120))
     decision_max_lines = int(opts.get("decision_max_lines", 5))
     skill_max_lines = int(opts.get("skill_max_lines", 150))
     task_max_lines = int(opts.get("task_max_lines", 150))
     issues_max_lines = int(opts.get("issues_max_lines", 250))
     agents_path = ctx.agents_path or (ctx.root / "AGENTS.md")
 
-    issues, warnings, agents_txt = _lint_agents(
-        ctx.root,
-        agents_path,
-        max_total_lines,
-        max_part_a_lines,
-        max_total_chars,
-        max_part_a_chars,
-        a3_max_items,
-        a4_max_rows,
-        bullet_max_chars,
-        warn_total_lines=warn_total_lines,
-        warn_part_a_lines=warn_part_a_lines,
-        warn_total_chars=warn_total_chars,
-    )
+    issues, warnings, agents_txt = _lint_agents(ctx.root, agents_path, agents_cfg)
     n_iss, n_warn = _lint_nested_agents(ctx.root, agents_path, nested_max_lines, extra_nested_skips)
     issues.extend(n_iss)
     warnings.extend(n_warn)
