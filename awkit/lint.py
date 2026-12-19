@@ -23,12 +23,15 @@ from pathlib import Path
 from typing import Any
 
 from awkit import lint_checks as awkit_lint_checks
+from awkit import plugins as awkit_plugins
 from awkit.common import (
     CONFIG_REL,
     PROJECT_PLUGINS_REL,
     PROJECT_TASKS_REL,
     check_cli_version_against_project,
+    configure_stdio,
     is_in_container,
+    resolve_default_dest,
 )
 from awkit.docker_images import (
     collect_base_images,
@@ -230,14 +233,7 @@ def discover_checks(
     return modules, load_errors, check_plugins
 
 
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+_configure_stdio = configure_stdio
 
 
 def load_config(config_path: Path) -> dict[str, Any]:
@@ -257,13 +253,18 @@ def _cli_triggered(mod: Any, args: argparse.Namespace) -> bool:
 
 HOOK_BEGIN = "# >>> KIT:PRE-COMMIT BEGIN >>>"
 HOOK_END = "# <<< KIT:PRE-COMMIT END <<<"
-HOOK_SNIPPET = f"""{HOOK_BEGIN}
+
+
+def _build_hook_snippet() -> str:
+    cur_py = Path(sys.executable).resolve().as_posix().replace('"', '')
+    py_cands = f'"{cur_py}" python3 python py' if cur_py else "python3 python py"
+    return f"""{HOOK_BEGIN}
 if command -v awkit >/dev/null 2>&1; then
   awkit lint --only governance --dest . || exit 1
 else
   PY_BIN=""
-  for _kit_cand in python3 python py; do
-    if command -v "$_kit_cand" >/dev/null 2>&1 && "$_kit_cand" -c "import awkit" >/dev/null 2>&1; then
+  for _kit_cand in {py_cands}; do
+    if ( [ -x "$_kit_cand" ] || command -v "$_kit_cand" >/dev/null 2>&1 ) && "$_kit_cand" -c "import awkit" >/dev/null 2>&1; then
       PY_BIN="$_kit_cand"
       break
     fi
@@ -275,6 +276,9 @@ else
   "$PY_BIN" -m awkit lint --only governance --dest . || exit 1
 fi
 {HOOK_END}"""
+
+
+HOOK_SNIPPET = _build_hook_snippet()
 
 
 def _resolve_hooks_dir(root: Path) -> Path | None:
@@ -331,12 +335,13 @@ def _install_pre_commit_hook(root: Path) -> int:
         return 1
     hooks_dir.mkdir(parents=True, exist_ok=True)
     hook_path = hooks_dir / "pre-commit"
+    snippet = _build_hook_snippet()
     if hook_path.is_file():
         old = hook_path.read_text(encoding="utf-8-sig")
         if HOOK_BEGIN in old and HOOK_END in old:
             new_txt = re.sub(
                 rf"{re.escape(HOOK_BEGIN)}.*?{re.escape(HOOK_END)}",
-                HOOK_SNIPPET,
+                lambda _m: snippet,
                 old,
                 flags=re.DOTALL,
             )
@@ -358,9 +363,9 @@ def _install_pre_commit_hook(root: Path) -> int:
             tail = "".join(lines[insert_idx:])
             if head and not head.endswith("\n"):
                 head += "\n"
-            new_txt = head + HOOK_SNIPPET + "\n" + ("\n" + tail if tail and not tail.startswith("\n") else tail)
+            new_txt = head + snippet + "\n" + ("\n" + tail if tail and not tail.startswith("\n") else tail)
     else:
-        new_txt = "#!/bin/sh\nset -e\n\n" + HOOK_SNIPPET + "\n"
+        new_txt = "#!/bin/sh\nset -e\n\n" + snippet + "\n"
     hook_path.write_text(new_txt, encoding="utf-8", newline="\n")
     try:
         os.chmod(hook_path, 0o755)
@@ -485,7 +490,7 @@ def _collect_brief_git(root: Path) -> dict[str, Any]:
     branch = branch_res.stdout.strip() if branch_res.returncode == 0 else "unknown"
 
     st_res = subprocess.run(
-        ["git", "status", "--porcelain"],
+        ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
         cwd=str(root),
         capture_output=True,
         text=True,
@@ -871,6 +876,7 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool, sync_skills:
     result = sync_plugins(root, kit_version=kit_ver, sync_skills=sync_skills)
     bootstrap: dict[str, Any] | None = None
     if result["ok"]:
+        awkit_plugins._update_manifest_plugins(root)
         bootstrap = _inspect_docker_bootstrap(root, kit_version=kit_ver)
         result["docker_bootstrap"] = bootstrap
     if as_json:
@@ -937,7 +943,7 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     if configure_io:
         _configure_stdio()
     fast_ap = argparse.ArgumentParser(add_help=False)
-    fast_ap.add_argument("--dest", type=Path, default=Path("."))
+    fast_ap.add_argument("--dest", type=Path, default=None)
     fast_ap.add_argument("--brief", action="store_true")
     fast_ap.add_argument("--tools", action="store_true")
     fast_ap.add_argument("--sync-plugins", action="store_true")
@@ -948,7 +954,7 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     fast_ap.add_argument("--uninstall-hook", action="store_true")
     fast_args, _ = fast_ap.parse_known_args(argv)
 
-    root = fast_args.dest.resolve()
+    root = resolve_default_dest(fast_args.dest)
     agents_path = resolve_path(root, fast_args.agents) if fast_args.agents is not None else (root / "AGENTS.md")
 
     if fast_args.install_hook:
@@ -967,7 +973,7 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     checks, load_errors, check_plugins = discover_checks(BUILTIN_CHECKS_DIR, root=root, plugins=valid_plugins)
 
     ap = argparse.ArgumentParser(prog="awkit lint", description=__doc__)
-    ap.add_argument("--dest", type=Path, default=Path("."), help="目标项目根目录（默认当前目录）")
+    ap.add_argument("--dest", type=Path, default=None, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--config", type=Path, default=None, help="质检配置文件路径（默认 <dest>/.awkit/config.json）")
     ap.add_argument("--list", action="store_true", help="列出已安装的检查模块及启用状态")
     ap.add_argument("--brief", action="store_true", help="输出开工状态快照")

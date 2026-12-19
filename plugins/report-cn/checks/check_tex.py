@@ -541,7 +541,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     if not tex_files:
         tex_files = ctx.targets(NAME)
     if not tex_files:
-        reason = "未指定 --tex 且未配置 lint_config.json targets.tex"
+        reason = "未指定 --tex 且未配置 .awkit/config.json targets.tex"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

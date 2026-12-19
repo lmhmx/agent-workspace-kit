@@ -8,6 +8,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -62,23 +63,31 @@ def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
         if not isinstance(df_rel, str) or not df_rel.strip() or not isinstance(bimg, str) or not bimg.strip():
             return
         df_path, df_err = plugin_runtime.resolve_within_dir(pdir, df_rel, "contributions.docker.base_dockerfile")
-        if df_err or df_path is None or not df_path.is_file():
+        if df_err or df_path is None:
             return
+        eff_df = (
+            plugin_runtime.resolve_plugin_file(dest, pid, pdir, df_rel)
+            if dest is not None
+            else df_path
+        ) or df_path
+        if not eff_df.is_file():
+            return
+        eff_source = "override" if eff_df != df_path else source_label
         ctx_rel = docker_cfg.get("base_context")
         if isinstance(ctx_rel, str) and ctx_rel.strip():
             ctx_path, ctx_err = plugin_runtime.resolve_within_dir(pdir, ctx_rel, "contributions.docker.base_context")
-            ctx_dir = ctx_path if (not ctx_err and ctx_path is not None and ctx_path.is_dir()) else df_path.parent
+            ctx_dir = ctx_path if (not ctx_err and ctx_path is not None and ctx_path.is_dir()) else eff_df.parent
         else:
-            ctx_dir = df_path.parent
+            ctx_dir = eff_df.parent
         raw_from = docker_cfg.get("base_from")
         base_from = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else "base"
         registry[pid] = BaseImageSpec(
             name=pid,
             image=bimg.strip(),
             base_from=base_from,
-            dockerfile=df_path,
+            dockerfile=eff_df,
             context=ctx_dir,
-            source=source_label,
+            source=eff_source,
         )
 
     if common.PLUGINS_DIR.is_dir():
@@ -158,6 +167,33 @@ def docker_image_exists(image: str) -> bool | None:
         return None
 
 
+def docker_image_awkit_version(image: str) -> str | None:
+    """读取本机基础镜像 LABEL awkit.version（不存在、未标注或不可连接时返回 None）。"""
+    if is_in_container():
+        return None
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [docker_bin, "image", "inspect", "-f", '{{index .Config.Labels "awkit.version"}}', image],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            check=False,
+        )
+    except Exception:
+        return None
+    if res.returncode != 0:
+        return None
+    val = res.stdout.strip()
+    if not val or val in ("unknown", "<no value>"):
+        return None
+    return val
+
+
 def _resolve_build_args(
     dest: Path | None,
     apt_mirror: str | None,
@@ -179,16 +215,27 @@ def _resolve_build_args(
 def build_image_command(
     spec: BaseImageSpec,
     *,
+    registry: dict[str, BaseImageSpec] | None = None,
     build_args: dict[str, str] | None = None,
     no_cache: bool = False,
+    awkit_version: str | None = None,
 ) -> list[str]:
     cmd = ["docker", "build", "-f", str(spec.dockerfile), "-t", spec.image]
     if no_cache:
         cmd.append("--no-cache")
     for k, v in (build_args or {}).items():
         cmd.extend(["--build-arg", f"{k}={v}"])
-    if spec.base_from == "base":
-        cmd.extend(["--build-arg", "BASE_IMAGE=common-ai-base:1"])
+    if spec.name == "base":
+        ver = awkit_version or common.parse_kit_version()
+        cmd.extend(["--build-arg", f"AWKIT_VERSION={ver}"])
+    if spec.base_from:
+        parent_img = ""
+        if registry and spec.base_from in registry:
+            parent_img = registry[spec.base_from].image
+        elif spec.base_from == "base":
+            parent_img = "common-ai-base:1"
+        if parent_img:
+            cmd.extend(["--build-arg", f"BASE_IMAGE={parent_img}"])
     cmd.append(str(spec.context))
     return cmd
 
@@ -225,6 +272,8 @@ def build_local_awkit_wheel(dest_dir: Path) -> Path:
                 continue
             if rel.parts[:2] == ("docker_base", "_awkit_dist") and fp.suffix.lower() == ".whl":
                 continue
+            if arc_prefix == "awkit/_bundled/template" and rel.as_posix() == ".docker/.env":
+                continue
             items.append((f"{arc_prefix}/{rel.as_posix()}", fp))
         return items
 
@@ -234,13 +283,18 @@ def build_local_awkit_wheel(dest_dir: Path) -> Path:
     file_entries.extend(_collect_tree(common.PLUGINS_DIR, "awkit/_bundled/plugins"))
 
     with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        def _write_bytes(arcname: str, data: bytes) -> None:
-            zf.writestr(arcname, data)
+        def _write_bytes(arcname: str, data: bytes, *, executable: bool = False) -> None:
+            zinfo = zipfile.ZipInfo(arcname)
+            zinfo.compress_type = zipfile.ZIP_DEFLATED
+            mode = 0o100755 if executable else 0o100644
+            zinfo.external_attr = (mode & 0xFFFF) << 16
+            zf.writestr(zinfo, data)
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
             records.append((arcname, f"sha256={digest}", len(data)))
 
         for arcname, src_fp in file_entries:
-            _write_bytes(arcname, src_fp.read_bytes())
+            is_exec = src_fp.suffix.lower() == ".sh" or (os.name != "nt" and os.access(src_fp, os.X_OK))
+            _write_bytes(arcname, src_fp.read_bytes(), executable=is_exec)
 
         _write_bytes(
             f"{dist_info}/METADATA",
@@ -262,7 +316,7 @@ def build_local_awkit_wheel(dest_dir: Path) -> Path:
         )
         _write_bytes(
             f"{dist_info}/entry_points.txt",
-            "[console_scripts]\nawkit = awkit.cli:main\n".encode("utf-8"),
+            "[console_scripts]\nawkit = awkit.cli:main\nagent-workspace-kit = awkit.cli:main\n".encode("utf-8"),
         )
 
         rec_buf = io.StringIO(newline="")
@@ -316,7 +370,7 @@ def cmd_build_image(
             print(f"[SKIP] 基础镜像已存在: {spec.name} ({spec.image})")
             continue
         if dry_run:
-            cmd = build_image_command(spec, build_args=build_args, no_cache=no_cache)
+            cmd = build_image_command(spec, registry=registry, build_args=build_args, no_cache=no_cache)
             print(f"[DRY-RUN] {spec.name} ({spec.image}): {' '.join(cmd)}")
             built_any = True
             continue
@@ -332,10 +386,10 @@ def cmd_build_image(
                 )
                 build_local_awkit_wheel(tmp_ctx / "_awkit_dist")
                 eff_spec = replace(spec, dockerfile=tmp_ctx / spec.dockerfile.name, context=tmp_ctx)
-                cmd = build_image_command(eff_spec, build_args=build_args, no_cache=no_cache)
+                cmd = build_image_command(eff_spec, registry=registry, build_args=build_args, no_cache=no_cache)
                 res = subprocess.run(cmd, check=False)
         else:
-            cmd = build_image_command(spec, build_args=build_args, no_cache=no_cache)
+            cmd = build_image_command(spec, registry=registry, build_args=build_args, no_cache=no_cache)
             res = subprocess.run(cmd, check=False)
         if res.returncode != 0:
             print(f"[FAIL] 构建基础镜像失败: {spec.name} ({spec.image})")
@@ -353,10 +407,12 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
     dest_res = dest.resolve()
     registry = collect_base_images(dest_res if dest_res.is_dir() else None)
     required = {s.name for s in required_images_for_project(dest_res, registry)} if dest_res.is_dir() else set()
+    host_ver = common.parse_kit_version()
     rows: list[dict[str, Any]] = []
     for name in sorted(registry):
         spec = registry[name]
         exists = docker_image_exists(spec.image)
+        img_awkit_ver = docker_image_awkit_version(spec.image) if (exists is True and name == "base") else None
         rows.append(
             {
                 "name": spec.name,
@@ -365,6 +421,7 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
                 "source": spec.source,
                 "required_by_project": spec.name in required,
                 "present": exists,
+                "awkit_version": img_awkit_ver,
             }
         )
     if as_json:
@@ -374,7 +431,15 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
     for r in rows:
         req_tag = " [本项目需要]" if r["required_by_project"] else ""
         if r["present"] is True:
-            st = "已存在"
+            if r["awkit_version"]:
+                stale = (
+                    common.parse_semver(r["awkit_version"]) is not None
+                    and common.parse_semver(host_ver) is not None
+                    and common.parse_semver(r["awkit_version"]) < common.parse_semver(host_ver)  # type: ignore[operator]
+                )
+                st = f"已存在 (awkit=v{r['awkit_version']}{', 建议 --rebuild 同步宿主机 v' + host_ver if stale else ''})"
+            else:
+                st = "已存在"
         elif r["present"] is False:
             st = "未构建"
         else:

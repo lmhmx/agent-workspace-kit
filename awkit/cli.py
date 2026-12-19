@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -24,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import common, creator, docker_images, hook_bus, lint, upgrader
+from . import common, creator, docker_images, hook_bus, lint, plugin_runtime, upgrader
 from .common import (
     COMPOSE_REL,
     DOCKER_ENV_REL,
@@ -33,11 +35,13 @@ from .common import (
     configure_stdio,
     is_in_container,
     read_docker_env,
+    resolve_default_dest,
     resolve_manifest_path,
 )
 from .plugin_runtime import sha256_dir
 from .plugins import (
     PROJECT_PLUGINS_REL,
+    collect_project_python_deps,
     discover_builtin_plugins,
     discover_project_plugins,
     export_plugin_file,
@@ -78,15 +82,17 @@ def _cmd_check(argv: list[str]) -> int:
         prog="awkit check",
         description="检查派生项目是否与当前模板基线同步（等价于 awkit upgrade --check）",
     )
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--diff", action="store_true", help="同时输出待更新文件的 unified diff")
     ap.add_argument("--adopt", action="store_true", help="对无受管清单的存量项目执行反推检查")
     ap.add_argument("--bridges", default="", help="可选：检查追加工具桥接后的同步差异")
     ap.add_argument("--docker", action="store_true", help="可选：检查为本机项目启用 Docker 容器编排后的同步差异")
+    ap.add_argument("--no-docker", action="store_true", help="可选：检查切换至纯本机无容器模式后的同步差异")
     ap.add_argument("--devcontainer", action="store_true", help="可选：检查追加 Dev Container 后的同步差异")
     args = ap.parse_args(argv)
 
-    fwd: list[str] = ["--dest", str(args.dest), "--check"]
+    eff_dest = resolve_default_dest(args.dest)
+    fwd: list[str] = ["--dest", str(eff_dest), "--check"]
     if args.diff:
         fwd.append("--diff")
     if args.adopt:
@@ -95,6 +101,8 @@ def _cmd_check(argv: list[str]) -> int:
         fwd.extend(["--bridges", args.bridges])
     if args.docker:
         fwd.append("--docker")
+    if args.no_docker:
+        fwd.append("--no-docker")
     if args.devcontainer:
         fwd.append("--devcontainer")
     return upgrader.main(fwd, prog="awkit check", default_dest=Path("."), configure_io=False)
@@ -281,17 +289,13 @@ def _doctor_check_plugins(dest: Path) -> dict[str, Any]:
 
 
 def _doctor_check_governance(dest: Path) -> dict[str, Any]:
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
     try:
-        res = subprocess.run(
-            [sys.executable, "-m", "awkit", "lint", "--dest", str(dest), "--only", "governance", "--json"],
-            cwd=str(dest),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-        )
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = lint.main(["--dest", str(dest), "--only", "governance", "--json"], configure_io=False)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
     except Exception as exc:
         return {
             "status": "fail",
@@ -301,10 +305,12 @@ def _doctor_check_governance(dest: Path) -> dict[str, Any]:
             "message": f"执行失败: {exc}",
         }
 
+    raw_out = out_buf.getvalue()
+    raw_err = err_buf.getvalue()
     try:
-        data = json.loads(res.stdout)
+        data = json.loads(raw_out)
     except Exception as exc:
-        err_detail = (res.stderr or res.stdout).strip()[:200]
+        err_detail = (raw_err or raw_out).strip()[:200]
         return {
             "status": "fail",
             "present": True,
@@ -315,10 +321,10 @@ def _doctor_check_governance(dest: Path) -> dict[str, Any]:
 
     gov_issues = list(data.get("issues", []))
     gov_warnings = list(data.get("warnings", []))
-    ok = bool(data.get("ok")) and res.returncode == 0 and not gov_issues
+    ok = bool(data.get("ok")) and rc == 0 and not gov_issues
     if not ok:
         if not gov_issues:
-            gov_issues.append(f"awkit lint --only governance 退出码非 0 ({res.returncode})")
+            gov_issues.append(f"awkit lint --only governance 退出码非 0 ({rc})")
         return {
             "status": "fail",
             "present": True,
@@ -573,6 +579,19 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
         for spec in required_specs:
             if not _docker_image_present(docker_bin, spec.image):
                 missing_images.append(spec.name)
+            elif spec.name == "base":
+                img_ver = docker_images.docker_image_awkit_version(spec.image)
+                host_ver = common.parse_kit_version()
+                if (
+                    img_ver
+                    and common.parse_semver(img_ver) is not None
+                    and common.parse_semver(host_ver) is not None
+                    and common.parse_semver(img_ver) < common.parse_semver(host_ver)  # type: ignore[operator]
+                ):
+                    warnings.append(
+                        f"本机基础镜像 {spec.image} 内预装的 awkit (v{img_ver}) 低于宿主机版本 (v{host_ver})"
+                        "（建议运行 `awkit docker build-image base --rebuild` 同步容器内 /opt/awkit）"
+                    )
         if missing_images:
             targets = " ".join(missing_images)
             warnings.append(
@@ -688,11 +707,11 @@ def _cmd_doctor(argv: list[str]) -> int:
         prog="awkit doctor",
         description="对派生项目执行综合健康诊断（清单同步、插件契约与同步、治理门禁、Git/Hook、Docker CLI、.docker/.env）",
     )
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出诊断结果")
     args = ap.parse_args(argv)
 
-    dest = args.dest.resolve()
+    dest = resolve_default_dest(args.dest)
     if not dest.is_dir():
         err_msg = f"目标项目目录不存在: {dest}"
         if args.json:
@@ -793,11 +812,11 @@ def _cmd_doctor(argv: list[str]) -> int:
 
 def _cmd_plugin_list(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit plugin list", description="列出内置可用插件及（若位于项目内）当前项目已安装插件")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     args = ap.parse_args(argv)
 
-    dest = args.dest.resolve()
+    dest = resolve_default_dest(args.dest)
     builtin = discover_builtin_plugins()
     is_project = dest.is_dir() and (
         resolve_manifest_path(dest) is not None
@@ -854,19 +873,18 @@ def _cmd_plugin_list(argv: list[str]) -> int:
 def _cmd_plugin_add(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit plugin add", description="向派生项目启用内置插件或安装本地插件目录")
     ap.add_argument("spec", help="内置插件 ID（如 report-cn）或本地插件目录路径")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--force", action="store_true", help="若插件已存在则强制覆盖重装")
     ap.add_argument("--skills", action="store_true", help="同步导出 .agents/skills/ 技能存根")
     ap.add_argument("--build-image", action="store_true", help="安装后在宿主机构建插件所需的共享基础镜像")
     args = ap.parse_args(argv)
 
+    dest_res = resolve_default_dest(args.dest)
     try:
-        pid, info = install_plugin(args.dest, args.spec, force=args.force)
+        pid, info = install_plugin(dest_res, args.spec, force=args.force)
     except (ValueError, OSError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
-
-    dest_res = args.dest.resolve()
     sync = info["sync"]
     if args.skills:
         sync = sync_project_plugins(dest_res, sync_skills=True)
@@ -916,12 +934,13 @@ def _cmd_plugin_add(argv: list[str]) -> int:
 def _cmd_plugin_remove(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit plugin remove", description="从派生项目卸载已安装插件")
     ap.add_argument("plugin_id", help="待卸载的插件 ID")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--force", action="store_true", help="即使插件目录存在本地改动也强制卸载")
     args = ap.parse_args(argv)
 
+    dest_res = resolve_default_dest(args.dest)
     try:
-        res = remove_plugin(args.dest, args.plugin_id, force=args.force)
+        res = remove_plugin(dest_res, args.plugin_id, force=args.force)
     except (ValueError, OSError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
@@ -936,7 +955,7 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
         print(f"  - 已更新依赖文件插件区块: {', '.join(sync['deps_updated'])}")
     if sync.get("docker_env_updated"):
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
-    if (args.dest.resolve() / COMPOSE_REL).is_file() and (
+    if (dest_res / COMPOSE_REL).is_file() and (
         sync.get("compose_updated") or sync.get("deps_updated")
     ):
         print(f"[INFO] 提示: 请运行 docker compose -f {COMPOSE_REL} up -d --build 重建 box 容器。")
@@ -949,7 +968,7 @@ def _cmd_plugin_new(argv: list[str]) -> int:
         description="按 Plugin Contract v1 快速生成自定义插件脚手架",
     )
     ap.add_argument("plugin_id", help="新插件 ID（小写字母/数字/_/-，长度 1-40）")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="输出根目录或目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="输出根目录或目标派生项目目录（默认当前目录，--install 时自动向上寻根）")
     ap.add_argument("--name", default="", help="可选：插件展示名称（默认同 plugin_id）")
     ap.add_argument("--with-check", action="store_true", help="生成示例质检模块 checks/check_<id>.py")
     ap.add_argument("--with-hook", action="store_true", help="生成示例运行时钩子 scripts/hook_<id>.py（接入 awkit hook）")
@@ -957,10 +976,11 @@ def _cmd_plugin_new(argv: list[str]) -> int:
     ap.add_argument("--install", action="store_true", help="直接生成到 <dest>/.awkit/plugins/<id>/ 并在派生项目中同步宿主配置与清单")
     args = ap.parse_args(argv)
 
+    eff_dest = resolve_default_dest(args.dest) if args.install else (args.dest or Path(".")).resolve()
     try:
         res = scaffold_new_plugin(
             args.plugin_id,
-            args.dest,
+            eff_dest,
             name=args.name,
             with_check=args.with_check,
             with_hook=args.with_hook,
@@ -1019,12 +1039,12 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
         prog="awkit plugin sync",
         description=f"同步活跃插件依赖、{COMPOSE_REL} 插件编排区块与缺失种子（可选 --skills 导出存根）",
     )
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--skills", action="store_true", help="同时导出 .agents/skills/ 技能存根")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出同步结果")
     args = ap.parse_args(argv)
 
-    dest = args.dest.resolve()
+    dest = resolve_default_dest(args.dest)
     if not dest.is_dir():
         print(f"[FAIL] 目标项目目录不存在: {dest}", file=sys.stderr)
         return 1
@@ -1063,11 +1083,12 @@ def _cmd_plugin_show(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit plugin show", description="查看插件使用说明 (SKILL.md) 或其他文件")
     ap.add_argument("plugin_id", help="插件 ID")
     ap.add_argument("file", nargs="?", default=None, help="可选：插件内相对路径（默认 SKILL.md）")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--list", action="store_true", help="列出该插件内的全部文件及项目覆盖状态")
     args = ap.parse_args(argv)
+    dest = resolve_default_dest(args.dest)
     try:
-        out = show_plugin_doc(args.dest, args.plugin_id, rel_file=args.file, list_files=args.list)
+        out = show_plugin_doc(dest, args.plugin_id, rel_file=args.file, list_files=args.list)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
@@ -1079,11 +1100,12 @@ def _cmd_plugin_export(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit plugin export", description="导出内置插件文件至 .awkit/plugins/<id>/ 进行单文件覆盖")
     ap.add_argument("plugin_id", help="插件 ID")
     ap.add_argument("file", help="插件内相对路径（如 checks/terms/general.json）")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--force", action="store_true", help="若目标覆盖文件已存在则强制覆盖")
     args = ap.parse_args(argv)
+    dest = resolve_default_dest(args.dest)
     try:
-        out_path = export_plugin_file(args.dest, args.plugin_id, args.file, force=args.force)
+        out_path = export_plugin_file(dest, args.plugin_id, args.file, force=args.force)
     except (FileNotFoundError, FileExistsError, ValueError, OSError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
@@ -1091,10 +1113,81 @@ def _cmd_plugin_export(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_plugin_deps(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="awkit plugin deps",
+        description="汇总、导出或在当前 Python 虚拟环境中安装活跃插件声明的 Python 依赖（兼容本机 --no-docker 与容器模式）",
+    )
+    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
+    ap.add_argument("-o", "--out", default=None, type=Path, help="将插件依赖受管区块写入/合并到指定 requirements.txt 文件")
+    ap.add_argument("--install", action="store_true", help="使用当前 Python 解释器 (pip install) 直接安装全部插件 Python 依赖")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出汇总结果")
+    args = ap.parse_args(argv)
+
+    dest = resolve_default_dest(args.dest)
+    try:
+        dep_lines, pkg_specs = collect_project_python_deps(dest)
+    except ValueError as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "dest": str(dest), "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
+    out_written: str | None = None
+    if args.out is not None:
+        out_fp = args.out if args.out.is_absolute() else (dest / args.out)
+        old_txt = out_fp.read_text(encoding="utf-8-sig") if out_fp.is_file() else "# 项目 Python 依赖清单\n"
+        new_txt = plugin_runtime.apply_dep_file_plugin_block(old_txt, dep_lines)
+        out_fp.parent.mkdir(parents=True, exist_ok=True)
+        out_fp.write_text(new_txt, encoding="utf-8", newline="\n")
+        out_written = str(out_fp.resolve())
+
+    installed_rc = 0
+    if args.install and pkg_specs:
+        res = subprocess.run([sys.executable, "-m", "pip", "install", *pkg_specs], cwd=str(dest), check=False)
+        installed_rc = res.returncode
+        if installed_rc != 0:
+            if args.json:
+                print(json.dumps({"ok": False, "dest": str(dest), "packages": pkg_specs, "exit_code": installed_rc}, ensure_ascii=False, indent=2))
+            return installed_rc
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "dest": str(dest),
+                    "lines": dep_lines,
+                    "packages": pkg_specs,
+                    "out_file": out_written,
+                    "installed": bool(args.install),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if out_written:
+        print(f"[OK] 已将插件 Python 依赖区块写入: {out_written}（共 {len(pkg_specs)} 项依赖）")
+    if args.install:
+        if pkg_specs:
+            print(f"[OK] 已在当前 Python 环境中安装 {len(pkg_specs)} 项插件依赖。")
+        else:
+            print("[INFO] 当前活跃插件未声明额外 Python 依赖。")
+    if not out_written and not args.install:
+        if dep_lines:
+            print("\n".join(dep_lines))
+        else:
+            print("# (当前活跃插件未声明额外 Python 依赖)")
+    return 0
+
+
 def _cmd_plugin(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit plugin",
-        description="管理自包含插件（list / add / remove / show / export / new / validate / sync）",
+        description="管理自包含插件（list / add / remove / show / export / deps / new / validate / sync）",
     )
     sub = ap.add_subparsers(dest="subcommand", metavar="<subcommand>")
     sub.add_parser("list", add_help=False, help="列出内置可用插件与当前项目已启用插件")
@@ -1102,6 +1195,7 @@ def _cmd_plugin(argv: list[str]) -> int:
     sub.add_parser("remove", add_help=False, help="禁用/卸载插件并清理宿主存根")
     sub.add_parser("show", add_help=False, help="输出插件 SKILL.md 或指定文件内容")
     sub.add_parser("export", add_help=False, help="导出内置插件文件到 .awkit/plugins/<id>/ 用于项目定制覆盖")
+    sub.add_parser("deps", add_help=False, help="汇总、导出或一键安装活跃插件的 Python 依赖")
     sub.add_parser("new", add_help=False, help="按 Plugin Contract v1 生成自定义插件脚手架")
     sub.add_parser("validate", add_help=False, help="按 Plugin Contract v1 校验插件目录")
     sub.add_parser("sync", add_help=False, help=f"同步活跃插件依赖与 {COMPOSE_REL} 插件编排区块")
@@ -1116,6 +1210,7 @@ def _cmd_plugin(argv: list[str]) -> int:
         "remove": _cmd_plugin_remove,
         "show": _cmd_plugin_show,
         "export": _cmd_plugin_export,
+        "deps": _cmd_plugin_deps,
         "new": _cmd_plugin_new,
         "validate": _cmd_plugin_validate,
         "sync": _cmd_plugin_sync,
@@ -1131,20 +1226,20 @@ def _cmd_plugin(argv: list[str]) -> int:
 
 def _cmd_brief(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit brief", description="输出项目开工状态快照（进展、聚焦、插件、任务、Git、容器）")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标项目根目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--agents", default=None, type=Path, help="AGENTS.md 路径")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     args = ap.parse_args(argv)
-    return lint.run_brief(args.dest, agents=args.agents, as_json=args.json)
+    return lint.run_brief(resolve_default_dest(args.dest), agents=args.agents, as_json=args.json)
 
 
 def _cmd_tools(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit tools", description="输出底座与活跃插件声明的工具总清单")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标项目根目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--agents", default=None, type=Path, help="AGENTS.md 路径")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     args = ap.parse_args(argv)
-    return lint.run_tools(args.dest, agents=args.agents, as_json=args.json)
+    return lint.run_tools(resolve_default_dest(args.dest), agents=args.agents, as_json=args.json)
 
 
 def _cmd_lint(argv: list[str]) -> int:
@@ -1159,15 +1254,15 @@ def _cmd_run(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit run", description="按活跃插件（含项目单文件覆盖）运行插件内脚本工具")
     ap.add_argument("plugin_id", help="插件 ID（如 changelog / report-cn）")
     ap.add_argument("tool", help="工具脚本名（如 log_tool / tex_to_docx，不含 .py 亦可）")
-    ap.add_argument("--dest", default=Path("."), type=Path, help="目标项目根目录（默认当前目录）")
+    ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     if "--" in argv:
         idx = argv.index("--")
         head = argv[:idx]
         extra = argv[idx + 1 :]
         args = ap.parse_args(head)
-        return run_plugin_tool(args.dest, args.plugin_id, args.tool, extra)
+        return run_plugin_tool(resolve_default_dest(args.dest), args.plugin_id, args.tool, extra)
 
-    dest = Path(".")
+    dest: Path | None = None
     pos: list[str] = []
     extra: list[str] = []
     i = 0
@@ -1199,7 +1294,7 @@ def _cmd_run(argv: list[str]) -> int:
     if len(pos) < 2:
         ap.parse_args(argv)
         return 2
-    return run_plugin_tool(dest, pos[0], pos[1], extra)
+    return run_plugin_tool(resolve_default_dest(dest), pos[0], pos[1], extra)
 
 
 def _cmd_docker(argv: list[str]) -> int:
@@ -1221,7 +1316,7 @@ def _cmd_docker(argv: list[str]) -> int:
     if subcmd == "build-image":
         bap = argparse.ArgumentParser(prog="awkit docker build-image", description="在宿主机构建共享基础镜像")
         bap.add_argument("targets", nargs="*", help="镜像名（如 base / report-cn；不传则按 --dest 自动推断）")
-        bap.add_argument("--dest", default=Path("."), type=Path, help="目标项目目录（默认当前目录）")
+        bap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         bap.add_argument("--all", action="store_true", help="构建全部已知共享基础镜像")
         bap.add_argument("--rebuild", action="store_true", help="即使本机已存在镜像也强制重建")
         bap.add_argument("--no-cache", action="store_true", help="传递 --no-cache 给 docker build")
@@ -1230,7 +1325,7 @@ def _cmd_docker(argv: list[str]) -> int:
         bap.add_argument("--pip-index-url", default=None, help="可选：覆盖 PIP_INDEX_URL 构建参数")
         bargs = bap.parse_args(rest)
         return docker_images.cmd_build_image(
-            dest=bargs.dest,
+            dest=resolve_default_dest(bargs.dest),
             targets=bargs.targets,
             build_all=bargs.all,
             rebuild=bargs.rebuild,
@@ -1241,16 +1336,16 @@ def _cmd_docker(argv: list[str]) -> int:
         )
     if subcmd == "list-images":
         lap = argparse.ArgumentParser(prog="awkit docker list-images", description="列出共享基础镜像")
-        lap.add_argument("--dest", default=Path("."), type=Path, help="目标项目目录（默认当前目录）")
+        lap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         lap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
         largs = lap.parse_args(rest)
-        return docker_images.cmd_list_images(dest=largs.dest, as_json=largs.json)
+        return docker_images.cmd_list_images(dest=resolve_default_dest(largs.dest), as_json=largs.json)
     if subcmd == "show-image":
         sap = argparse.ArgumentParser(prog="awkit docker show-image", description="查看基础镜像 Dockerfile")
         sap.add_argument("name", nargs="?", default="base", help="镜像名（默认 base）")
-        sap.add_argument("--dest", default=Path("."), type=Path, help="目标项目目录（默认当前目录）")
+        sap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         sargs = sap.parse_args(rest)
-        return docker_images.cmd_show_image(dest=sargs.dest, name=sargs.name)
+        return docker_images.cmd_show_image(dest=resolve_default_dest(sargs.dest), name=sargs.name)
 
     ap.parse_args(argv)
     ap.print_help()
@@ -1282,14 +1377,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-V", "--version", action="store_true", help="显示当前模板基线版本与提交号")
     sub = ap.add_subparsers(dest="command", metavar="<command>")
     sub.add_parser("init", add_help=False, help="派生新业务项目（支持 --plugins / --no-docker / --archive-existing）")
-    sub.add_parser("upgrade", add_help=False, help="升级派生项目模板基线、接管存量目录（--adopt）或补装 Docker（--docker）")
-    sub.add_parser("check", add_help=False, help="检查项目与模板基线同步状态（--dest 默认 .）")
+    sub.add_parser("upgrade", add_help=False, help="升级派生项目模板基线、接管存量目录（--adopt）或切换 Docker/本机模式（--docker/--no-docker）")
+    sub.add_parser("check", add_help=False, help="检查项目与模板基线同步状态（默认自动定位项目根）")
     sub.add_parser("scan", add_help=False, help="递归扫描目录下的派生项目并汇总同步状态")
     sub.add_parser("doctor", add_help=False, help="综合项目健康检查（清单/插件/治理/Git/Docker/.docker/.env）")
     sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（进展、插件、任务、Git、容器）")
     sub.add_parser("lint", add_help=False, help="运行项目治理与插件质检模块")
     sub.add_parser("tools", add_help=False, help="输出底座与活跃插件声明的工具总清单")
-    sub.add_parser("plugin", add_help=False, help="插件管理（list / add / remove / show / export / new / validate / sync）")
+    sub.add_parser("plugin", add_help=False, help="插件管理（list / add / remove / show / export / deps / new / validate / sync）")
     sub.add_parser("docker", add_help=False, help="宿主机共享基础镜像管理（build-image / list-images / show-image）")
     sub.add_parser("run", add_help=False, help="运行活跃插件工具脚本（awkit run <plugin> <tool> ...）")
     sub.add_parser("hook", add_help=False, help="插件运行时钩子分发总线")

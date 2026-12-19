@@ -318,6 +318,106 @@ class ProjectLifecycleTests(unittest.TestCase):
             hk = _awkit(["hook", "session-start", "--dest", str(proj)])
             self.assertEqual(hk.returncode, 0, msg=hk.stdout + hk.stderr)
 
+    def test_upward_dest_discovery_disable_docker_fail_closed_and_multitier_images(self) -> None:
+        import zipfile
+        from awkit import docker_images
+        from awkit import plugin_runtime as rt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Wheel 权限与双入口点验证
+            whl_path = docker_images.build_local_awkit_wheel(tmp_dir / "dist_d041")
+            with zipfile.ZipFile(whl_path, "r") as zf:
+                ep_name = next(n for n in zf.namelist() if n.endswith(".dist-info/entry_points.txt"))
+                ep_txt = zf.read(ep_name).decode("utf-8")
+                self.assertIn("awkit = awkit.cli:main", ep_txt)
+                self.assertIn("agent-workspace-kit = awkit.cli:main", ep_txt)
+                self.assertFalse(any(n.endswith(".docker/.env") for n in zf.namelist()))
+
+            # 2) 子目录向上自动发现 .awkit 项目根（不传 --dest）
+            proj = tmp_dir / "sub_discover_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(proj), "--name", "sub_discover_proj", "--plugins", "report-cn"]).returncode, 0)
+            nested_dir = proj / "src" / "deep" / "module"
+            nested_dir.mkdir(parents=True, exist_ok=True)
+            sub_brief = _awkit(["brief", "--json"], cwd=nested_dir)
+            self.assertEqual(sub_brief.returncode, 0, msg=sub_brief.stdout + sub_brief.stderr)
+            self.assertEqual(Path(json.loads(sub_brief.stdout)["root"]).resolve(), proj.resolve())
+            self.assertEqual(_awkit(["lint"], cwd=nested_dir).returncode, 0)
+            self.assertEqual(_awkit(["check"], cwd=nested_dir).returncode, 0)
+
+            # 3) 对称切换：Docker -> upgrade --no-docker -> upgrade --docker
+            chk_nd = _awkit(["check", "--dest", str(proj), "--no-docker"])
+            self.assertEqual(chk_nd.returncode, 1)
+            upg_nd = _awkit(["upgrade", "--dest", str(proj), "--no-docker"])
+            self.assertEqual(upg_nd.returncode, 0, msg=upg_nd.stdout + upg_nd.stderr)
+            self.assertFalse((proj / ".docker").exists())
+            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+            self.assertEqual(_awkit(["lint", "--dest", str(proj)]).returncode, 0)
+
+            upg_dk = _awkit(["upgrade", "--dest", str(proj), "--docker"])
+            self.assertEqual(upg_dk.returncode, 0, msg=upg_dk.stdout + upg_dk.stderr)
+            self.assertTrue((proj / ".docker" / "compose.yml").is_file())
+            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+
+            # 4) upgrader 对损坏的已启用本地插件 fail-closed
+            bad_plug = proj / ".awkit" / "plugins" / "broken-local"
+            bad_plug.mkdir(parents=True, exist_ok=True)
+            (bad_plug / "plugin.json").write_text("{broken json", encoding="utf-8")
+            cfg_p = proj / ".awkit" / "config.json"
+            cfg_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
+            cfg_obj["enabled_plugins"] = ["report-cn", "broken-local"]
+            cfg_p.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.assertNotEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+            cfg_obj["enabled_plugins"] = ["report-cn"]
+            cfg_p.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            import shutil
+            shutil.rmtree(bad_plug)
+
+            # 5) 多级 base_from 镜像链拓扑规划与 AWKIT_VERSION 构建参数
+            tier3_dir = proj / ".awkit" / "plugins" / "tier3-img"
+            (tier3_dir / "docker").mkdir(parents=True, exist_ok=True)
+            (tier3_dir / "SKILL.md").write_text("---\nname: tier3-img\ndescription: tier3\n---\n", encoding="utf-8")
+            (tier3_dir / "docker" / "Dockerfile.base").write_text("ARG BASE_IMAGE=common-ai-report:1\nFROM ${BASE_IMAGE}\n", encoding="utf-8")
+            (tier3_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "tier3-img",
+                        "name": "Tier3",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "3-tier base image test",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {
+                            "docker": {
+                                "base_image": "common-ai-tier3:1",
+                                "base_from": "report-cn",
+                                "base_dockerfile": "docker/Dockerfile.base",
+                                "base_context": "docker",
+                            }
+                        },
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            cfg_obj["enabled_plugins"] = []
+            cfg_p.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            sync_tier3 = _awkit(["plugin", "sync", "--dest", str(proj)])
+            self.assertEqual(sync_tier3.returncode, 0, msg=sync_tier3.stdout + sync_tier3.stderr)
+
+            plan_info = rt.resolve_docker_bootstrap_plan(proj)
+            self.assertEqual(plan_info["box_base_image"], "common-ai-tier3:1")
+            self.assertEqual([item["service"] for item in plan_info["base_chain"]], ["base", "report-cn", "tier3-img"])
+
+            registry = docker_images.collect_base_images(proj)
+            base_cmd = docker_images.build_image_command(registry["base"], registry=registry)
+            self.assertTrue(any(a.startswith("AWKIT_VERSION=") for a in base_cmd), msg=base_cmd)
+            tier3_cmd = docker_images.build_image_command(registry["tier3-img"], registry=registry)
+            self.assertIn("BASE_IMAGE=common-ai-report:1", tier3_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

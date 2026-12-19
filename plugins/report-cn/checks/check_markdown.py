@@ -58,7 +58,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     if not md_files:
         md_files = ctx.targets(NAME)
     if not md_files:
-        reason = "未指定 --md 且未配置 lint_config.json targets.markdown"
+        reason = "未指定 --md 且未配置 .awkit/config.json targets.markdown"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

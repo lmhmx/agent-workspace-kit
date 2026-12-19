@@ -43,13 +43,13 @@
         "scenario": "对已有 Word 执行 OOXML 精修",
         "script": "scripts/docx_polish.py",
         "summary": "公式居中右编号、表头加粗、补框线、分节页码、清理 U+200B 与子元素排序（纯标准库）",
-        "usage": "awkit run report-cn docx_polish -- deliverables/raw.docx -o deliverables/out.docx"
+        "usage": "awkit run report-cn docx_polish -- .awkit/tmp/raw.docx -o docs/out.docx"
       },
       {
         "scenario": "校验 Word 模板与 OOXML 合规",
         "script": "scripts/docx_ooxml.py",
         "summary": "检查样式模板缺失项，或审计 `.docx` 子元素顺序与 `tblW` 属性（纯标准库）",
-        "usage": "awkit run report-cn docx_ooxml -- audit deliverables/out.docx"
+        "usage": "awkit run report-cn docx_ooxml -- audit docs/out.docx"
       },
       {
         "scenario": "生成 PPT 原生可编辑公式",
@@ -61,7 +61,7 @@
         "scenario": "导出文档逐页 PNG 抽检",
         "script": "scripts/render_preview.py",
         "summary": "将 `.docx`/`.pptx`/`.pdf` 转为逐页 PNG 供视觉核验（LibreOffice + pdftoppm）",
-        "usage": "awkit run report-cn render_preview -- deliverables/out.docx"
+        "usage": "awkit run report-cn render_preview -- docs/out.docx"
       }
     ],
     "docker": {

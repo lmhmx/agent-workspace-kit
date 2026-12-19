@@ -241,3 +241,9 @@
 - **日期**：2026-12-19
 - **决策**：`.awkit/` 极简收口与离线底座打包：取消 `.awkit/tasks/` 与 `.awkit/scripts/`（阶段任务按需归入 `docs/dev/tasks/`），取消预建空 `.awkit/plugins/` 目录（按需自动创建），将 `changelog.md` 视图移至 `docs/dev/changelog.md`；宿主机 `awkit docker build-image base` 自动用纯标准库打包本地 `awkit` wheel 离线装入 `common-ai-base:1` 的 `/opt/awkit`；删除旧版 `scripts/` 兼容垫片并修复 `remote_docker.py` `.awkit/tmp/`、`awkit run --dest` 及单文件覆写盲区。
 - **原因**：将人类可共享文档与工具配置彻底拆分、实现零警告基线与离线同版本容器构建，并消除双真源与架构审查遗留缺陷。
+
+## D041
+
+- **日期**：2026-12-19
+- **决策**：完成架构评估改进收口：将 `upgrader` 改为纯内存模板渲染、对损坏插件 fail-closed 并支持对称 `upgrade --no-docker`；同步维护 `manifest.json` 的 `plugins` 元数据，新增子目录向上自动寻根与宿主机插件依赖命令 `awkit plugin deps`；支持多级 `base_from` 镜像链、`AWKIT_VERSION` 镜像标签与离线 wheel 权限/双入口点；加固 `hook_guard` 自保护（拦截篡改 `.git`/客户端钩子配置/内置插件 `plugin.json` 及 `rm` 删除受保护文件）、中文路径 `quotepath=false`、GUI `pre-commit` 解释器注入与 `doctor` 进程内门禁调用，清理废弃 `# KIT:PLUGINS-SERVICES` 与旧路径残留。
+- **原因**：消除升级与插件状态漂移、多级基础镜像构建、运行时护栏自保护盲区及跨平台体验短板，在零历史兼容包袱前提下完成 `v0.2.0` 发布前全面加固。

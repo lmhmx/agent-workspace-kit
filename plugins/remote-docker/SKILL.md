@@ -73,5 +73,5 @@ docker compose -f .docker/compose.yml exec box python src/train.py
    awkit run remote-docker remote_docker -- kill --name train_v1
 
    # 按需单向拉取单个远程预览图或交付件至本地 .awkit/tmp/remote-fetch/（禁止目录或整仓拉取）
-   awkit run remote-docker remote_docker -- fetch deliverables/fig1.png
+   awkit run remote-docker remote_docker -- fetch docs/fig1.png
    ```

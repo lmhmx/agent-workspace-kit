@@ -29,9 +29,9 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 - **LaTeX → Word（含可选 PDF）**：
   `awkit run report-cn tex_to_docx -- --tex docs/main.tex`（加 `--with-pdf` 同步编译 PDF）
 - **独立 OOXML 精修**：
-  `awkit run report-cn docx_polish -- deliverables/raw.docx -o deliverables/out.docx`
+  `awkit run report-cn docx_polish -- .awkit/tmp/raw.docx -o docs/out.docx`
 - **OOXML 合规审计 / 模板体检**：
-  `awkit run report-cn docx_ooxml -- audit deliverables/out.docx`
+  `awkit run report-cn docx_ooxml -- audit docs/out.docx`
 - **PPT 原生可编辑 OMML 公式**：
   `awkit run report-cn latex_to_omml -- --latex "E = mc^2"`
 
@@ -39,19 +39,19 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 - 按交付物类型运行自动化红线与术语自检：
   - `awkit lint --tex docs/main.tex`
   - `awkit lint --md docs/draft.md`
-  - `awkit lint --docx deliverables/out.docx`
-  - `awkit lint --pptx deliverables/slides.pptx`
+  - `awkit lint --docx docs/out.docx`
+  - `awkit lint --pptx docs/slides.pptx`
 - **词表定制方式**：
   - 在 `.awkit/config.json` 中配置 `options.markdown.banned_terms` / `allowed_terms` / `extra_banned_file`；
   - 或运行 `awkit plugin export report-cn checks/terms/general.json` 将默认禁用词表导出到 `.awkit/plugins/report-cn/checks/terms/general.json` 进行单文件覆写。
 
 ## 5. 逐页视觉抽检（禁止仅凭退出码 0 判通过）
 - 导出逐页 PNG：
-  `awkit run report-cn render_preview -- deliverables/out.docx`
+  `awkit run report-cn render_preview -- docs/out.docx`
   （支持 `.docx`/`.pptx`/`.pdf`，默认输出至 `.awkit/tmp/preview/<文件名>/`）。
 - 逐页核查排版断页、公式编号与对齐、图表边界压字及中文字体渲染。
 
 ## 关键环境与避坑提示
 - **宿主机字体**：`box` 自动挂载 `${HOST_FONTS_DIR}` 至 `/usr/local/share/fonts/hostfonts`；XeLaTeX 优先 `fontset=windows`，无宿主机字体时回退 `Noto CJK`。
 - **PyMuPDF 导入**：容器内 `pymupdf` 2.x 统一写 `import pymupdf`，勿用会触发 `FutureWarning` 的 `import fitz`。
-- **Windows 文件锁**：若 `deliverables/` 下存在 `~$` 锁文件，说明 Word/PowerPoint 正占用目标文件，须先提示用户关闭后再覆盖写入。
+- **Windows 文件锁**：若 `docs/` 下存在 `~$` 锁文件，说明 Word/PowerPoint 正占用目标文件，须先提示用户关闭后再覆盖写入。

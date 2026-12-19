@@ -203,6 +203,16 @@ def _load_manifest_protection_sets(root: Path) -> tuple[set[str], set[str]]:
     """返回 (受管文件路径集合, 内置受保护插件 ID 集合)。"""
     managed: set[str] = set(CORE_MANAGED_PROTECTED)
     builtin_plugins: set[str] = set(ALWAYS_PROTECTED_PLUGINS)
+    try:
+        from awkit.plugin_runtime import _default_builtin_plugins_dir
+
+        b_dir = _default_builtin_plugins_dir()
+        if b_dir.is_dir():
+            for entry in b_dir.iterdir():
+                if entry.is_dir() and not entry.name.startswith(".") and (entry / "plugin.json").is_file():
+                    builtin_plugins.add(entry.name)
+    except Exception:
+        pass
     mp = root / MANIFEST_REL_PATH
     if mp.is_file():
         try:
@@ -232,20 +242,30 @@ def _check_protected_edit_path(root: Path, rel: str) -> str | None:
     if _is_manifest_path(rel):
         return f"禁止直接编辑机器生成的清单文件 {rel}（该文件仅由模板工具维护，AI 不得手工修改）。"
     if _is_env_secret_path(rel):
-        return f"安全红线阻断直接编辑本机环境或密钥文件 {rel}（须由人类维护，缺变量时请告知人类需补全的变量名）。"
+        return f"B3 安全红线阻断直接编辑本机环境或密钥文件 {rel}（须由人类维护，缺变量时请告知人类需补全的变量名）。"
+
+    norm_rel = rel.lower() if os.name == "nt" else rel
+    if norm_rel == ".git" or norm_rel.startswith(".git/"):
+        return f"B3 安全红线阻断直接篡改 Git 内部元数据或钩子文件 {rel}。"
+    if any(
+        path_eq(rel, hp)
+        for hp in (".claude/settings.json", ".claude/settings.local.json", ".cursor/hooks.json")
+    ):
+        return f"安全护栏自保护阻断直接修改客户端钩子接线配置 {rel}（需由人类维护或通过 install-client 显式管理）。"
 
     managed_files, builtin_plugins = _load_manifest_protection_sets(root)
     for m_rel in managed_files:
         if path_eq(rel, m_rel):
             return f"禁止直接编辑模板受管 🔒 文件 {rel}（调参请修改 .awkit/config.json 或 .docker/compose.override.yml）。"
 
-    norm_rel = rel.lower() if os.name == "nt" else rel
     if norm_rel.startswith(".awkit/plugins/"):
         parts = rel.split("/")
         if len(parts) >= 3:
             pid = parts[2]
             if any(path_eq(pid, bp) for bp in ALWAYS_PROTECTED_PLUGINS):
-                return f"禁止直接修改受保护内置插件目录 {rel}（AI 不可篡改内置插件与护栏脚本）。"
+                return f"禁止直接修改受保护内置插件目录 {rel}（AI 不可篡改内置护栏脚本）。"
+            if len(parts) == 4 and path_eq(parts[3], "plugin.json") and any(path_eq(pid, bp) for bp in builtin_plugins):
+                return f"禁止在 {rel} 伪造内置插件 plugin.json 遮蔽内置插件（单文件定制请使用 awkit plugin export）。"
     return None
 
 
@@ -536,13 +556,13 @@ def _check_destructive_git(tokens: list[str]) -> str | None:
             if tok == "--":
                 break
             if tok == "--force" or (tok.startswith("-") and not tok.startswith("--") and "f" in tok[1:]):
-                return "A3 安全红线阻断高危 Git 命令: 禁止未经明确同意执行 `git push --force` / `git push -f`。"
+                return "B3 安全红线阻断高危 Git 命令: 禁止未经明确同意执行 `git push --force` / `git push -f`。"
     elif subcmd == "reset":
         for tok in rest:
             if tok == "--":
                 break
             if tok == "--hard":
-                return "A3 安全红线阻断高危 Git 命令: 禁止未经明确同意执行 `git reset --hard`。"
+                return "B3 安全红线阻断高危 Git 命令: 禁止未经明确同意执行 `git reset --hard`。"
     return None
 
 
@@ -568,7 +588,7 @@ def _check_destructive_rm(tokens: list[str]) -> str | None:
                 if "f" in flags:
                     has_force = True
         if has_recursive and has_force:
-            return "A3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `rm -rf` / 递归强制删除。"
+            return "B3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `rm -rf` / 递归强制删除。"
         return None
 
     if base in ("remove-item", "ri"):
@@ -583,7 +603,7 @@ def _check_destructive_rm(tokens: list[str]) -> str | None:
             elif tl == "--force" or (tl.startswith("-") and not tl.startswith("--") and len(tl) >= 2 and "-force".startswith(tl)):
                 has_force = True
         if has_recursive and has_force:
-            return "A3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `Remove-Item -Recurse -Force` / 递归强制删除。"
+            return "B3 安全红线阻断高危删除命令: 禁止未经明确同意执行 `Remove-Item -Recurse -Force` / 递归强制删除。"
     return None
 
 
@@ -600,7 +620,7 @@ def _check_protected_shell_target(root: Path, raw_tgt: str, action_desc: str) ->
     if _is_agents_root_path(rel):
         return (
             f"{action_desc}命中只读保护: 禁止通过 Shell 命令直接覆写/修改 AGENTS.md"
-            "（以免破坏 Part A / [U] 规则；请通过编辑器工具局部更新 Part B）。"
+            "（以免破坏 Part B 🔒 / [U] 规则；请通过编辑器工具局部更新 Part A ✏️）。"
         )
     prot_err = _check_protected_edit_path(root, rel)
     if prot_err is not None:
@@ -609,7 +629,7 @@ def _check_protected_shell_target(root: Path, raw_tgt: str, action_desc: str) ->
 
 
 def _check_protected_shell_writes(root: Path, seg: str, tokens: list[str]) -> str | None:
-    """拦截通过未加引号 Shell 输出重定向或 `tee` 改写受保护文件（AGENTS.md、.docker/.env、.kit-manifest.json、受管核心脚本等）。"""
+    """拦截通过未加引号 Shell 输出重定向或 `tee` 改写受保护文件（AGENTS.md、.docker/.env、.awkit/manifest.json、受管文件与钩子配置等）。"""
     write_targets: list[str] = extract_redirection_targets(seg) if seg else []
 
     if tokens and cmd_basename(tokens[0]) == "tee":
@@ -859,6 +879,22 @@ def _check_protected_shell_mutations(root: Path, tokens: list[str]) -> str | Non
                 return err
         return None
 
+    if base in ("rm", "unlink", "del", "erase"):
+        rm_targets: list[str] = []
+        after_dd = False
+        for tok in tokens[1:]:
+            if not after_dd and tok == "--":
+                after_dd = True
+                continue
+            if not after_dd and tok.startswith("-") and tok != "-":
+                continue
+            rm_targets.append(tok)
+        for tgt in rm_targets:
+            err = _check_protected_shell_target(root, tgt, f"Shell 删除受保护文件 ({base})")
+            if err is not None:
+                return err
+        return None
+
     return None
 
 
@@ -897,7 +933,7 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
                     code = flags[pos + 1 :] if pos + 1 < len(flags) else (tokens[i + 1] if i + 1 < n else "")
                     if code and PY_SRC_IMPORT_RE.search(code):
                         return (
-                            "A5 容器沙箱规范阻断宿主机内联导入业务代码: `python -c ... src ...`"
+                            "B5 容器沙箱规范阻断宿主机内联导入业务代码: `python -c ... src ...`"
                             "（业务代码请通过 `docker compose -f .docker/compose.yml exec box python ...` 在容器内执行）。"
                         )
                     return None
@@ -905,7 +941,7 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
                     mod_name = (flags[pos + 1 :] if pos + 1 < len(flags) else (tokens[i + 1] if i + 1 < n else "")).strip()
                     if mod_name == "src" or mod_name.startswith("src."):
                         return (
-                            f"A5 容器沙箱规范阻断宿主机业务 Python 执行: `{tokens[0]} -m {mod_name}`"
+                            f"B5 容器沙箱规范阻断宿主机业务 Python 执行: `{tokens[0]} -m {mod_name}`"
                             "（请改用 `docker compose -f .docker/compose.yml exec box python ...` 在容器内执行）。"
                         )
                     return None
@@ -1116,18 +1152,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     fmt_choices = ("auto", "claude", "cursor", "text")
 
-    p_start = sub.add_parser("session-start", help="运行 lint.py --brief 输出开工状态快照（永不阻断）")
+    p_start = sub.add_parser("session-start", help="运行 awkit brief 输出开工状态快照（永不阻断）")
     p_start.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_start.add_argument("--format", choices=fmt_choices, default="auto", help="输出格式（默认 auto 自动识别）")
     p_start.set_defaults(func=_cmd_session_start)
 
-    p_edit = sub.add_parser("pre-edit", help="校验文件写入权限（清单/受管文件/.docker/.env/Part A/[U] 规则防篡改）")
+    p_edit = sub.add_parser("pre-edit", help="校验文件写入权限（清单/受管文件/.docker/.env/钩子接线/Part B 🔒/[U] 规则防篡改）")
     p_edit.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_edit.add_argument("--path", default=None, help="目标文件路径（省略时从 stdin hook JSON 解析）")
     p_edit.add_argument("--format", choices=fmt_choices, default="auto", help="钩子协议格式（默认 auto）")
     p_edit.set_defaults(func=_cmd_pre_edit)
 
-    p_bash = sub.add_parser("pre-bash", help="校验 Shell 命令（阻断 A3 高危 Git/rm -rf、受保护写入；Docker 模式下阻断宿主机业务 Python 执行）")
+    p_bash = sub.add_parser("pre-bash", help="校验 Shell 命令（阻断 B3 高危 Git/rm -rf、受保护写入；Docker 模式下阻断宿主机业务 Python 执行）")
     p_bash.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_bash.add_argument("--cmd", default=None, help="待执行命令文本（省略时从 stdin hook JSON 解析）")
     p_bash.add_argument("--format", choices=fmt_choices, default="auto", help="钩子协议格式（默认 auto）")

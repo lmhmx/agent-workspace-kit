@@ -112,15 +112,20 @@ jobs:
               subprocess.run([str(awkit), "run", "changelog", "log_tool", "--dest", str(demo_docker), "--", "validate"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "export", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
 
-              # 本机无容器模式：验证 doctor 全绿
+              # 本机无容器模式：验证 doctor、plugin deps、子目录向上寻根与 Docker 对称切换
               demo_host = tmp_path / "demo_host"
               subprocess.run(
-                  [str(awkit), "init", "--dest", str(demo_host), "--name", "demo_host", "--no-docker", "--plugins", "changelog,agent-hooks"],
+                  [str(awkit), "init", "--dest", str(demo_host), "--name", "demo_host", "--no-docker", "--plugins", "sci-compute,changelog,agent-hooks"],
                   cwd=tmp,
                   check=True,
               )
+              subprocess.run([str(awkit), "plugin", "deps", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
+              (demo_host / "src").mkdir(exist_ok=True)
+              subprocess.run([str(awkit), "brief", "--json"], cwd=demo_host / "src", check=True)
               subprocess.run([str(awkit), "doctor", "--dest", str(demo_host)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "check", "--dest", str(demo_host)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--docker"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--no-docker"], cwd=tmp, check=True)
 
   docker-smoke:
     runs-on: ubuntu-latest

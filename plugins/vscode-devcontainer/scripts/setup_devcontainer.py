@@ -3,11 +3,11 @@
 """跨平台初始化 VS Code Dev Containers 共享插件卷、非 root 卷权限、.docker/compose.override.yml 与 .devcontainer/devcontainer.json（纯标准库）。
 
 用法示例：
-    python ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py
-    python ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py --dry-run
-    python ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py --check
-    python ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py --skip-devcontainer
-    python ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py --volume-name awkit_vscode_server_work
+    awkit run vscode-devcontainer setup_devcontainer
+    awkit run vscode-devcontainer setup_devcontainer -- --dry-run
+    awkit run vscode-devcontainer setup_devcontainer -- --check
+    awkit run vscode-devcontainer setup_devcontainer -- --skip-devcontainer
+    awkit run vscode-devcontainer setup_devcontainer -- --volume-name awkit_vscode_server_work
 """
 from __future__ import annotations
 
@@ -73,6 +73,11 @@ def _parse_env_text(text: str) -> dict[str, str]:
 
 
 def read_docker_env(root: Path) -> dict[str, str]:
+    try:
+        from awkit.common import read_docker_env as _kit_read_env
+        return _kit_read_env(root)
+    except ImportError:
+        pass
     fp = root / DOCKER_ENV_REL
     if not fp.is_file():
         return {}

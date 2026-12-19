@@ -1,7 +1,7 @@
 # 技术报告写作与自检规范
 
 > **定位与复用说明**：撰写或润色任何对外技术报告、方案、中英文摘要、图表文案及汇报 PPT 文案前**必读**。**第 1–6 章为跨项目通用规范**（括号内多为典型反例或示例），迁移至新项目时仅替换**第 7 章**即可。
-> **约束分级**：本文规范按严格度分为三层——**L1 事实与合规红线（必须满足）**、**L2 默认专业文风（默认采用）**、**L3 项目定制口径（按第 7 章与 `lint_config.json` 确定）**；词表自检告警仅作上下文复核提示，不得为躲避告警而做生硬的机械换词。
+> **约束分级**：本文规范按严格度分为三层——**L1 事实与合规红线（必须满足）**、**L2 默认专业文风（默认采用）**、**L3 项目定制口径（按第 7 章与 `.awkit/config.json` 确定）**；词表自检告警仅作上下文复核提示，不得为躲避告警而做生硬的机械换词。
 
 ---
 
@@ -120,14 +120,14 @@
 若项目配备自动化体检（如 `awkit lint`），在当前执行环境内运行自动化门禁（通用去 AI 词表由内置 `report-cn` 加载，如需项目定制可通过 `awkit plugin export report-cn checks/terms/general.json` 单文件覆写，并结合 `.awkit/config.json` 中的 `options.banned_terms`、`options.allowed_terms`、`options.ai_terms_max_count` 与 `options.ai_terms_level`）：
 ```powershell
 # 在 box 容器内执行：
-docker compose -f .docker/compose.yml exec box python ai_src/lint.py --docx deliverables/<最新交付件>.docx
+docker compose -f .docker/compose.yml exec box awkit lint --docx docs/<最新交付件>.docx
 ```
 
 ---
 
 ## 七、本项目专用口径（新项目按需替换）
 
-> 启动新项目时，将下面 4 项替换为本项目的真实专有口径，并把专属禁用词与学科白名单词同步填入 `ai_docs/lint_config.json` 的 `options.banned_terms` / `options.allowed_terms`；以下为填写模板与示例（正式项目请删去示例字样）。
+> 启动新项目时，将下面 4 项替换为本项目的真实专有口径，并把专属禁用词与学科白名单词同步填入 `.awkit/config.json` 中 `plugins.report-cn` 的 `banned_terms` / `allowed_terms`；以下为填写模板与示例（正式项目请删去示例字样）。
 
 - **称谓与场景术语**：`<填写甲方/乙方简称、核心研究对象统一名称、局限性与待核验项维护文件位置>`
   - *示例*：甲方称“委托方”、乙方称“研发团队”；第 3 章统一称“多工况基准模型”、第 4–5 章统一称“边界扰动场景”；局限性维护于 `docs/研究局限性与待核验事项.md`。

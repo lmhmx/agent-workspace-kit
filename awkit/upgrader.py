@@ -11,18 +11,15 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
+from datetime import datetime
 import json
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Callable
 
-from . import common, creator, plugin_runtime, plugins
+from . import common, plugin_runtime, plugins
 from .common import (
     BASE_MANAGED_FILES,
     BRIDGE_SPECS,
@@ -74,37 +71,40 @@ from .upgrade_support import (
 )
 
 
-def _stage_reference_project(
-    stage_dir: Path,
+def _render_template_reference(
     proj: dict,
-    bridges: list[str],
+    tpl_version: str,
     *,
-    use_docker: bool = True,
-) -> None:
-    argv = [
-        "--dest",
-        str(stage_dir),
-        "--name",
-        proj["name"],
-        f"--title={proj.get('title') or proj['name']}",
-        f"--desc={proj.get('desc') or '待补充项目一句话介绍。'}",
-        "--plugins",
-        "none",
-    ]
-    if not use_docker:
-        argv.append("--no-docker")
-    if bridges:
-        argv.extend(["--bridges", ",".join(bridges)])
-
-    out_buf = io.StringIO()
-    err_buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-            rc = creator.main(argv, configure_io=False, skip_log_render=True)
-    except SystemExit as exc:
-        rc = exc.code if isinstance(exc.code, int) else 1
-    if rc != 0:
-        raise PlanError(f"预渲染新版本失败:\n{out_buf.getvalue()}\n{err_buf.getvalue()}")
+    include_docker_files: bool = True,
+) -> dict[str, str]:
+    """在内存中直接渲染模板受管参考文件与种子文本（零临时目录与磁盘拷贝开销）。"""
+    template_dir = common.TEMPLATE_DIR
+    if not template_dir.is_dir():
+        raise PlanError(f"未找到模板目录: {template_dir}")
+    title = proj.get("title") or proj["name"]
+    desc = proj.get("desc") or "待补充项目一句话介绍。"
+    today = datetime.now(common.get_tz()).strftime("%Y-%m-%d")
+    replacements = {
+        "{{PROJECT_NAME}}": str(proj["name"]),
+        "{{PROJECT_TITLE}}": str(title),
+        "{{PROJECT_DESC}}": str(desc),
+        "{{INIT_DATE}}": today,
+        "{{KIT_VERSION}}": tpl_version,
+    }
+    rels: list[str] = ["AGENTS.md"]
+    if include_docker_files:
+        rels.extend(BASE_MANAGED_FILES)
+        rels.extend(DOCKER_SEED_FILES)
+    rendered: dict[str, str] = {}
+    for rel in dict.fromkeys(rels):
+        src_fp = template_dir / rel
+        if not src_fp.is_file():
+            continue
+        txt = src_fp.read_text(encoding="utf-8").replace("\r\n", "\n")
+        for k, v in replacements.items():
+            txt = txt.replace(k, v)
+        rendered[rel] = txt
+    return rendered
 
 
 def _compute_planned_agents(
@@ -184,6 +184,7 @@ def plan_upgrade(
     bridges_raw: str = "",
     devcontainer: bool = False,
     enable_docker: bool = False,
+    disable_docker: bool = False,
     adopt: bool = False,
     resolve: bool = False,
     force: bool = False,
@@ -237,14 +238,19 @@ def plan_upgrade(
             m_plan = plan_fn(dest=dest, manifest=manifest, adopted_now=adopted_now)
             pending_migrations.append((mig_id, m_plan, apply_fn))
 
+    if enable_docker and disable_docker:
+        raise PlanError("--docker 与 --no-docker 不能同时使用")
+    if disable_docker and devcontainer:
+        raise PlanError("--devcontainer 依赖 Docker 容器编排，不能与 --no-docker 同时使用")
     prev_docker = bool(manifest.get("docker", True))
     if devcontainer and not (prev_docker or enable_docker):
         raise PlanError("--devcontainer 依赖 Docker 容器编排，请同时追加 --docker 启用容器支持")
-    use_docker = bool(prev_docker or enable_docker)
+    use_docker = False if disable_docker else bool(prev_docker or enable_docker)
     enable_docker_now = bool(enable_docker and not prev_docker)
+    disable_docker_now = bool(disable_docker and prev_docker)
 
     all_bridges = list(dict.fromkeys(list(manifest.get("bridges", [])) + extra_bridges))
-    use_devcontainer = bool(manifest.get("devcontainer", False) or devcontainer)
+    use_devcontainer = False if disable_docker_now else bool(manifest.get("devcontainer", False) or devcontainer)
     add_devcontainer = bool(devcontainer and not (dest / DEVCONTAINER_REL).is_file())
     project_title = proj.get("title") or proj["name"]
     planned_devcontainer = build_devcontainer_json(project_title) if add_devcontainer else ""
@@ -263,10 +269,21 @@ def plan_upgrade(
 
     # 0. 规划活跃插件（混合模式：内置插件不复制进项目，仅本地插件与覆盖文件留在 .awkit/plugins/）
     rt = plugin_runtime
-    active_plugins, _ = rt.discover_active_plugins(dest, kit_version=tpl_version)
+    active_plugins, plugin_errors = rt.discover_active_plugins(dest, kit_version=tpl_version)
+    if plugin_errors:
+        err_lines = [f"  - {k}: {'; '.join(v)}" for k, v in sorted(plugin_errors.items())]
+        raise PlanError("目标项目存在契约错误或不兼容插件，已中止升级（fail-closed）:\n" + "\n".join(err_lines))
+    conflict_errs = rt.check_plugin_conflicts(
+        [(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(active_plugins.items())],
+        root=dest,
+    )
+    if conflict_errs:
+        raise PlanError("目标项目已启用插件存在冲突，已中止升级（fail-closed）:\n" + "\n".join(f"  - {e}" for e in conflict_errs))
+
     planned_plugins_map: dict[str, tuple[Path, dict]] = {
         pid: (pdir, pdata) for pid, (pdir, pdata, _) in active_plugins.items()
     }
+    planned_plugins_meta = common.build_plugins_manifest_map(dest, active_plugins)
     enabled_plugins = sorted(active_plugins.keys())
     needs_host_fonts = any(
         bool(((pdata.get("contributions") or {}).get("docker") or {}).get("needs_host_fonts"))
@@ -274,17 +291,33 @@ def plan_upgrade(
     )
 
     sync_status = inspect_plugins_health(dest, kit_version=tpl_version)
-    plugin_sync_needed = not sync_status["ok"]
-    if sync_status["out_of_sync"]:
+    plugin_sync_needed = not sync_status["ok"] if use_docker else bool(sync_status["errors"])
+    if use_docker and sync_status["out_of_sync"]:
         actions.append(f"同步插件依赖、{COMPOSE_REL} 插件编排区块与工作区种子")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        stage = Path(tmp) / "stage"
-        _stage_reference_project(stage, proj, all_bridges, use_docker=use_docker)
+    old_ep = sorted(str(x) for x in (manifest.get("enabled_plugins") or []) if isinstance(x, str))
+    old_pmeta = manifest.get("plugins")
+    plugins_manifest_drifted = old_ep != enabled_plugins or not isinstance(old_pmeta, dict) or sorted(old_pmeta.keys()) != enabled_plugins
+    if not plugins_manifest_drifted and isinstance(old_pmeta, dict):
+        for pid, meta in planned_plugins_meta.items():
+            prev_m = old_pmeta.get(pid)
+            if not isinstance(prev_m, dict):
+                plugins_manifest_drifted = True
+                break
+            if meta["source"] == "builtin" and prev_m != meta:
+                plugins_manifest_drifted = True
+                break
+            if meta["source"] == "local" and (prev_m.get("source") != "local" or prev_m.get("version") != meta["version"]):
+                plugins_manifest_drifted = True
+                break
+    if plugins_manifest_drifted and not adopted_now:
+        actions.append("刷新受管清单插件摘要记录")
 
+    ref_texts = _render_template_reference(proj, tpl_version, include_docker_files=(use_docker or disable_docker_now))
+    if True:
         # 1. Part B 检查与升级（保留 Part A 项目规范）
         cur_agents = agents_path.read_text(encoding="utf-8-sig")
-        new_agents = (stage / "AGENTS.md").read_text(encoding="utf-8-sig")
+        new_agents = ref_texts["AGENTS.md"]
         new_pb = extract_part_b(new_agents)
         assert new_pb is not None
         cur_pb = extract_part_b(cur_agents)
@@ -351,28 +384,32 @@ def plan_upgrade(
 
         planned_part_b_new = (new_pb[0] + "\n") if part_b_mode == "conflict" else None
 
-        # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES / # KIT:PLUGINS-SERVICES 区块并保留插件编排配置）
+        # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块并保留插件编排配置）
         old_managed = manifest.get("managed", {})
         managed_files = managed_files_for_project(use_docker)
         file_plans: list[tuple[str, str]] = []
         staged_managed_bytes: dict[str, bytes] = {}
         staged_managed_hashes: dict[str, str] = {}
         for rel in managed_files:
-            src_fp = stage / rel
-            if not src_fp.is_file():
+            if rel not in ref_texts:
                 continue
+            src_txt = ref_texts[rel]
             dst_fp = dest / rel
-            stage_h = sha256_managed_file(src_fp, rel)
+            stage_h = (
+                sha256_text(common.normalize_compose_for_hash(src_txt))
+                if rel == COMPOSE_REL
+                else sha256_text(src_txt)
+            )
             staged_managed_hashes[rel] = stage_h
             if rel == COMPOSE_REL:
                 rendered_compose = apply_compose_plugin_blocks(
-                    src_fp.read_text(encoding="utf-8-sig"),
+                    src_txt,
                     planned_plugins_map,
                     default_base_image=target_base_image,
                 )
                 target_bytes = rendered_compose.encode("utf-8")
             else:
-                target_bytes = src_fp.read_bytes()
+                target_bytes = src_txt.encode("utf-8")
 
             if not dst_fp.is_file():
                 file_plans.append((rel, "copy"))
@@ -404,13 +441,12 @@ def plan_upgrade(
         staged_docker_seeds: dict[str, bytes] = {}
         if enable_docker_now:
             for rel in DOCKER_SEED_FILES:
-                src_fp = stage / rel
                 dst_fp = dest / rel
-                if not dst_fp.is_file() and src_fp.is_file():
-                    staged_docker_seeds[rel] = src_fp.read_bytes()
+                if not dst_fp.is_file() and rel in ref_texts:
+                    staged_docker_seeds[rel] = ref_texts[rel].encode("utf-8")
                     actions.append(f"新增容器模板文件: {rel}")
 
-        # 3. 清理已退役基础受管文件
+        # 3. 清理已退役基础受管文件（及 --no-docker 切换时未改动的容器种子文件）
         remaining_managed_set = set(managed_files_for_project(use_docker))
         remove_plans: list[tuple[str, str]] = []
         for rel, exp_h in old_managed.items():
@@ -419,11 +455,39 @@ def plan_upgrade(
             fp = dest / rel
             if not fp.is_file():
                 continue
-            if force or (exp_h and sha256_file(fp) == exp_h):
+            actual_h = sha256_managed_file(fp, rel)
+            if force or (exp_h and actual_h == exp_h):
                 remove_plans.append((rel, "delete"))
                 actions.append(f"清理已退役受管文件: {rel}")
             else:
                 remove_plans.append((rel, "keep_modified"))
+
+        if disable_docker_now:
+            for rel in DOCKER_SEED_FILES:
+                fp = dest / rel
+                if not fp.is_file():
+                    continue
+                ref_seed = ref_texts.get(rel, "")
+                cur_seed = fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+                if rel in (".docker/requirements.txt", ".docker/apt-packages.txt"):
+                    cur_norm = rt.apply_dep_file_plugin_block(cur_seed, [])
+                    ref_norm = rt.apply_dep_file_plugin_block(ref_seed, [])
+                else:
+                    cur_norm = cur_seed
+                    ref_norm = ref_seed
+                if force or cur_norm == ref_norm:
+                    remove_plans.append((rel, "delete"))
+                    actions.append(f"移除默认容器种子文件: {rel}")
+                else:
+                    remove_plans.append((rel, "keep_modified"))
+            env_fp = dest / DOCKER_ENV_REL
+            if env_fp.is_file():
+                env_keys = set(parse_env_text(env_fp.read_text(encoding="utf-8-sig")).keys())
+                if force or env_keys <= {"HOST_UID", "HOST_GID", "HOST_FONTS_DIR"}:
+                    remove_plans.append((DOCKER_ENV_REL, "delete"))
+                    actions.append(f"清理本机自动生成容器配置: {DOCKER_ENV_REL}")
+                else:
+                    remove_plans.append((DOCKER_ENV_REL, "keep_modified"))
 
         for _, mig_plan, _ in pending_migrations:
             actions.extend(mig_plan.get("actions", []))
@@ -520,9 +584,11 @@ def plan_upgrade(
         target_base_image=target_base_image,
         use_docker=use_docker,
         enable_docker_now=enable_docker_now,
+        disable_docker_now=disable_docker_now,
         staged_docker_seeds=staged_docker_seeds,
         needs_host_fonts=needs_host_fonts,
         enabled_plugins=enabled_plugins,
+        planned_plugins_meta=planned_plugins_meta,
         extra_bridges=extra_bridges,
         all_bridges=all_bridges,
         pending_bridges=pending_bridges,
@@ -627,10 +693,11 @@ def apply_upgrade(plan: UpgradePlan) -> int:
         # 6. 移除已退役受管文件并裁剪空父目录
         protected_prune_dirs: set[Path] = {
             dest,
-            dest / ".docker",
             dest / ".awkit",
             dest / PROJECT_PLUGINS_REL,
         }
+        if plan.use_docker:
+            protected_prune_dirs.add(dest / ".docker")
         for sd in STANDARD_DIRS:
             cur_sd = dest / sd
             while cur_sd != dest and cur_sd.parent != cur_sd:
@@ -726,6 +793,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             applied_migrations=plan.final_applied_migrations,
             kit_source=plan.kit_source or None,
             docker=plan.use_docker,
+            plugins_meta=plan.planned_plugins_meta,
         )
         if plan.part_b_mode == "conflict":
             new_manifest["part_b"]["sha256"] = plan.expected_pb_hash
@@ -774,7 +842,9 @@ def apply_upgrade(plan: UpgradePlan) -> int:
         return 2
 
     print(f"[OK] 升级完成: {dest} -> v{plan.tpl_version} (plugins={plan.enabled_plugins or ['none']})")
-    if plan.enable_docker_now:
+    if plan.disable_docker_now:
+        print("[INFO] 已切换至 --no-docker 本机无容器模式（如需插件 Python 依赖可执行 `awkit plugin deps --install`）。")
+    elif plan.enable_docker_now:
         print(
             f"[INFO] 已启用 Docker 容器编排（{COMPOSE_REL}）；后续可执行：\n"
             f"  awkit docker build-image --dest . && docker compose -f {COMPOSE_REL} up -d --build"
@@ -909,7 +979,7 @@ def build_parser(prog: str | None = None, *, default_dest: Path | None = None) -
     if default_dest is None:
         ap.add_argument("--dest", required=True, type=Path, help="目标派生项目目录")
     else:
-        ap.add_argument("--dest", default=default_dest, type=Path, help=f"目标派生项目目录（默认 {default_dest}）")
+        ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument(
         "--bridges",
         default="",
@@ -919,6 +989,11 @@ def build_parser(prog: str | None = None, *, default_dest: Path | None = None) -
         "--docker",
         action="store_true",
         help="可选：为未启用 Docker 的本机项目补装 .docker/ 容器编排并切换至 Docker 模式",
+    )
+    ap.add_argument(
+        "--no-docker",
+        action="store_true",
+        help="可选：切换为纯本机无容器模式，清理未修改的默认 .docker/ 受管与种子文件",
     )
     ap.add_argument(
         "--devcontainer",
@@ -947,12 +1022,14 @@ def main(
     ap = build_parser(prog=prog, default_dest=default_dest)
     args = ap.parse_args(argv)
 
+    eff_dest = common.resolve_default_dest(args.dest)
     try:
         plan = plan_upgrade(
-            args.dest,
+            eff_dest,
             bridges_raw=args.bridges,
             devcontainer=args.devcontainer,
             enable_docker=args.docker,
+            disable_docker=args.no_docker,
             adopt=args.adopt,
             resolve=args.resolve,
             force=args.force,

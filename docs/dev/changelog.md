@@ -35,6 +35,7 @@
 - [M][#arch][#docs][refine] 2026-12-18 15:20 · Antigravity · 重划 README/AGENTS/WORKSPACE 职责并将 Part B 置顶（D035）
 - [M][#arch][#tools][refine] 2026-12-19 02:03 · awkit · 完成 v0.2.0 架构重构：.awkit 目录、Part A/B 互换、混合插件与扁平 .docker
 - [M][#arch][#tools][refine] 2026-12-19 15:03 · Antigravity · 完成 P0/P1/P2 审查修复、.awkit/ 极简拆分、docs/dev/changelog.md 迁移与底座离线打包（refs: D040）
+- [M][#arch][#tools][refine] 2026-12-19 16:22 · Gemini · 完成架构评估全量加固：纯内存upgrader与对称--no-docker、manifest插件同步、向上寻根、plugin deps、多级镜像链与hook自保护（refs: D041）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -54,4 +55,4 @@
 - [C][#docker][#tools][feat] 2026-12-12 18:08 · Antigravity · 新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker（refs: D021）
 - [C][#arch][#tools][refine] 2026-12-12 17:44 · Antigravity · v0.6.0 精修：3文件干净根目录(.docker/)、底座 hook_bus、单源 _plugin_runtime 与 plugin new 脚手架（refs: D020）
 
-> 统计：总计 68 条（M=29, C=39）。
+> 统计：总计 69 条（M=30, C=39）。

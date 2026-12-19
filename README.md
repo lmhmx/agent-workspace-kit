@@ -30,7 +30,7 @@ awkit plugin list
 # 默认 Docker 容器沙箱模式
 awkit init --dest ./my_proj --name my_proj --title "我的工程项目" --plugins changelog,agent-hooks
 
-# 纯本机无容器模式，可随时 awkit upgrade --docker 补装
+# 纯本机无容器模式（可通过 awkit plugin deps --install 安装插件依赖，并支持 --docker / --no-docker 对称切换）
 awkit init --dest ./my_host_proj --name my_host_proj --no-docker --plugins sci-compute,agent-hooks
 
 # 科研计算 + 中文报告/Word/PPT/tex 全家桶（可选 --devcontainer）
@@ -66,7 +66,7 @@ my_proj/
 
 **内置 6 个可按需安装的插件**：
 
-- **`sci-compute`**：声明式科研 Python 依赖（`requirements.txt` 自动汇总入 `.docker/requirements.txt`，本机模式可直接 `pip install -r`）与绘图规范。
+- **`sci-compute`**：声明式科研 Python 依赖（Docker 模式自动汇总入 `.docker/requirements.txt`，本机模式可通过 `awkit plugin deps --install` 或 `-o requirements.txt` 一键安装/导出）与绘图规范。
 - **`report-cn`**：中文技术报告 / 论文 / Word / PPT / LaTeX 交付与去 AI 化自检插件，内置 `markdown`/`tex`/`docx`/`pptx` 四个按需触发检查器与 6 个排版精修脚本；Docker 模式下自动将统一容器 `box` 切至 `common-ai-report:1` 并挂载宿主机字体。支持 `awkit plugin export report-cn checks/terms/general.json` 进行单文件定制覆写。
 - **`changelog`**：结构化分级变更日志套件（`log_tool.py` + `.awkit/events.jsonl` / `.awkit/log_schema.json` / `.awkit/.gitattributes` 与人类可读视图 `docs/dev/changelog.md`）。
 - **`agent-hooks`**：AI 核心运行时护栏插件（`hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `awkit hook`（共享 `awkit/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `awkit run agent-hooks hook_guard -- install-client claude|cursor|all` 按需生成对应客户端接线配置：
@@ -85,9 +85,9 @@ my_proj/
 
 ### 3. 可选 Docker 模式 + 共享基础镜像离线预装 + 四层独立版本
 
-- **双模无缝切换**：`awkit init` 默认生成扁平 `.docker/` 容器沙箱；追加 `--no-docker` 可派生纯本机独立虚拟环境项目（仅 `--no-docker` 与 `--devcontainer` 互斥）；日后可随时通过 `awkit upgrade --docker` 补装容器编排。
-- **统一单容器 `box` 与宿主机共享基础镜像**：所有 Docker 项目仅运行一个工作容器 `box`，通过顶层 `name:` 隔离容器与镜像名，默认启用 `init: true`、`no-new-privileges:true`、`pids_limit: 2048` 安全基线与可选 `reference/` `:ro` 只读挂载。共享基础镜像（`common-ai-base:1`、`common-ai-report:1` 等）在宿主机通过 `awkit docker build-image` 统一构建管理，构建 `base` 时会将当前宿主机 `awkit` 自动打包离线安装至 `/opt/awkit`（不污染业务 `pip freeze`）。
-- **Plan-Apply 单一真源升级引擎**：`.awkit/manifest.json`（`schema_version: 3`）记录受管文件哈希、运行模式与插件摘要；`awkit/upgrader.py` 通过 `UpgradePlan` 一次规划，`--dry-run` / `--diff` / `--check` / `apply_upgrade` 共享消费，内置异常自动回滚、冲突退出码 `2` 与 `--resolve`/`--adopt`。
+- **双模对称切换**：`awkit init` 默认生成扁平 `.docker/` 容器沙箱；追加 `--no-docker` 可派生纯本机独立虚拟环境项目（仅 `--no-docker` 与 `--devcontainer` 互斥）；日后可随时通过 `awkit upgrade --docker` 与 `awkit upgrade --no-docker` 对称切换。
+- **统一单容器 `box` 与宿主机共享基础镜像**：所有 Docker 项目仅运行一个工作容器 `box`，通过顶层 `name:` 隔离容器与镜像名，默认启用 `init: true`、`no-new-privileges:true`、`pids_limit: 2048` 安全基线与可选 `reference/` `:ro` 只读挂载。共享基础镜像（支持多级 `base_from` 链式继承）在宿主机通过 `awkit docker build-image` 统一拓扑构建，构建 `base` 时注入 `awkit.version` 标签并将当前宿主机 `awkit` 自动打包离线安装至 `/opt/awkit`（`awkit doctor` 与 `docker list-images` 自动提示过期镜像）。
+- **Plan-Apply 纯内存升级引擎**：`.awkit/manifest.json`（`schema_version: 3`）完整记录受管文件哈希、运行模式与活跃插件摘要（`plugins.<id>`）；`awkit/upgrader.py` 通过纯内存模板渲染与 `UpgradePlan` 一次规划（对损坏插件 fail-closed），`--dry-run` / `--diff` / `--check` / `apply_upgrade` 共享消费，内置异常自动回滚、冲突退出码 `2` 与 `--resolve`/`--adopt`。
 - **四层独立版本（单一真源）**：模板整体版本号唯一定义于 [pyproject.toml](pyproject.toml)（`awkit --version` 查询）；各插件独立版本在 `plugins/<id>/plugin.json`；契约/清单使用独立 `schema_version`；Docker 基础镜像采用独立大版本标签 **`:1`**。
 
 ---
@@ -95,19 +95,20 @@ my_proj/
 ## 常用 `awkit` 命令速查
 
 ```bash
-# 1. 开工快照、工具清单与治理体检（项目根目录执行）
+# 1. 开工快照、工具清单与治理体检（省略 --dest 时自动从子目录向上定位 .awkit 项目根）
 awkit brief
 awkit tools
 awkit lint
 
-# 2. 插件生命周期与单文件覆写管理（支持内置 ID 或本地第三方插件目录）
+# 2. 插件生命周期、宿主机依赖与单文件覆写管理（支持内置 ID 或本地第三方插件目录）
 awkit plugin list                                              # 查看内置与当前项目已启用插件
 awkit plugin add report-cn --dest ./my_proj                    # 启用内置插件
-awkit plugin show report-cn                                    # 查看插件完整 SKILL.md
+awkit plugin show report-cn                                    # 查看插件完整 SKILL.md（--list 显示 [override] 状态）
 awkit plugin export report-cn checks/terms/general.json        # 导出单文件至 .awkit/plugins/ 进行覆写
+awkit plugin deps --dest ./my_host_proj --install              # 汇总/安装已启用插件的 Python 依赖（支持 -o requirements.txt）
 awkit plugin new my-custom-plugin --with-check --with-hook --with-docker
 awkit plugin new my-custom-plugin --dest ./my_proj --with-check --install
-awkit plugin validate ./my_custom-plugin
+awkit plugin validate ./my-custom-plugin
 awkit plugin sync --dest ./my_proj
 awkit plugin remove report-cn --dest ./my_proj
 awkit run changelog log_tool -- validate                       # 调度插件内置或已覆写工具脚本
@@ -117,11 +118,12 @@ awkit docker list-images
 awkit docker show-image base
 awkit docker build-image --dest ./my_proj                      # 按项目启用插件自动拓扑构建所需基础镜像
 
-# 4. 同步检查、差异预览、安全升级、补装 Docker 与接管存量项目（--dest 默认 .）
+# 4. 同步检查、差异预览、安全升级、Docker 双模切换与接管存量项目
 awkit check --dest ./my_proj
 awkit upgrade --dest ./my_proj --diff
 awkit upgrade --dest ./my_proj --resolve
 awkit upgrade --dest ./my_host_proj --docker
+awkit upgrade --dest ./my_proj --no-docker
 awkit upgrade --dest ./legacy_proj --adopt
 
 # 5. 跨目录批量扫描派生项目与综合健康诊断
@@ -212,16 +214,16 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 架构重构与全面审查收口（`D036`–`D040`）
-- **最近完成与验证结论**：完成 `awkit` 引擎重构、混合模式插件、扁平 `.docker/`（含宿主机 `common-ai-base:1` 离线预装 `awkit`）、`.awkit/` 极简瘦身（`tasks` 与 `changelog.md` 归入 `docs/dev/`）、`remote-docker` `.awkit/tmp/` 修复与全部文档/契约对齐；全套标准库回归测试与 CI 门禁验证中。
+- **当前阶段**：`v0.2.0` 架构重构与全面评估加固完成（`D036`–`D041`）
+- **最近完成与验证结论**：完成架构评估全量改进（`D041`：纯内存 `upgrader` 与对称 `upgrade --no-docker`、`manifest.json` `plugins` 元数据同步、子目录向上寻根、`awkit plugin deps`、多级 `base_from` 镜像链与 `AWKIT_VERSION` 镜像标签、离线 wheel 权限与双入口点、`hook_guard` 自保护加固、中文路径 `quotepath=false`、GUI `pre-commit` 解释器注入及 `doctor` 进程内门禁调用），全套 33 项标准库回归测试与管理/模板双基线 `lint` / `check` / `doctor` 全部零问题通过。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
-- **阻塞 / 待决**：无阻塞。
+- **阻塞 / 待决**：无阻塞，待人工确认后提交并发布 `v0.2.0`。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [x] 完成 `v0.2.0` 核心架构重构、全面审查修复（P0/P1/P2）与 `.awkit/` 极简收口
-- [ ] 完成全量回归测试验收并提交打标签发布 `v0.2.0`
+- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固（`D036`–`D041`）与全量回归测试验收
+- [ ] 提交代码并打标签发布 `v0.2.0`
 
 ### 后续规划
 - [ ] 按需补充真实容器端到端冒烟验证（`AWKIT_DOCKER_REPORT_SMOKE=1`）

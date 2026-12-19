@@ -341,7 +341,6 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue((dest / "CLAUDE.md").is_file())
             self.assertTrue((dest / "GEMINI.md").is_file())
             self.assertTrue((dest / ".github" / "copilot-instructions.md").is_file())
-            lint_tool = dest / "ai_src" / "lint.py"
             self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
 
             # 1. Part A 防篡改拦截（禁止教唆 AI 改 part_b.override）+ 人工 override 放行
@@ -470,7 +469,6 @@ class GovernanceTests(unittest.TestCase):
                 _awkit(["init", "--dest", str(dest), "--name", "rel_proj", "--plugins", "report-cn,changelog"]).returncode,
                 0,
             )
-            lint_tool = dest / "ai_src" / "lint.py"
             cfg_path = dest / ".awkit" / "config.json"
 
             # 1. 无参运行：report-cn 的 4 个文档检查器为 on_demand，默认仅执行 governance，零 SKIP 噪音
@@ -701,7 +699,6 @@ class GovernanceTests(unittest.TestCase):
                 _awkit(["init", "--dest", str(dest), "--name", "v060_gov", "--plugins", "changelog"]).returncode,
                 0,
             )
-            lint_tool = dest / "ai_src" / "lint.py"
             log_tool = PLUGINS_DIR / "changelog" / "scripts" / "log_tool.py"
 
             # 1. pre-commit 钩子插入到 exit 0 之前且治理失败返回非 0，BOM 卸载干净
@@ -755,7 +752,6 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
             (dest / ".docker" / ".env").write_text('\ufeffPIP_INDEX_URL="https://pypi.example.com/simple"\n', encoding="utf-8")
             self.assertEqual(kit_common.read_docker_env(dest)["PIP_INDEX_URL"], "https://pypi.example.com/simple")
-            self.assertEqual(kit_common.read_root_env(dest)["PIP_INDEX_URL"], "https://pypi.example.com/simple")
 
             # 4. fail-closed 治理门禁
             manifest_p = dest / ".awkit" / "manifest.json"
@@ -832,7 +828,6 @@ class GovernanceTests(unittest.TestCase):
                 _awkit(["init", "--dest", str(proj), "--name", "t1_brief_gov", "--plugins", "none"]).returncode,
                 0,
             )
-            lint_tool = proj / "ai_src" / "lint.py"
 
             nongit_b = json.loads(_awkit(["lint", "--dest", str(proj), "--brief", "--json"]).stdout)
             self.assertFalse(nongit_b["git"]["is_git"])
@@ -1208,10 +1203,7 @@ class GovernanceTests(unittest.TestCase):
                 _awkit(["init", "--dest", str(proj), "--name", "boot_proj", "--plugins", "report-cn"]).returncode,
                 0,
             )
-            ai_src_p = str(proj / "ai_src")
-            if ai_src_p not in sys.path:
-                sys.path.insert(0, ai_src_p)
-            try:
+            if True:
                 from awkit import lint as lint_mod
 
                 def _fake_inspect(present: set[str], err_msg: str = ""):
@@ -1288,9 +1280,6 @@ class GovernanceTests(unittest.TestCase):
                 )
                 b_host = lint_mod._inspect_docker_bootstrap(host_proj)
                 self.assertEqual(b_host["status"], "disabled")
-            finally:
-                if ai_src_p in sys.path:
-                    sys.path.remove(ai_src_p)
 
 
 
@@ -1314,6 +1303,24 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue(lint_data["ok"])
             self.assertEqual(lint_data["issues"], [])
             self.assertEqual(lint_data["warnings"], [])
+
+    def test_brief_chinese_quotepath_and_precommit_python_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "cn_git_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(proj), "--name", "cn_git_proj", "--plugins", "none"]).returncode, 0)
+            self.assertEqual(_run(["git", "init"], cwd=proj).returncode, 0)
+            cn_file = proj / "中文技术方案.md"
+            cn_file.write_text("# 方案\n", encoding="utf-8")
+
+            b_res = _awkit(["brief", "--dest", str(proj), "--json"])
+            self.assertEqual(b_res.returncode, 0, msg=b_res.stdout + b_res.stderr)
+            b_data = json.loads(b_res.stdout)
+            dirty_preview = b_data["git"]["dirty_preview"]
+            self.assertTrue(any("中文技术方案.md" in u for u in dirty_preview), msg=dirty_preview)
+
+            self.assertEqual(_awkit(["lint", "--dest", str(proj), "--install-hook"]).returncode, 0)
+            hook_txt = (proj / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8")
+            self.assertIn(Path(sys.executable).resolve().as_posix(), hook_txt)
 
 
 if __name__ == "__main__":

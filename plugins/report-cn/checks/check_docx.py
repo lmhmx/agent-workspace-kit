@@ -385,7 +385,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     if not docx_files:
         docx_files = ctx.targets(NAME)
     if not docx_files:
-        reason = "未指定 --docx 且未配置 lint_config.json targets.docx"
+        reason = "未指定 --docx 且未配置 .awkit/config.json targets.docx"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

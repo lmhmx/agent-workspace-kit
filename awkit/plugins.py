@@ -28,7 +28,6 @@ PLUGINS_DIR = _DEFAULT_PLUGINS_DIR
 
 PLUGIN_ID_RE = plugin_runtime.PLUGIN_ID_RE
 HOOK_EVENTS = plugin_runtime.HOOK_EVENTS
-RESERVED_COMPOSE_SERVICES = plugin_runtime.RESERVED_COMPOSE_SERVICES
 SKILL_STUB_MARKER = plugin_runtime.PLUGIN_SKILL_MARKER_PREFIX
 
 normalize_compose_for_hash = plugin_runtime.normalize_compose_for_hash
@@ -217,7 +216,8 @@ def inspect_plugins_health(dest: Path, *, kit_version: str | None = None) -> dic
     active, plugin_errors = discover_active_plugins(dest, _effective_plugins_dir(), kit_version=eff_ver)
     valid_plugins = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active.items()}
     conflict_errors = check_plugin_conflicts(
-        [(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_plugins.items())]
+        [(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_plugins.items())],
+        root=dest,
     )
     drift_warnings = check_plugins_sync_status(dest, kit_version=eff_ver) if not plugin_errors else []
     flat_errors: list[str] = []
@@ -238,6 +238,31 @@ def inspect_plugins_health(dest: Path, *, kit_version: str | None = None) -> dic
         "conflict_errors": conflict_errors,
         "drift_warnings": drift_warnings,
     }
+
+
+def _update_manifest_plugins(dest: Path, *, sync_docker_hashes: bool = True) -> None:
+    mp = resolve_manifest_path(dest)
+    if mp is None:
+        return
+    try:
+        manifest = json.loads(mp.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(manifest, dict):
+        return
+    active, errs = discover_active_plugins(
+        dest, _effective_plugins_dir(), kit_version=_resolve_project_kit_version(dest)
+    )
+    if errs:
+        return
+    plugins_meta = common.build_plugins_manifest_map(dest, active, builtin_plugins_dir=_effective_plugins_dir())
+    manifest["enabled_plugins"] = sorted(plugins_meta.keys())
+    manifest["plugins"] = plugins_meta
+    if sync_docker_hashes:
+        managed = manifest.get("managed")
+        if isinstance(managed, dict) and COMPOSE_REL in managed and (dest / COMPOSE_REL).is_file():
+            managed[COMPOSE_REL] = common.sha256_managed_file(dest / COMPOSE_REL, COMPOSE_REL)
+    write_manifest(dest, manifest)
 
 
 def sync_project_plugins(
@@ -262,6 +287,8 @@ def sync_project_plugins(
             else:
                 flat_errs.append(f"{k}: {v}")
     res["errors"] = flat_errs
+    if not flat_errs:
+        _update_manifest_plugins(dest.resolve())
     return res
 
 
@@ -273,24 +300,6 @@ def _copy_plugin_dir(src_dir: Path, dst_dir: Path) -> None:
         dst_dir,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
     )
-
-
-def _update_manifest_enabled_plugins(dest: Path, enabled_ids: list[str], *, sync_docker_hashes: bool = True) -> None:
-    mp = resolve_manifest_path(dest)
-    if mp is None:
-        return
-    try:
-        manifest = json.loads(mp.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return
-    if not isinstance(manifest, dict):
-        return
-    manifest["enabled_plugins"] = sorted(set(enabled_ids))
-    if sync_docker_hashes:
-        managed = manifest.get("managed")
-        if isinstance(managed, dict) and COMPOSE_REL in managed and (dest / COMPOSE_REL).is_file():
-            managed[COMPOSE_REL] = common.sha256_managed_file(dest / COMPOSE_REL, COMPOSE_REL)
-    write_manifest(dest, manifest)
 
 
 def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, dict[str, Any]]:
@@ -328,7 +337,7 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
     candidate_list = [
         (k, pdir, data) for k, (pdir, data, _) in cur_active.items() if k != pid
     ] + [(pid, src_dir, pdata)]
-    conflicts = check_plugin_conflicts(candidate_list)
+    conflicts = check_plugin_conflicts(candidate_list, root=dest_res)
     if conflicts:
         raise ValueError("插件冲突检测未通过:\n  - " + "\n  - ".join(conflicts))
 
@@ -345,7 +354,7 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
     if sync_res["errors"]:
         raise RuntimeError("插件同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
 
-    _update_manifest_enabled_plugins(dest_res, cfg.get("enabled_plugins") or enabled_list)
+    _update_manifest_plugins(dest_res)
     return pid, {"source": src_kind, "version": str(pdata["version"]), "sync": sync_res}
 
 
@@ -372,7 +381,7 @@ def remove_plugin(dest: Path, plugin_id: str, *, force: bool = False) -> dict[st
     if sync_res["errors"]:
         raise RuntimeError("插件卸载同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
 
-    _update_manifest_enabled_plugins(dest_res, cfg.get("enabled_plugins") or [])
+    _update_manifest_plugins(dest_res)
     return {"removed": plugin_id, "sync": sync_res}
 
 
@@ -395,18 +404,48 @@ def show_plugin_doc(
         raise FileNotFoundError(f"未找到插件: {plugin_id}")
 
     if list_files:
-        files = sorted(
+        base_files = {
             fp.relative_to(pdir).as_posix()
             for fp in pdir.rglob("*")
             if fp.is_file() and "__pycache__" not in fp.parts and fp.suffix.lower() not in (".pyc", ".pyo")
-        )
-        return "\n".join(files)
+        }
+        ov_dir = dest_res / PROJECT_PLUGINS_REL / plugin_id
+        ov_files: set[str] = set()
+        if ov_dir.is_dir() and ov_dir.resolve() != pdir.resolve() and not (ov_dir / "plugin.json").is_file():
+            ov_files = {
+                fp.relative_to(ov_dir).as_posix()
+                for fp in ov_dir.rglob("*")
+                if fp.is_file() and "__pycache__" not in fp.parts and fp.suffix.lower() not in (".pyc", ".pyo")
+            }
+        lines_out: list[str] = []
+        for rel_f in sorted(base_files | ov_files):
+            if rel_f in base_files and rel_f in ov_files:
+                lines_out.append(f"{rel_f} [override]")
+            elif rel_f in ov_files:
+                lines_out.append(f"{rel_f} [override-only]")
+            else:
+                lines_out.append(rel_f)
+        return "\n".join(lines_out)
 
     target_rel = rel_file.strip() if rel_file and rel_file.strip() else str((pdata.get("activation") or {}).get("skill", "SKILL.md"))
     fp = plugin_runtime.resolve_plugin_file(dest_res, plugin_id, pdir, target_rel)
     if fp is None or not fp.is_file():
         raise FileNotFoundError(f"插件 {plugin_id} 中不存在文件: {target_rel}")
     return fp.read_text(encoding="utf-8-sig")
+
+
+def collect_project_python_deps(dest: Path) -> tuple[list[str], list[str]]:
+    """汇总项目已启用插件（含单文件覆写）声明的 Python 依赖，返回 (带注释区块行, 纯依赖包列表)。"""
+    dest_res = dest.resolve()
+    kit_ver = _resolve_project_kit_version(dest_res)
+    active, errs = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
+    if errs:
+        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(errs.items())]
+        raise ValueError("项目插件校验失败:\n  - " + "\n  - ".join(msgs))
+    valid_map = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active.items()}
+    dep_lines = plugin_runtime.collect_plugin_dep_lines(valid_map, "requirements_file", "requirements.txt", root=dest_res)
+    pkg_specs = [ln for ln in dep_lines if ln.strip() and not ln.lstrip().startswith("#")]
+    return dep_lines, pkg_specs
 
 
 def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool = False) -> Path:
@@ -641,6 +680,7 @@ def scaffold_new_plugin(
         sync_res = sync_project_plugins(dest_res, kit_version=_resolve_project_kit_version(dest_res))
         if sync_res["errors"]:
             raise RuntimeError("插件安装后同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
+        _update_manifest_plugins(dest_res)
 
     return {
         "plugin_id": pid,

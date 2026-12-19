@@ -50,9 +50,11 @@ class UpgradePlan:
     target_base_image: str
     use_docker: bool
     enable_docker_now: bool
+    disable_docker_now: bool
     staged_docker_seeds: dict[str, bytes]
     needs_host_fonts: bool
     enabled_plugins: list[str]
+    planned_plugins_meta: dict[str, dict[str, str]]
     extra_bridges: list[str]
     all_bridges: list[str]
     pending_bridges: list[str]
@@ -94,6 +96,7 @@ class UpgradePlan:
             or bool(self.conflicts)
             or self.adopted_now
             or self.enable_docker_now
+            or self.disable_docker_now
             or self.plugin_sync_needed
             or self.manifest.get("upgrade_status") == "pending_merge"
             or self.manifest.get("kit_version") != self.tpl_version

@@ -371,7 +371,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="LaTeX -> Word (.docx) 转换编排工具")
     ap.add_argument("--tex", type=Path, required=True, help="输入 LaTeX 主文件")
     ap.add_argument("--out", type=Path, help="输出 .docx 路径（覆盖 --outdir/--name）")
-    ap.add_argument("--outdir", type=Path, default=Path("deliverables"), help="输出目录（默认 deliverables/）")
+    ap.add_argument("--outdir", type=Path, default=Path("docs"), help="输出目录（默认 docs/）")
     ap.add_argument("--name", help="输出文件名前缀（默认当前北京时间 YYYYMMDD-HHMMSS）")
     ap.add_argument("--template", type=Path, help="可选：Pandoc 样式参考模板 .docx")
     ap.add_argument("--bib", type=Path, help="可选：参考文献库 .bib")

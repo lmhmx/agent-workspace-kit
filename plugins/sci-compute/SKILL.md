@@ -12,13 +12,13 @@ description: "科学计算、数值仿真、数据分析与 300 DPI 科研绘图
 本插件通过 `requirements.txt` 声明 NumPy / SciPy / Pandas / Matplotlib / Seaborn / Plotly / SymPy / OpenPyXL / Jupyter 基础包，`awkit plugin sync` 会自动将其合并到 `.docker/requirements.txt` 插件区块。
 
 - **Docker 模式（默认，存在 `.docker/compose.yml`）**：
-  - `.docker/Dockerfile` 自动收集并装入 `box` 服务镜像；首次添加本插件后重建并启动容器，所有数值计算与绘图脚本一律在容器内执行（遵循 A5，严禁在宿主机直跑 `src/` 业务 Python）：
+  - `.docker/Dockerfile` 自动收集并装入 `box` 服务镜像；首次添加本插件后重建并启动容器，所有数值计算与绘图脚本一律在容器内执行（遵循 B5，严禁在宿主机直跑 `src/` 业务 Python）：
     ```bash
     docker compose -f .docker/compose.yml up -d --build
     docker compose -f .docker/compose.yml exec box python src/simulate.py
     ```
 - **本机无容器模式（`--no-docker`）**：
-  - 在项目独立虚拟环境（`.venv` / `conda`）中安装 `.docker/requirements.txt` 或插件依赖，然后直接执行 `python src/simulate.py`（禁止污染全局 Python 环境）。
+  - 在项目独立虚拟环境（`.venv` / `conda`）中运行 `awkit plugin deps --install` 一键安装插件依赖（或运行 `awkit plugin deps -o requirements.txt` 导出受管依赖清单），然后直接执行 `python src/simulate.py`（禁止污染全局 Python 环境）。
 
 ## 2. 基线数据同源原则
 

@@ -231,7 +231,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     if not pptx_files:
         pptx_files = ctx.targets(NAME)
     if not pptx_files:
-        reason = "未指定 --pptx 且未配置 lint_config.json targets.pptx"
+        reason = "未指定 --pptx 且未配置 .awkit/config.json targets.pptx"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

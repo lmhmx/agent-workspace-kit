@@ -384,9 +384,9 @@ def main(
                     readme_changed = True
         if archive_name_used:
             focus_task_txt = (
-                f"启动容器，将 `{archive_name_used}/` 中的原有文件按 AGENTS.md A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
+                f"启动容器，将 `{archive_name_used}/` 中的原有文件按 AGENTS.md B2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
                 if docker_enabled
-                else f"在项目独立虚拟环境中将 `{archive_name_used}/` 中的原有文件按 AGENTS.md A2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
+                else f"在项目独立虚拟环境中将 `{archive_name_used}/` 中的原有文件按 AGENTS.md B2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
             )
             new_txt = re.sub(
                 r"^(- \[ \] )明确首批任务目标与验收标准.*$",
@@ -557,12 +557,12 @@ def main(
             else "2. 提取原有环境依赖至项目独立虚拟环境（如 requirements.txt / pyproject.toml）；\n"
         )
         print(
-            f"\n你可以手动将 `{archive_name_used}/` 中的文件按 AGENTS.md A2 整理至 src/、docs/、reference/、deliverables/，"
+            f"\n你可以手动将 `{archive_name_used}/` 中的文件按 AGENTS.md B2 整理至 src/、docs/（及按需只读 reference/），"
             "或复制以下提示词发给任意 AI 工具协助改造：\n"
             "------------------------------------------------------------\n"
             f"请先阅读本项目 README.md 与 AGENTS.md。原项目的历史文件已原样存档在 `{archive_name_used}/` 目录下。\n"
             f"请你先盘点 `{archive_name_used}/` 的全部内容并给出迁移方案（确认后再动手）：\n"
-            "1. 按 AGENTS.md A2 的文件归属规则，将代码、文档、原始只读参考资料与交付件分别归位至 src/、docs/、reference/、deliverables/；\n"
+            "1. 按 AGENTS.md B2 的文件归属规则，将正式源码与文档归位至 src/、docs/（外部原始只读参考资料可按需放 reference/）；\n"
             f"{dep_migrate_line}"
             "3. 刷新 README.md「当前进展」与 AGENTS.md Part A（A1–A4）操作规范，并运行 `awkit lint` 校验通过；\n"
             f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
@@ -572,22 +572,23 @@ def main(
         host_steps: list[str] = [
             f"  1) 进入项目并运行基线体检：cd {dest_resolved} && awkit brief && awkit lint",
         ]
-        req_paths: list[str] = []
+        dep_plugins: list[str] = []
         container_toolchain_plugins: list[str] = []
-        for pid, _, pdata, src_kind in selected_entries:
+        for pid, _, pdata, _src_kind in selected_entries:
             docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
             if not isinstance(docker_cfg, dict):
                 continue
             req_file = docker_cfg.get("requirements_file")
-            if isinstance(req_file, str) and req_file.strip() and src_kind == "local":
-                norm_req = req_file.strip().replace("\\", "/")
-                req_paths.append(f"{PROJECT_PLUGINS_REL}/{pid}/{norm_req}")
+            if isinstance(req_file, str) and req_file.strip():
+                dep_plugins.append(pid)
             if docker_cfg.get("base_image") or docker_cfg.get("base_dockerfile"):
                 container_toolchain_plugins.append(pid)
         step_idx = 2
-        if req_paths:
-            pip_cmds = " && ".join(f"pip install -r {p}" for p in req_paths)
-            host_steps.append(f"  {step_idx}) 在项目独立虚拟环境中安装本地插件 Python 依赖：{pip_cmds}")
+        if dep_plugins:
+            host_steps.append(
+                f"  {step_idx}) 在项目独立虚拟环境中安装插件 ({', '.join(dep_plugins)}) Python 依赖："
+                "awkit plugin deps --install（或导出清单：awkit plugin deps -o requirements.txt）"
+            )
             step_idx += 1
         if container_toolchain_plugins:
             host_steps.append(

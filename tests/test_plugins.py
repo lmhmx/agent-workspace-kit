@@ -260,6 +260,81 @@ class PluginsTests(unittest.TestCase):
             dc_res = _awkit(["run", "--dest", str(dest), "vscode-devcontainer", "setup_devcontainer", "--", "--dry-run"])
             self.assertEqual(dc_res.returncode, 0, msg=dc_res.stdout + dc_res.stderr)
 
+    def test_plugin_deps_manifest_meta_override_list_and_hook_self_guard(self) -> None:
+        cursor_seed = json.loads((PLUGINS_DIR / "agent-hooks" / "seed" / "cursor-hooks.json").read_text(encoding="utf-8"))
+        self.assertTrue(cursor_seed["hooks"]["preToolUse"][0].get("failClosed"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "d041_plug_proj"
+            init_res = _awkit(
+                ["init", "--dest", str(dest), "--name", "d041_plug_proj", "--no-docker", "--plugins", "sci-compute,agent-hooks"]
+            )
+            self.assertEqual(init_res.returncode, 0, msg=init_res.stdout + init_res.stderr)
+            self.assertIn("awkit plugin deps", init_res.stdout)
+
+            # 1) manifest.json 同步记录 plugins.<id> 元数据
+            m1 = json.loads((dest / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(m1["plugins"].keys()), ["agent-hooks", "sci-compute"])
+            self.assertEqual(m1["plugins"]["sci-compute"]["source"], "builtin")
+            self.assertTrue(m1["plugins"]["sci-compute"]["digest"])
+
+            # 2) awkit plugin deps --json / -o requirements.txt（含单文件覆写）
+            deps_json = json.loads(_awkit(["plugin", "deps", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(deps_json["ok"])
+            self.assertIn("numpy", " ".join(deps_json["packages"]))
+
+            out_req = dest / "requirements.txt"
+            deps_out = _awkit(["plugin", "deps", "--dest", str(dest), "-o", str(out_req)])
+            self.assertEqual(deps_out.returncode, 0, msg=deps_out.stdout + deps_out.stderr)
+            self.assertIn("numpy", out_req.read_text(encoding="utf-8"))
+
+            # 3) awkit plugin show --list 标记 [override]
+            self.assertEqual(_awkit(["plugin", "export", "sci-compute", "requirements.txt", "--dest", str(dest)]).returncode, 0)
+            show_list = _awkit(["plugin", "show", "sci-compute", "--list", "--dest", str(dest)])
+            self.assertEqual(show_list.returncode, 0)
+            self.assertIn("[override]", show_list.stdout)
+
+            # 4) 安装第三方本地插件与移除后 manifest.plugins 同步更新
+            new_local = _awkit(["plugin", "new", "local-demo", "--dest", str(dest), "--with-check", "--install"])
+            self.assertEqual(new_local.returncode, 0, msg=new_local.stdout + new_local.stderr)
+            m2 = json.loads((dest / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(m2["plugins"]["local-demo"]["source"], "local")
+            self.assertEqual(_awkit(["plugin", "remove", "sci-compute", "--dest", str(dest)]).returncode, 0)
+            m3 = json.loads((dest / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertNotIn("sci-compute", m3["plugins"])
+
+            # 5) hook_guard 自保护（阻断篡改 .git/hooks、.claude/settings.json、.cursor/hooks.json 与内置插件假 plugin.json）与文案核验
+            for protected_rel in (
+                ".git/hooks/pre-commit",
+                ".claude/settings.json",
+                ".cursor/hooks.json",
+                ".awkit/plugins/report-cn/plugin.json",
+            ):
+                pe = _awkit(["hook", "--root", str(dest), "pre-edit", "--path", protected_rel])
+                self.assertEqual(pe.returncode, 2, msg=f"pre-edit 应阻断 {protected_rel}")
+
+            for bad_shell in (
+                "echo '' > .cursor/hooks.json",
+                "rm -f .claude/settings.local.json",
+                "cp /tmp/x .git/hooks/pre-commit",
+            ):
+                pb = _awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", bad_shell])
+                self.assertEqual(pb.returncode, 2, msg=f"pre-bash 应阻断 {bad_shell}")
+
+            # Shell 重定向覆写 AGENTS.md 时提示局部更新 Part A ✏️（而非写反的 Part B），整文件无标记覆写阻断 KIT:PART-B
+            pb_agents = _awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", "echo x > AGENTS.md"])
+            self.assertEqual(pb_agents.returncode, 2)
+            self.assertIn("Part A", pb_agents.stderr)
+
+            bad_agents_payload = json.dumps({"tool_input": {"file_path": "AGENTS.md", "content": "# overwrite without markers\n"}})
+            pe_whole = _run(
+                [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--format", "claude"],
+                cwd=REPO_ROOT,
+                input_text=bad_agents_payload,
+            )
+            self.assertEqual(pe_whole.returncode, 2)
+            self.assertIn("KIT:PART-B", pe_whole.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,7 @@
     awkit run remote-docker remote_docker -- ps
     awkit run remote-docker remote_docker -- kill --name train1
     awkit run remote-docker remote_docker -- logs --job train1 --tail 80
-    awkit run remote-docker remote_docker -- fetch deliverables/fig1.png
+    awkit run remote-docker remote_docker -- fetch docs/fig1.png
 """
 from __future__ import annotations
 
@@ -84,6 +84,11 @@ def _resolve_root(cli_root: Path | None) -> Path:
 
 
 def read_docker_env(root: Path) -> dict[str, str]:
+    try:
+        from awkit.common import read_docker_env as _kit_read_env
+        return _kit_read_env(root)
+    except ImportError:
+        pass
     env_path = root / ".docker" / ".env"
     data: dict[str, str] = {}
     if not env_path.is_file():
@@ -591,7 +596,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fetch = sub.add_parser("fetch", help="按需单向拉取单个远程预览图或交付件至本地 .awkit/tmp/（严禁整仓/目录同步）")
     p_fetch.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
-    p_fetch.add_argument("remote_path", help="远程项目目录内的单个文件相对路径（如 deliverables/fig1.png）")
+    p_fetch.add_argument("remote_path", help="远程项目目录内的单个文件相对路径（如 docs/fig1.png）")
     p_fetch.add_argument("--out", default="", help="可选：本地 .awkit/tmp/ 内的目标相对文件路径（默认 remote-fetch/<remote_path>）")
     p_fetch.add_argument("--dry-run", action="store_true", help="仅打印构造的 SCP 命令，不实际下载")
     p_fetch.set_defaults(func=_cmd_fetch)

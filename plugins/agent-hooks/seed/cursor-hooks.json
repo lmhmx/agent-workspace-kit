@@ -11,7 +11,8 @@
     "preToolUse": [
       {
         "command": "awkit hook pre-edit --format cursor",
-        "matcher": "Write|Edit|MultiEdit|Delete"
+        "matcher": "Write|Edit|MultiEdit|Delete",
+        "failClosed": true
       },
       {
         "command": "awkit hook pre-bash --format cursor",

@@ -109,8 +109,16 @@ read_docker_env = plugin_runtime.read_docker_env
 render_docker_env_text = plugin_runtime.render_docker_env_text
 write_docker_env = plugin_runtime.write_docker_env
 
-read_root_env = read_docker_env
-write_root_env = write_docker_env
+
+def resolve_default_dest(explicit_dest: Path | None = None) -> Path:
+    """解析默认目标项目根目录：显式传参取原路径，未传时从当前工作目录向上定位最近的 .awkit/ 根目录。"""
+    if explicit_dest is not None:
+        return Path(explicit_dest).resolve()
+    cwd = Path.cwd().resolve()
+    for cur in (cwd, *cwd.parents):
+        if (cur / AWKIT_DIR_REL).is_dir():
+            return cur
+    return cwd
 
 
 def is_in_container() -> bool:
@@ -361,8 +369,6 @@ def splice_agents_managed(
     """在保留用户 Part A 的前提下，更新 AGENTS.md 的 `0. 阅读须知` 与受管 `Part B`（KIT:PART-B）。"""
     new_sec0_end = find_sec0_end(new_agents)
     cur_sec0_end = find_sec0_end(cur_agents)
-    if cur_pb[1] < cur_sec0_end:
-        return new_agents[: new_pb[2]] + cur_agents[cur_pb[2] :]
     return new_agents[:new_sec0_end] + cur_agents[cur_sec0_end : cur_pb[1]] + new_pb[0] + cur_agents[cur_pb[2] :]
 
 
@@ -433,6 +439,28 @@ def append_lines(path: Path, lines: list[str]) -> list[str]:
     return to_add
 
 
+def build_plugins_manifest_map(
+    dest: Path,
+    active_plugins: dict[str, tuple[Path, dict[str, Any], str]] | None = None,
+    *,
+    builtin_plugins_dir: Path | None = None,
+) -> dict[str, dict[str, str]]:
+    """构造清单 schema v3 的 plugins.<id> = {version, source, digest} 摘要映射。"""
+    active = (
+        active_plugins
+        if active_plugins is not None
+        else plugin_runtime.discover_active_plugins(dest, builtin_plugins_dir or PLUGINS_DIR)[0]
+    )
+    out: dict[str, dict[str, str]] = {}
+    for pid, (pdir, pdata, src_kind) in sorted(active.items()):
+        out[pid] = {
+            "version": str(pdata.get("version", "")),
+            "source": str(src_kind),
+            "digest": plugin_runtime.sha256_dir(pdir),
+        }
+    return out
+
+
 def build_manifest(
     dest: Path,
     kit_version: str,
@@ -449,6 +477,7 @@ def build_manifest(
     applied_migrations: list[str] | None = None,
     kit_source: str | None = None,
     docker: bool = True,
+    plugins_meta: dict[str, dict[str, str]] | None = None,
 ) -> dict:
     agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8-sig")
     pb = extract_part_b(agents_txt)
@@ -461,6 +490,12 @@ def build_manifest(
         fp = dest / rel
         if fp.is_file():
             managed_hashes[rel] = sha256_managed_file(fp, rel)
+
+    eff_plugins_meta = plugins_meta if plugins_meta is not None else build_plugins_manifest_map(dest)
+    if enabled_plugins is None:
+        eff_enabled = sorted(eff_plugins_meta.keys())
+    else:
+        eff_enabled = sorted(set(enabled_plugins) | set(eff_plugins_meta.keys()))
 
     manifest: dict = {
         "schema_version": 3,
@@ -480,7 +515,8 @@ def build_manifest(
                 "desc": project_desc,
                 "base_image": base_image if docker_enabled else "",
             },
-            "enabled_plugins": sorted(set(enabled_plugins or [])),
+            "enabled_plugins": eff_enabled,
+            "plugins": eff_plugins_meta,
             "bridges": list(bridges or []),
             "devcontainer": bool(devcontainer),
             "applied_migrations": list(dict.fromkeys(applied_migrations or [])),

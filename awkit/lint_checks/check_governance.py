@@ -18,6 +18,7 @@ from awkit.lint_checks import (
     discover_active_plugins,
     normalize_compose_for_hash,
     parse_kit_version_from_agents,
+    resolve_plugin_file,
     sha256_file,
     sha256_norm,
 )
@@ -358,7 +359,10 @@ def _lint_plugins(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     if active_plugins:
         print(f"[PLUGINS] 检查 {len(active_plugins)} 个已启用插件: {sorted(active_plugins)}")
         issues.extend(
-            check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(active_plugins.items())])
+            check_plugin_conflicts(
+                [(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(active_plugins.items())],
+                root=root,
+            )
         )
 
     warnings.extend(check_plugins_sync_status(root, kit_version=kit_version))
@@ -536,8 +540,9 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
     active_plugins, _ = discover_active_plugins(root, common.PLUGINS_DIR, kit_version=parse_kit_version_from_agents(agents_txt))
     has_changelog = "changelog" in active_plugins or (awkit_dir / "events.jsonl").is_file()
     if has_changelog:
-        log_tool_path = common.PLUGINS_DIR / "changelog" / "scripts" / "log_tool.py"
-        if not log_tool_path.is_file() or not (awkit_dir / "log_schema.json").is_file() or not (awkit_dir / "events.jsonl").is_file():
+        cl_dir = active_plugins["changelog"][0] if "changelog" in active_plugins else (common.PLUGINS_DIR / "changelog")
+        log_tool_path = resolve_plugin_file(root, "changelog", cl_dir, "scripts/log_tool.py")
+        if log_tool_path is None or not log_tool_path.is_file() or not (awkit_dir / "log_schema.json").is_file() or not (awkit_dir / "events.jsonl").is_file():
             issues.append("缺少 .awkit/log_schema.json 或 .awkit/events.jsonl")
         else:
             spec = importlib.util.spec_from_file_location("_log_tool_gov", log_tool_path)
