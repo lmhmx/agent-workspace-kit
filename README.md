@@ -71,8 +71,8 @@ my_proj/
 - **`changelog`**：结构化分级变更日志套件（`log_tool.py` + `.awkit/events.jsonl` / `.awkit/log_schema.json` / `.awkit/.gitattributes` 与人类可读视图 `docs/dev/changelog.md`）。
 - **`agent-hooks`**：AI 核心运行时护栏插件（`hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `awkit hook`（共享 `awkit/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `awkit run agent-hooks hook_guard -- install-client claude|cursor|all` 按需生成对应客户端接线配置：
   - `session-start`：自动注入开工快照；
-  - `pre-edit`：阻断改写清单、Part B 🔒、`[U]` 人类规则、`.docker/.env` 与受管 🔒 文件；
-  - `pre-bash`：阻断高危命令（`git push -f`、`git reset --hard`、`rm -rf`、受保护写入重定向及经 `docker exec`/`ssh` 透传片段），并在 Docker 模式下阻断宿主机直跑业务 `src/` Python（`--no-docker` 自动放行，其余护栏照常生效）；
+  - `pre-edit`：阻断改写清单、Part B 🔒、`[U]` 人类规则、`.docker/.env`、受管 🔒 文件与误删 `README.md`「当前进展」，并支持 `AWKIT_AGENT_ROLE=subagent` 父子单一写口与 `AWKIT_WRITE_SCOPE` 并发范围硬隔离；
+  - `pre-bash`：阻断高危命令（`git push -f`、`git reset --hard`、`git checkout/restore` 受保护文件、`rm -rf`、受保护写入重定向及经 `docker exec`/`ssh` 透传片段），并在 Docker 模式下阻断宿主机直跑业务 `src/` Python（`--no-docker` 自动放行，其余护栏照常生效）；
   - `stop`：输出非阻断交接提醒；卸载 `agent-hooks` 后底座 `awkit hook` 安全返回 `0`（永不锁死 Cursor `failClosed: true`）。
 - **`remote-docker`**：远程 Linux 服务器 Docker 原位协作插件（`remote_docker.py` + `hook_remote_guard.py`），坚持服务器单源模式；首选直连远程工作区（`DOCKER_TARGET=local`，支持 VS Code Remote-SSH + Reopen in Container），无法直连时在 `.docker/.env` 设 `DOCKER_TARGET=remote-ssh` 原位操控并自动拦截 `docker context use` 与本地误跑 `docker compose`。
 - **`vscode-devcontainer`**：VS Code Dev Containers 跨平台初始化与共享插件卷插件（`setup_devcontainer.py` + `check_devcontainer.py`），一键创建共享插件卷（非 root 宿主机默认按 `HOST_UID` 隔离为 `awkit_vscode_server_<uid>` 并复用本机已有底座镜像自动 `chown`）、安全合并 `.docker/compose.override.yml`（`docker compose config -q` 校验失败即回滚）并维护 `.devcontainer/devcontainer.json`，同时在新机器缺失覆写文件时经 `awkit lint` 自动告警。
@@ -95,9 +95,12 @@ my_proj/
 ## 常用 `awkit` 命令速查
 
 ```bash
-# 1. 开工快照、工具清单与治理体检（省略 --dest 时自动从子目录向上定位 .awkit 项目根）
+# 1. 开工快照、工具清单、阶段任务与治理体检（省略 --dest 时自动从子目录向上定位 .awkit 项目根）
 awkit brief
 awkit tools
+awkit task new stage1-calib --title "阶段1参数标定"             # 按标准验收骨架创建 docs/dev/tasks/ 任务单
+awkit task list                                                # 查看活跃阶段任务进度
+awkit task done stage1-calib                                   # 全部勾选完成后一键完结清理
 awkit lint
 
 # 2. 插件生命周期、宿主机依赖与单文件覆写管理（支持内置 ID 或本地第三方插件目录）
@@ -126,8 +129,9 @@ awkit upgrade --dest ./my_host_proj --docker
 awkit upgrade --dest ./my_proj --no-docker
 awkit upgrade --dest ./legacy_proj --adopt
 
-# 5. 跨目录批量扫描派生项目与综合健康诊断
+# 5. 跨目录批量扫描/批量安全升级派生项目与综合健康诊断
 awkit scan ./projects --max-depth 4
+awkit scan ./projects --upgrade --dry-run                      # 批量预演/升级所有无本地冲突的 out_of_sync 派生项目
 awkit doctor --dest ./my_proj
 ```
 
@@ -157,11 +161,12 @@ awkit doctor --dest ./my_proj
 │   ├── lint.py                   # 开工快照（brief）、工具总表（tools）与质检调度器
 │   ├── lint_checks/              # 内置治理质检模块（check_governance.py 等）
 │   ├── hook_bus.py / hook_utils.py # 运行时钩子分发总线与跨平台辅助函数
+│   ├── tasks.py                  # 阶段复杂任务清单（docs/dev/tasks/）创建、追踪与完结清理
 │   ├── migrations.py             # 声明式有序版本迁移框架
 │   ├── creator.py                # 从 template/ + plugins/ 派生新业务项目的核心实现
 │   ├── upgrade_support.py        # 升级数据结构、存量反推、Unified Diff 渲染与异常自动回滚守卫
 │   ├── upgrader.py               # Plan-Apply 单一真源升级、内置插件更新、本地插件保留引擎
-│   └── cli.py                    # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/brief/lint/tools/plugin/docker/run/hook）
+│   └── cli.py                    # 统一短命令 CLI（awkit: init/upgrade/check/scan/doctor/brief/lint/tools/task/plugin/docker/run/hook）
 ├── tests/
 │   ├── _helpers.py               # 回归测试共享常量与辅助函数
 │   ├── test_governance.py        # 外层治理、模板基线、lint、check_governance、插件同步与 Skills 测试
@@ -189,8 +194,8 @@ awkit doctor --dest ./my_proj
 ### 回归测试、自举同步与离线构建
 
 ```bash
-# 1. 运行全套纯标准库回归测试（不依赖 Docker）
-python tests/test_template.py -v
+# 1. 运行全套纯标准库回归测试（不依赖 Docker，-j auto 多线程并发加速）
+python tests/test_template.py -v -j auto
 # 可选：在已安装 Docker 的本机运行真实容器冒烟测试
 python tests/test_docker_smoke.py -v
 
@@ -214,15 +219,15 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 架构重构与两轮全面评估加固完成（`D036`–`D042`）
-- **最近完成与验证结论**：完成两轮架构评估与深查加固（`D041`–`D042`：纯内存 `upgrader` 与对称 `upgrade --no-docker` 含悬空 `devcontainer.json` 清理、`manifest.json` 插件与 `override_digest` 同步、插件防抢注与覆写默认保留、子目录向上寻根、目标虚拟环境感知的 `awkit plugin deps`、`lint` 插件延迟导入与 `sys.modules` 隔离、多级 `base_from` 拓扑校验与全镜像 `AWKIT_VERSION` 过期检查、离线 wheel 权限与双入口点、`doctor`/`plugin list` 损坏插件零崩溃容错、`hook_guard` 全入口自保护、中文路径 `quotepath=false` 及 GUI `pre-commit` 解释器注入），全套 35 项标准库回归测试与管理/模板双基线 `lint` / `check` / `doctor` 全部零问题通过。
+- **当前阶段**：`v0.2.0` 架构重构、全量评估加固与项目管理增强收口（`D036`–`D043`）
+- **最近完成与验证结论**：完成项目管理与多 Agent 协作闭环增强（`D043`：`awkit task list|new|done` 阶段任务骨架与清理、`README.md`「当前进展」锚点与自举清单同步门禁、`AWKIT_AGENT_ROLE=subagent` 父子单一写口与 `AWKIT_WRITE_SCOPE` 硬隔离、`report-cn` 交付文档相对 `results/` 新鲜度提醒、`awkit scan --upgrade` 批量无冲突升级、`test_template.py -j auto` 原生并发加速及 `decisions.md` 生效基线速查），全套标准库回归测试与管理/模板双基线 `lint` / `check` / `doctor` 零问题零告警通过。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
 - **阻塞 / 待决**：无阻塞，待发布 `v0.2.0`。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固（`D036`–`D042`）与全量回归测试验收
+- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固与项目管理增强（`D036`–`D043`）
 - [ ] 提交代码并打标签发布 `v0.2.0`
 
 ### 后续规划

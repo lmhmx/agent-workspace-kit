@@ -174,3 +174,57 @@ def check_terms_in_units(
                 warnings.append(msg)
 
     return issues, warnings
+
+
+_RESULT_DATA_EXTS: frozenset[str] = frozenset(
+    {".json", ".csv", ".tsv", ".npz", ".npy", ".h5", ".hdf5", ".mat", ".parquet", ".pkl"}
+)
+
+
+def check_deliverable_freshness(
+    doc_path: Path,
+    ctx: LintContext,
+    *,
+    prefix: str = "",
+    check_name: str | None = None,
+) -> list[str]:
+    """当项目存在 results/ 计算基准数据且修改时间晚于交付文档时，输出非阻断滞后复核提醒。"""
+    opts = ctx.options(check_name)
+    if not bool(opts.get("check_results_freshness", True)):
+        return []
+    if not doc_path.is_file():
+        return []
+    res_rel = str(opts.get("results_dir", "results")).strip() or "results"
+    res_dir = resolve_cli_path(ctx.root, res_rel)
+    if not res_dir.is_dir():
+        return []
+    try:
+        doc_res = doc_path.resolve()
+        res_dir_res = res_dir.resolve()
+        if doc_res == res_dir_res or res_dir_res in doc_res.parents:
+            return []
+        doc_mtime = doc_res.stat().st_mtime
+    except OSError:
+        return []
+
+    newest_fp: Path | None = None
+    newest_mtime = doc_mtime
+    for fp in res_dir_res.rglob("*"):
+        if not fp.is_file() or fp.suffix.lower() not in _RESULT_DATA_EXTS:
+            continue
+        try:
+            mt = fp.stat().st_mtime
+        except OSError:
+            continue
+        if mt > newest_mtime + 2.0:
+            newest_mtime = mt
+            newest_fp = fp
+
+    if newest_fp is None:
+        return []
+    try:
+        rel_disp = newest_fp.relative_to(ctx.root.resolve()).as_posix()
+    except ValueError:
+        rel_disp = newest_fp.name
+    tag = f"{prefix} " if prefix else f"[{doc_path.name}] "
+    return [f"{tag}文档修改时间早于最新计算结果 {rel_disp}，请确认正文数值与图表已同步刷新"]

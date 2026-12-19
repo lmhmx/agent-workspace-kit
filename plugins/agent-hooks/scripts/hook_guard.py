@@ -255,6 +255,42 @@ def _check_protected_edit_path(root: Path, rel: str) -> str | None:
     if any(path_eq(rel, bp) for bp in ("CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md")):
         return f"安全护栏阻断直接修改工具桥接入口文件 {rel}（桥接文件由 awkit 生成并仅指向 AGENTS.md，禁止注入额外指令）。"
 
+    role = os.environ.get("AWKIT_AGENT_ROLE", "").strip().lower()
+    if role == "subagent":
+        is_tmp = norm_rel == ".awkit/tmp" or norm_rel.startswith(".awkit/tmp/")
+        is_gov = (
+            path_eq(rel, "README.md")
+            or _is_agents_root_path(rel)
+            or norm_rel.endswith("/agents.md")
+            or path_eq(rel, "docs/dev/decisions.md")
+            or path_eq(rel, "docs/dev/changelog.md")
+            or (not is_tmp and (norm_rel == ".awkit" or norm_rel.startswith(".awkit/")))
+        )
+        if is_gov:
+            return (
+                f"B4 父子 Agent 单一写口规范阻断子 Agent (AWKIT_AGENT_ROLE=subagent) 修改治理/交接文件 {rel}"
+                "（仅允许返回结果由父 AI 统一验收更新）。"
+            )
+
+    raw_scope = os.environ.get("AWKIT_WRITE_SCOPE", "").strip()
+    if raw_scope:
+        is_tmp = norm_rel == ".awkit/tmp" or norm_rel.startswith(".awkit/tmp/")
+        if not is_tmp:
+            prefixes = [
+                p.strip().replace("\\", "/").strip("/")
+                for p in raw_scope.split(",")
+                if p.strip().replace("\\", "/").strip("/")
+            ]
+            if prefixes:
+                allowed = False
+                for pref in prefixes:
+                    p_cmp = pref.lower() if os.name == "nt" else pref
+                    if norm_rel == p_cmp or norm_rel.startswith(p_cmp + "/"):
+                        allowed = True
+                        break
+                if not allowed:
+                    return f"并发写范围隔离 (AWKIT_WRITE_SCOPE={raw_scope}) 阻断越界修改 {rel}。"
+
     managed_files, builtin_plugins = _load_manifest_protection_sets(root)
     for m_rel in managed_files:
         if path_eq(rel, m_rel):
@@ -476,6 +512,24 @@ def _cmd_pre_edit(args: argparse.Namespace) -> int:
         agents_err = _check_agents_readonly(root, content, edits)
         if agents_err is not None:
             return emit_block(agents_err)
+
+    if path_eq(rel, "README.md"):
+        rm_path = root / "README.md"
+        if rm_path.is_file():
+            try:
+                cur_rm = rm_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+            except OSError:
+                cur_rm = ""
+            if re.search(r"^##\s+当前进展\b", cur_rm, re.MULTILINE):
+                sim_rm = content.replace("\r\n", "\n") if content is not None else cur_rm
+                if content is None and edits:
+                    for old_s, new_s, rep_all in edits:
+                        o_n = old_s.replace("\r\n", "\n")
+                        n_n = new_s.replace("\r\n", "\n")
+                        if o_n and o_n in sim_rm:
+                            sim_rm = sim_rm.replace(o_n, n_n) if rep_all else sim_rm.replace(o_n, n_n, 1)
+                if (content is not None or edits) and not re.search(r"^##\s+当前进展\b", sim_rm, re.MULTILINE):
+                    return emit_block("禁止删除或重命名 README.md 中的 '## 当前进展' 交接锚点章节（仅可更新章节内进展条目）。")
 
     return EXIT_ALLOW
 
@@ -1124,11 +1178,17 @@ def _cmd_stop(args: argparse.Namespace) -> int:
 
     dirty_paths = [_parse_porcelain_path(line) for line in res.stdout.splitlines() if len(line) >= 4]
     has_work = any(
-        p == "src" or p.startswith("src/") or p == "docs" or p.startswith("docs/")
+        p == "src"
+        or p.startswith(("src/", "awkit/", "plugins/", "template/"))
+        or p == "docs"
+        or (p.startswith("docs/") and not p.startswith("docs/dev/"))
         for p in dirty_paths
     )
     has_handoff = any(
-        path_eq(p, "README.md") or _is_agents_root_path(p) or path_eq(p, ".awkit/events.jsonl")
+        path_eq(p, "README.md")
+        or _is_agents_root_path(p)
+        or path_eq(p, ".awkit/events.jsonl")
+        or path_eq(p, "docs/dev/changelog.md")
         for p in dirty_paths
     )
 

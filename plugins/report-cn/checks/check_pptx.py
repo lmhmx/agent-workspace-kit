@@ -32,6 +32,7 @@ def _load_doc_common():
 
 _doc_common = _load_doc_common()
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
+check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
 register_shared_args = _doc_common.register_shared_args
 resolve_cli_path = _doc_common.resolve_cli_path
@@ -209,6 +210,7 @@ def _lint_single_pptx(
     t_iss, t_warn = check_terms_in_units(f"[PPTX:{pptx_path.name}]", units, ctx, check_name=NAME)
     issues.extend(t_iss)
     warnings.extend(t_warn)
+    warnings.extend(check_deliverable_freshness(pptx_path, ctx, prefix=f"[PPTX:{pptx_path.name}]", check_name=NAME))
     if sci_slides:
         issues.append(f"[PPTX:{pptx_path.name}] 代码式科学计数法出现于页码 S{sci_slides[:5]}")
     if zwsp_slides:

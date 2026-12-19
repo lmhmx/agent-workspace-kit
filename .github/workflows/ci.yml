@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run pure-stdlib regression tests
-        run: python tests/test_template.py -v
+        run: python tests/test_template.py -v -j auto
       - name: Sanity-check awkit CLI and management-project sync
         run: |
           python -m awkit plugin list
@@ -122,6 +122,9 @@ jobs:
                   check=True,
               )
               subprocess.run([str(awkit), "plugin", "deps", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "task", "new", "stage1", "--dest", str(demo_host), "--title", "阶段1"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "task", "list", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "task", "done", "stage1", "--dest", str(demo_host), "--force"], cwd=tmp, check=True)
               (demo_host / "src").mkdir(exist_ok=True)
               subprocess.run([str(awkit), "brief", "--json"], cwd=demo_host / "src", check=True)
               subprocess.run([str(awkit), "doctor", "--dest", str(demo_host)], cwd=tmp, check=True)

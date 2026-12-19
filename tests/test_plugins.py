@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -463,6 +465,58 @@ class PluginsTests(unittest.TestCase):
                 self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-edit", "--path", prot_p]).returncode, 2)
             for bad_git in ("git checkout -- AGENTS.md", "git restore .awkit/manifest.json"):
                 self.assertEqual(_awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", bad_git]).returncode, 2)
+
+    def test_hook_guard_subagent_role_write_scope_and_readme_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "proj"
+            r_new = _awkit(["init", "--dest", str(dest), "--name", "test-proj", "--no-docker", "--plugins", "agent-hooks"])
+            self.assertEqual(r_new.returncode, 0, msg=r_new.stdout + r_new.stderr)
+
+            sub_env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "AWKIT_AGENT_ROLE": "subagent"}
+            for gov_rel in ("README.md", "AGENTS.md", "docs/dev/decisions.md", ".awkit/config.json"):
+                r_sub = subprocess.run(
+                    [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--path", gov_rel],
+                    cwd=str(REPO_ROOT),
+                    env=sub_env,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(r_sub.returncode, 2, msg=f"subagent 应禁止编辑 {gov_rel}")
+            for ok_rel in ("src/sim.py", ".awkit/tmp/draft.json"):
+                r_ok = subprocess.run(
+                    [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--path", ok_rel],
+                    cwd=str(REPO_ROOT),
+                    env=sub_env,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(r_ok.returncode, 0, msg=f"subagent 应允许编辑 {ok_rel}")
+
+            scope_env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "AWKIT_WRITE_SCOPE": "src/sim"}
+            r_in = subprocess.run(
+                [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--path", "src/sim/core.py"],
+                cwd=str(REPO_ROOT),
+                env=scope_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(r_in.returncode, 0)
+            r_out = subprocess.run(
+                [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--path", "docs/report.md"],
+                cwd=str(REPO_ROOT),
+                env=scope_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(r_out.returncode, 2)
+
+            bad_rm_payload = json.dumps({"tool_input": {"file_path": "README.md", "old_string": "## 当前进展", "new_string": "## 随便改名"}})
+            pe_rm = _run(
+                [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--format", "claude"],
+                cwd=REPO_ROOT,
+                input_text=bad_rm_payload,
+            )
+            self.assertEqual(pe_rm.returncode, 2)
 
 
 if __name__ == "__main__":

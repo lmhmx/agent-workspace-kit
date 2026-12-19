@@ -1322,6 +1322,26 @@ class GovernanceTests(unittest.TestCase):
             hook_txt = (proj / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8")
             self.assertIn(Path(sys.executable).resolve().as_posix(), hook_txt)
 
+    def test_readme_handoff_anchor_and_task_max_lines_governance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "pm_gov_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(proj), "--name", "pm_gov_proj", "--plugins", "none"]).returncode, 0)
+
+            # 1) 删除 README.md 的「## 当前进展」章节触发治理提醒
+            rm_p = proj / "README.md"
+            orig_rm = rm_p.read_text(encoding="utf-8")
+            rm_p.write_text(orig_rm.replace("## 当前进展", "## 进度流水"), encoding="utf-8")
+            res1 = json.loads(_awkit(["lint", "--dest", str(proj), "--json"]).stdout)
+            self.assertTrue(any("当前进展" in w for w in res1["warnings"]), msg=res1["warnings"])
+            rm_p.write_text(orig_rm, encoding="utf-8")
+
+            # 2) docs/dev/tasks/*.md 超过 150 行触发精简下沉提醒
+            long_task = proj / "docs" / "dev" / "tasks" / "big_stage.md"
+            long_task.parent.mkdir(parents=True, exist_ok=True)
+            long_task.write_text("# 大阶段\n\n- [ ] 待办\n" + ("\n".join(f"说明 {i}" for i in range(160))) + "\n", encoding="utf-8")
+            res2 = json.loads(_awkit(["lint", "--dest", str(proj), "--json"]).stdout)
+            self.assertTrue(any("行数过多" in w for w in res2["warnings"]), msg=res2["warnings"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,7 @@ def _load_doc_common():
 _doc_common = _load_doc_common()
 ISOLATED_YANJIU_RE = _doc_common.ISOLATED_YANJIU_RE
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
+check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
 register_shared_args = _doc_common.register_shared_args
@@ -604,6 +605,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         t_iss, t_warn = check_terms_in_units(f"[TEX:{tp.name}]", tree_units, ctx, check_name=NAME)
         issues.extend(t_iss)
         warnings.extend(t_warn)
+        warnings.extend(check_deliverable_freshness(tp, ctx, prefix=f"[TEX:{tp.name}]", check_name=NAME))
 
         broken = sorted(refs - shared_labels)
         if broken:

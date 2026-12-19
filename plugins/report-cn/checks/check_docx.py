@@ -33,6 +33,7 @@ _doc_common = _load_doc_common()
 ISOLATED_YANJIU_RE = _doc_common.ISOLATED_YANJIU_RE
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
+check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
 register_shared_args = _doc_common.register_shared_args
@@ -234,6 +235,7 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
     t_iss, t_warn = check_terms_in_units(f"[DOCX:{docx_path.name}]", units, ctx, check_name=NAME)
     issues.extend(t_iss)
     warnings.extend(t_warn)
+    warnings.extend(check_deliverable_freshness(docx_path, ctx, prefix=f"[DOCX:{docx_path.name}]", check_name=NAME))
     if sci_hits:
         issues.append(f"[DOCX:{docx_path.name}] 代码式科学计数法出现于 {sci_hits[:5]}")
     if zwsp_text:

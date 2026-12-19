@@ -1,6 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
+> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D043`**（统一 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 工程文档、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`awkit task`/`scan --upgrade` 与子 Agent 单一写口硬隔离）；`D001`–`D035` 为早期演进史。
 
 ## D001
 
@@ -11,7 +12,7 @@
 ## D002
 
 - **日期**：2026-12-07
-- **决策**：采用 `AGENTS.md`（Part A 🔒 + Part B ✏️）配合 `ai_docs/` 作为多 AI 协作的唯一真相源与交接体系。
+- **决策**：采用 `AGENTS.md`（Part A 🔒 + Part B ✏️）配合 `ai_docs/` 作为多 AI 协作的唯一真相源与交接体系。（分区顺序与目录结构已被 D036、D037 替代）
 - **原因**：控制上下文体积（≤ 300 行），统一不同 AI 工具的规范、决策留痕与阶段交接。
 
 ## D003
@@ -41,13 +42,13 @@
 ## D007
 
 - **日期**：2026-12-10
-- **决策**：升级至 `v0.2.0`：将模板拆分为通用轻量底座 `template/` 与可选能力包 `packs/doc-cn/`；将 `lint_report.py` 重构为可插拔模块化 `ai_src/lint.py` + `lint_checks/` + `lint_config.json`（修复多文件 TeX 子文件漏检）；采用声明式双层共用镜像（`common-ai-base:0.2` / `common-ai-doc:0.2`）与项目增量清单（`requirements.txt` / `apt-packages.txt` / `docker_ctl.py add-pkg`）。
+- **决策**：升级至 `v0.2.0`：将模板拆分为通用轻量底座 `template/` 与可选能力包 `packs/doc-cn/`；将 `lint_report.py` 重构为可插拔模块化 `ai_src/lint.py` + `lint_checks/` + `lint_config.json`（修复多文件 TeX 子文件漏检）；采用声明式双层共用镜像（`common-ai-base:0.2` / `common-ai-doc:0.2`）与项目增量清单（`requirements.txt` / `apt-packages.txt` / `docker_ctl.py add-pkg`）。（`packs/` 与 `ai_src/` 已被 D019、D036、D038 替代）
 - **原因**：避免纯代码项目背负重型排版依赖与字体配置，使质检模块派生后归项目自治，并在零镜像组合爆炸的前提下支持一键增量加包。
 
 ## D008
 
 - **日期**：2026-12-10
-- **决策**：在模板中引入高优先级“串并双模”多 AI 协作机制：文首与 A4 强制并行时按 `ai_docs/tasks/<track>.md` 与 `.ai-tmp/<track>/` 分槽、禁止子会话直接覆盖 B1/`decisions.md`；`log_tool.py` 增加 `--track` 与原子写锁；新增 `.gitattributes`（`events.jsonl merge=union`）及 `check_governance.py` 活跃任务卡检测。
+- **决策**：在模板中引入高优先级“串并双模”多 AI 协作机制：文首与 A4 强制并行时按 `ai_docs/tasks/<track>.md` 与 `.ai-tmp/<track>/` 分槽、禁止子会话直接覆盖 B1/`decisions.md`；`log_tool.py` 增加 `--track` 与原子写锁；新增 `.gitattributes`（`events.jsonl merge=union`）及 `check_governance.py` 活跃任务卡检测。（路径与实现已被 D037、D040、D043 替代）
 - **原因**：防止多 AI 或多会话同时改代码、报告、PPT 时互相覆盖交接状态、撞号决策编号或触发日志合并冲突。
 
 ## D009
@@ -119,7 +120,7 @@
 ## D020
 
 - **日期**：2026-12-12
-- **决策**：`v0.6.0` 预发布精修（不升版本）：将 `compose.yml`、`.dockerignore` 与本机 `.env` 收拢至 `.docker/`（`.docker/compose.yml` 设顶层 `name:` 防撞名、`.docker/Dockerfile.dockerignore`、`.docker/.env`），派生项目根目录仅留 `AGENTS.md`/`README.md`/`.gitignore` 3 文件；将插件钩子事件总线沉淀至底座 `ai_src/hook_bus.py`（`agent-hooks` 作为一等插件注册，卸载后安全返回 0 不锁死 Cursor，第三方钩子插件可独立运行）；抽取单源 `template/ai_src/lint_checks/_plugin_runtime.py` 供 `scripts/kit/plugins.py` 复用并严格校验 `requirements.txt`/`apt-packages.txt` 命名契约；新增 `awkit plugin new` 插件脚手架命令。
+- **决策**：`v0.6.0` 预发布精修（不升版本）：将 `compose.yml`、`.dockerignore` 与本机 `.env` 收拢至 `.docker/`（`.docker/compose.yml` 设顶层 `name:` 防撞名、`.docker/Dockerfile.dockerignore`、`.docker/.env`），派生项目根目录仅留 `AGENTS.md`/`README.md`/`.gitignore` 3 文件；将插件钩子事件总线沉淀至底座 `ai_src/hook_bus.py`（`agent-hooks` 作为一等插件注册，卸载后安全返回 0 不锁死 Cursor，第三方钩子插件可独立运行）；抽取单源 `template/ai_src/lint_checks/_plugin_runtime.py` 供 `scripts/kit/plugins.py` 复用并严格校验 `requirements.txt`/`apt-packages.txt` 命名契约；新增 `awkit plugin new` 插件脚手架命令。（`ai_src/` 已由 D036 收敛进 `awkit/` 包）
 - **原因**：彻底消除项目根目录容器配置杂项、根除卸载护栏插件后的 IDE 锁死风险与双实现漂移、消除非标准依赖文件名静默漏装并降低第三方插件开发门槛。
 
 ## D021
@@ -167,7 +168,7 @@
 ## D028
 
 - **日期**：2026-12-12
-- **决策**：将本模板以 `--no-docker` 本机模式自举套用于 `agent-workspace-kit` 自身：在 `template/ai_src/lint_checks/check_governance.py` 增加通用配置项 `nested_agents_skip_dirs`（外层 `ai_docs/lint_config.json` 排除 `template`），通过 `awkit upgrade --dest . --adopt` 与 `awkit plugin add changelog`/`agent-hooks` 装配外层 `ai_src/`、`ai_plugins/`、`.agents/skills/` 与 `ai_docs/.kit-manifest.json`（不创建空业务目录与 `.docker/`），外层 `AGENTS.md` 采用标准 Part A 🔒 + Part B ✏️ 并将联动矩阵下沉至 `ai_docs/topics/specification-模板维护与联动矩阵.md`。
+- **决策**：将本模板以 `--no-docker` 本机模式自举套用于 `agent-workspace-kit` 自身：在 `template/ai_src/lint_checks/check_governance.py` 增加通用配置项 `nested_agents_skip_dirs`（外层 `ai_docs/lint_config.json` 排除 `template`），通过 `awkit upgrade --dest . --adopt` 与 `awkit plugin add changelog`/`agent-hooks` 装配外层 `ai_src/`、`ai_plugins/`、`.agents/skills/` 与 `ai_docs/.kit-manifest.json`（不创建空业务目录与 `.docker/`），外层 `AGENTS.md` 采用标准 Part A 🔒 + Part B ✏️ 并将联动矩阵下沉至 `ai_docs/topics/specification-模板维护与联动矩阵.md`。（旧目录路径已由 D036–D040 迁移至 `.awkit/` 与 `docs/dev/`）
 - **原因**：以实战方式持续狗粮验证本机无容器治理链路与 `awkit upgrade` 自同步闭环，同时保护根自举副本并放行对 `template/` 与 `plugins/` 的维护修改。
 
 ## D029
@@ -209,7 +210,7 @@
 ## D035
 
 - **日期**：2026-12-18
-- **决策**：重划模板核心文档职责并调整 `AGENTS.md` 顺序：`README.md` 回归项目本身（概况、当前进展与交接、人类主导的未来规划与当前任务）；`AGENTS.md` 收敛为纯 AI 规则与项目操作规范，且 **Part B 置顶、Part A 在后**；原模板运维手册下沉至模板受管 `ai_docs/WORKSPACE.md`。
+- **决策**：重划模板核心文档职责并调整 `AGENTS.md` 顺序：`README.md` 回归项目本身（概况、当前进展与交接、人类主导的未来规划与当前任务）；`AGENTS.md` 收敛为纯 AI 规则与项目操作规范，且 **Part B 置顶、Part A 在后**；原模板运维手册下沉至模板受管 `ai_docs/WORKSPACE.md`。（`AGENTS.md` 分区编号与 `WORKSPACE.md` 已被 D036 替代）
 - **原因**：让人与 AI 都能通过 `README.md` 直接掌握项目现状与推进方向，打开 `AGENTS.md` 第一眼即见本项目操作规范而不被长段通用规则遮挡，同时保持 `awkit upgrade` 对旧版 `Part A` 在前项目的无冲突兼容。
 
 ## D036
@@ -221,7 +222,7 @@
 ## D037
 
 - **日期**：2026-12-18
-- **决策**：收拢模板非业务目录为单一 `.awkit/`（`manifest.json`、`config.json`、`plugins/`、`scripts/`、`tasks/`、gitignored `tmp/`），将面向所有协作者（含非 AI）的架构决策与长期规范迁至 `docs/dev/`（`decisions.md`），取消 `topics/` 与 `archive/`，并移除默认 `reference/` 与 `deliverables/`（默认仅建 `src/` 与 `docs/`）。
+- **决策**：收拢模板非业务目录为单一 `.awkit/`（`manifest.json`、`config.json`、`plugins/`、`scripts/`、`tasks/`、gitignored `tmp/`），将面向所有协作者（含非 AI）的架构决策与长期规范迁至 `docs/dev/`（`decisions.md`），取消 `topics/` 与 `archive/`，并移除默认 `reference/` 与 `deliverables/`（默认仅建 `src/` 与 `docs/`）。（`scripts/` 与 `tasks/` 已由 D040 精简迁移）
 - **原因**：保持 `docs/` 归业务正式文档干净无污染，让不用 AI 的协作者也能在 `docs/dev/` 查阅决策与规范，同时使根目录更清爽并方便团队按需对 `.awkit/` 整体入库或隐藏。
 
 ## D038
@@ -253,3 +254,9 @@
 - **日期**：2026-12-19
 - **决策**：完成二次代码深查与异常边界加固：修复损坏插件或断裂 `base_from` 下 `doctor`、`plugin list`、`docker list-images/show-image` 与 `plugin sync` 未捕获 `ValueError` 的崩溃；强制本地插件目录名与 `id` 一致、阻止抢注未启用内置插件 ID，卸载内置插件默认保留用户单文件覆写并在 `manifest.json` 记录 `override_digest` 及刷新本地插件 `digest`；`awkit plugin deps --install` 优先定位项目虚拟环境（`$VIRTUAL_ENV`/`.venv`/`--python`）且隔离 `--json` 输出；为 `awkit lint` 插件实现 `run(ctx)` 延迟导入与 `sys.modules` 跨插件隔离；`upgrade --no-docker` 同步清理默认悬空 `devcontainer.json`，对全量基础镜像检查继承的 `awkit.version` 过期标签，并为 `hook_guard` 补齐桥接指令文件、`.vscode/tasks.json` 与 `git checkout/restore` 保护。
 - **原因**：根治异常诊断路径崩溃、混合插件生命周期边界漏洞、虚拟环境错位与跨插件模块命名串扰，确保 `v0.2.0` 全链路健壮自洽。
+
+## D043
+
+- **日期**：2026-12-19
+- **决策**：补齐轻量级项目管理与多 Agent 协作治理闭环：新增 `awkit task list|new|done` 统一阶段任务单骨架与完结清理，在 `check_governance` 增加 `README.md`「当前进展」交接锚点、`docs/dev/tasks/` 行数及自举清单同步门禁；在 `agent-hooks` 落地 `AWKIT_AGENT_ROLE=subagent` 父子单一写口硬隔离、`AWKIT_WRITE_SCOPE` 并发范围锁与 `README.md` 交接章节防误删；在 `B2` 明确按需 `data/`/`results/` 持久结果目录并在 `report-cn` 增加交付文档滞后于 `results/` 的新鲜度提醒；新增 `awkit scan --upgrade [--dry-run]` 跨项目无冲突批量升级、`tests/test_template.py -j/--jobs` 原生并发回归加速及外层 `decisions.md` 生效基线速查与历史替代标注。
+- **原因**：在不增加底座文件与上下文开销的前提下，把状态交接、父子 Agent 并行防踩踏、科研数据与报告同步、多项目批管和模板自举防漂移从口头规范升级为可自动核验的工程抓手。

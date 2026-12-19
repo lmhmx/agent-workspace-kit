@@ -91,6 +91,13 @@ BASE_TOOLS: tuple[dict[str, Any], ...] = (
     },
     {
         "plugin": None,
+        "scenario": "阶段复杂任务单管理",
+        "script": "awkit task",
+        "summary": "在 docs/dev/tasks/ 下按标准验收骨架创建、列出或完结删除阶段任务清单",
+        "usage": "awkit task list | awkit task new <slug> | awkit task done <slug>",
+    },
+    {
+        "plugin": None,
         "scenario": "插件运行时钩子总线",
         "script": "awkit hook",
         "summary": "按插件 id 顺序分发 session-start/pre-edit/pre-bash/stop 至活跃插件 hooks",
@@ -402,7 +409,11 @@ def _install_pre_commit_hook(root: Path) -> int:
             new_txt = head + snippet + "\n" + ("\n" + tail if tail and not tail.startswith("\n") else tail)
     else:
         new_txt = "#!/bin/sh\nset -e\n\n" + snippet + "\n"
-    hook_path.write_text(new_txt, encoding="utf-8", newline="\n")
+    try:
+        hook_path.write_text(new_txt, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        print(f"[FAIL] 无法写入 pre-commit 钩子 ({hook_path})，请在宿主机终端执行: {exc}", file=sys.stderr)
+        return 1
     try:
         os.chmod(hook_path, 0o755)
     except OSError:
@@ -431,12 +442,16 @@ def _uninstall_pre_commit_hook(root: Path) -> int:
         flags=re.DOTALL,
     )
     meaningful = [l for l in cleaned.splitlines() if l.strip() and not l.strip().startswith("#!") and l.strip() != "set -e"]
-    if not meaningful:
-        hook_path.unlink()
-        print(f"[OK] 已移除 pre-commit 钩子: {hook_path}")
-    else:
-        hook_path.write_text(cleaned.rstrip() + "\n", encoding="utf-8", newline="\n")
-        print(f"[OK] 已从 pre-commit 钩子移除模板门禁区块（保留原有自定义脚本）: {hook_path}")
+    try:
+        if not meaningful:
+            hook_path.unlink()
+            print(f"[OK] 已移除 pre-commit 钩子: {hook_path}")
+        else:
+            hook_path.write_text(cleaned.rstrip() + "\n", encoding="utf-8", newline="\n")
+            print(f"[OK] 已从 pre-commit 钩子移除模板门禁区块（保留原有自定义脚本）: {hook_path}")
+    except OSError as exc:
+        print(f"[FAIL] 无法修改 pre-commit 钩子 ({hook_path})，请在宿主机终端执行: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

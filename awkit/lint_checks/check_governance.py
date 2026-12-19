@@ -343,6 +343,18 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     if pending:
         warnings.append(f"存在待人工合并的模板升级冲突文件（请处理 .new 后运行 awkit upgrade --resolve 同步清单）: {pending[:8]}")
 
+    # 自举仓库（同时含 awkit/、template/、plugins/）在提交前必须同步自举清单，从根源阻断忘记运行 awkit upgrade --dest .
+    is_self_bootstrap = (root / "awkit").is_dir() and (root / "template").is_dir() and (root / "plugins").is_dir()
+    if is_self_bootstrap:
+        active_now, active_errs = discover_active_plugins(root, common.PLUGINS_DIR)
+        if not active_errs:
+            expected_pmeta = common.build_plugins_manifest_map(root, active_now)
+            if manifest.get("plugins") != expected_pmeta or manifest.get("kit_version") != common.parse_kit_version():
+                issues.append(
+                    "管理项目自举清单 (.awkit/manifest.json) 与当前 template/ 或 plugins/ 源码不同步"
+                    "（请先运行 `python -m awkit upgrade --dest . --allow-dirty`）"
+                )
+
     return issues, warnings
 
 
@@ -492,9 +504,10 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
     return issues, warnings
 
 
-def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[list[str], list[str]]:
+def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int, task_max_lines: int = 150) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
+    is_raw = _is_raw_template(agents_txt)
     docs_dev = root / "docs" / "dev"
     awkit_dir = root / ".awkit"
     decisions_path = docs_dev / "decisions.md"
@@ -504,16 +517,35 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
             if extra not in md_files:
                 md_files.append(extra)
 
+    readme_path = root / "README.md"
+    if not is_raw:
+        if not readme_path.is_file():
+            warnings.append("缺少根目录 README.md（无法承载项目概况与阶段交接锚点）")
+        else:
+            rm_txt = readme_path.read_text(encoding="utf-8-sig", errors="replace")
+            m_prog = re.search(r"^##\s+当前进展\b", rm_txt, re.MULTILINE)
+            if not m_prog:
+                warnings.append("README.md 缺少 '## 当前进展' 交接章节（awkit brief 将无法提取项目进展快照）")
+            else:
+                prog_sec = _extract_h2_section(rm_txt, "当前进展")
+                if not any(ln.lstrip().startswith(("- ", "* ")) for ln in prog_sec.splitlines()):
+                    warnings.append("README.md '## 当前进展' 章节缺少列表条目，建议维护当前阶段、验证结论与阻塞状态")
+
     tasks_dir = docs_dev / "tasks"
     if tasks_dir.is_dir():
         for tp in sorted(tasks_dir.glob("*.md")):
             md_files.append(tp)
-            tp_txt = tp.read_text(encoding="utf-8", errors="ignore")
+            tp_txt = tp.read_text(encoding="utf-8-sig", errors="ignore")
+            tp_lines = len(tp_txt.splitlines())
+            if task_max_lines > 0 and tp_lines > task_max_lines:
+                warnings.append(
+                    f"docs/dev/tasks/{tp.name} 行数过多（{tp_lines} > {task_max_lines}），建议精简或将长期规范沉淀至 docs/dev/"
+                )
             open_cnt = len(re.findall(r"^\s*[-*]\s+\[ \]", tp_txt, re.MULTILINE))
             done_cnt = len(re.findall(r"^\s*[-*]\s+\[[xX]\]", tp_txt, re.MULTILINE))
             if open_cnt == 0 and done_cnt > 0:
                 warnings.append(
-                    f"docs/dev/tasks/{tp.name} 任务项已全部完成（{done_cnt}/{done_cnt}），建议直接删除"
+                    f"docs/dev/tasks/{tp.name} 任务项已全部完成（{done_cnt}/{done_cnt}），可执行 `awkit task done {tp.stem}` 删除"
                 )
 
     broken: list[str] = []
@@ -700,6 +732,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     bullet_max_chars = int(opts.get("bullet_max_chars", 120))
     decision_max_lines = int(opts.get("decision_max_lines", 5))
     skill_max_lines = int(opts.get("skill_max_lines", 150))
+    task_max_lines = int(opts.get("task_max_lines", 150))
     agents_path = ctx.agents_path or (ctx.root / "AGENTS.md")
 
     issues, warnings, agents_txt = _lint_agents(
@@ -736,7 +769,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     issues.extend(h_iss)
     warnings.extend(h_warn)
 
-    doc_iss, doc_warn = _lint_docs(ctx.root, agents_txt, decision_max_lines)
+    doc_iss, doc_warn = _lint_docs(ctx.root, agents_txt, decision_max_lines, task_max_lines=task_max_lines)
     issues.extend(doc_iss)
     warnings.extend(doc_warn)
     return issues, warnings

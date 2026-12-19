@@ -36,6 +36,7 @@
 - [M][#arch][#tools][refine] 2026-12-19 02:03 · awkit · 完成 v0.2.0 架构重构：.awkit 目录、Part A/B 互换、混合插件与扁平 .docker
 - [M][#arch][#tools][refine] 2026-12-19 15:03 · Antigravity · 完成 P0/P1/P2 审查修复、.awkit/ 极简拆分、docs/dev/changelog.md 迁移与底座离线打包（refs: D040）
 - [M][#arch][#tools][refine] 2026-12-19 16:22 · Gemini · 完成架构评估全量加固：纯内存upgrader与对称--no-docker、manifest插件同步、向上寻根、plugin deps、多级镜像链与hook自保护（refs: D041）
+- [M][#arch][#tools][feat] 2026-12-19 17:05 · Gemini · 增强项目管理与多Agent闭环：新增awkit task、scan --upgrade、子Agent写口隔离、README锚点校验、results新鲜度提示与并发测试（refs: D043）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -55,4 +56,4 @@
 - [C][#rules][#docker][refine] 2026-12-12 19:14 · Antigravity · 解耦底座版本/插件/IDE耦合，升级自说明就地保注释 .docker/.env 并移除 remote.env.example（refs: D022）
 - [C][#docker][#tools][feat] 2026-12-12 18:08 · Antigravity · 新增远程服务器原位 Docker 区分(DOCKER_TARGET=local|remote-ssh)与内置插件 plugins/remote-docker（refs: D021）
 
-> 统计：总计 70 条（M=30, C=40）。
+> 统计：总计 71 条（M=31, C=40）。

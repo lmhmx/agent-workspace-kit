@@ -487,6 +487,53 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertNotIn("Traceback", doc_bad.stderr)
             self.assertTrue(json.loads(doc_bad.stdout)["checks"]["docker"])
 
+    def test_awkit_task_lifecycle_and_scan_batch_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_ok = root / "batch_clean"
+            p_conf = root / "batch_conflict"
+            self.assertEqual(_awkit(["init", "--dest", str(p_ok), "--name", "batch_clean", "--no-docker"]).returncode, 0)
+            self.assertEqual(_awkit(["init", "--dest", str(p_conf), "--name", "batch_conflict", "--no-docker"]).returncode, 0)
+
+            # 1) awkit task new -> list -> done（未勾选完阻断，全勾选后删除并清理空 tasks 目录）
+            t_new = _awkit(["task", "new", "stage1-calib", "--dest", str(p_ok), "--title", "阶段1参数标定", "--json"])
+            self.assertEqual(t_new.returncode, 0, msg=t_new.stdout + t_new.stderr)
+            tfp = p_ok / "docs" / "dev" / "tasks" / "stage1-calib.md"
+            self.assertTrue(tfp.is_file())
+
+            t_list = json.loads(_awkit(["task", "list", "--dest", str(p_ok), "--json"]).stdout)
+            self.assertEqual(t_list["count"], 1)
+            self.assertGreater(t_list["tasks"][0]["open"], 0)
+
+            # 未完成待办时默认拒绝删除
+            self.assertEqual(_awkit(["task", "done", "stage1-calib", "--dest", str(p_ok)]).returncode, 1)
+
+            # 全部勾选为 [x] 后正常完结并清理空目录
+            tfp.write_text(tfp.read_text(encoding="utf-8").replace("- [ ]", "- [x]"), encoding="utf-8")
+            self.assertEqual(_awkit(["task", "done", "stage1-calib", "--dest", str(p_ok)]).returncode, 0)
+            self.assertFalse(tfp.exists())
+            self.assertFalse((p_ok / "docs" / "dev" / "tasks").exists())
+
+            # 2) awkit scan --upgrade：自动升级无冲突项目，安全跳过有本地 Part B 冲突的项目
+            for p in (p_ok, p_conf):
+                mp = p / ".awkit" / "manifest.json"
+                mobj = json.loads(mp.read_text(encoding="utf-8"))
+                mobj["kit_version"] = "0.1.0"
+                mp.write_text(json.dumps(mobj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            ag_conf = p_conf / "AGENTS.md"
+            ag_conf.write_text(ag_conf.read_text(encoding="utf-8").replace("小步修改", "本地冲突修改"), encoding="utf-8")
+
+            dry_scan = json.loads(_awkit(["scan", str(root), "--upgrade", "--dry-run", "--json"]).stdout)
+            self.assertEqual(dry_scan["batch_summary"]["would_upgrade"], 1)
+            self.assertEqual(dry_scan["batch_summary"]["skipped_conflict"], 1)
+
+            apply_scan = json.loads(_awkit(["scan", str(root), "--upgrade", "--json"]).stdout)
+            self.assertEqual(apply_scan["batch_summary"]["upgraded"], 1)
+            self.assertEqual(apply_scan["batch_summary"]["skipped_conflict"], 1)
+            self.assertFalse((p_conf / "AGENTS.md.part-b.new").exists(), "批量升级跳过冲突项目时不得遗留半成品 .new")
+            self.assertEqual(_awkit(["check", "--dest", str(p_ok)]).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

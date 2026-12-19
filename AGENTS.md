@@ -28,7 +28,7 @@
   - 外层日志记账与校验：`python -m awkit run changelog log_tool -- add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"` | `python -m awkit run changelog log_tool validate`
 
 ## A3. 注意事项与已知坑（≤ 8 条，根治了即删）
-- 改 `template/` 或内置插件后须跑 `python -m awkit upgrade --dest . --allow-dirty` 同步自举副本，防 `awkit check` 报漂移（2026-12-12）。
+<!-- 踩坑 ≥ 2 次再记录，根治即删；格式：- 问题描述与规避方式（YYYY-MM-DD） -->
 
 ## A4. 资料与文档路由（唯一单跳入口，≤ 12 条）
 | 什么时候读 | 文件 |
@@ -62,7 +62,7 @@
 | 类型 | 位置 | 规则 |
 |---|---|---|
 | 项目门面与规划 | `README.md` | 项目概况、当前进展、未来规划与当前任务（人 & AI 共读；概况与规划由人类主导） |
-| 正式代码与文档 | `src/`、`docs/` | 正式源码与正式文档（报告、开发文档、说明文档） |
+| 正式代码、数据与文档 | `src/`、`docs/`（按需建 `data/`、`results/`） | 正式源码、正式文档与按需建立的持久实验数据/计算基准结果（大体积原始数据入 `.gitignore`） |
 | 工程元文档与阶段任务 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范、参考摘要与按需阶段任务（`docs/dev/tasks/`，完成后删除） |
 | 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件或单文件覆写按需存于此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
 | 临时输出 / 草稿 | `.awkit/tmp/` | 运行中间产物与草稿（已 `.gitignore`，可随时清空） |

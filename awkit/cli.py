@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import common, creator, docker_images, hook_bus, lint, plugin_runtime, upgrader
+from . import common, creator, docker_images, hook_bus, lint, plugin_runtime, tasks, upgrader
 from .common import (
     COMPOSE_REL,
     DOCKER_ENV_REL,
@@ -153,10 +153,12 @@ def _format_table(headers: list[str], rows: list[list[str]]) -> str:
 def _cmd_scan(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit scan",
-        description="递归扫描指定目录下的派生项目并汇总版本、插件与同步状态",
+        description="递归扫描指定目录下的派生项目并汇总版本、插件与同步状态（可选 --upgrade 批量安全升级无冲突项目）",
     )
     ap.add_argument("dir", nargs="?", type=Path, default=Path("."), help="扫描根目录（默认当前目录）")
     ap.add_argument("--max-depth", type=int, default=4, help="最大递归深度（默认 4）")
+    ap.add_argument("--upgrade", action="store_true", help="自动批量升级所有无本地冲突的 out_of_sync 派生项目（有冲突项目安全跳过）")
+    ap.add_argument("--dry-run", action="store_true", help="配合 --upgrade 仅预览批量升级计划，不实际落盘")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出扫描结果")
     args = ap.parse_args(argv)
 
@@ -177,9 +179,45 @@ def _cmd_scan(argv: list[str]) -> int:
         "out_of_sync": 0,
         "pending_merge": 0,
     }
+    batch_summary: dict[str, int] = {
+        "upgraded": 0,
+        "would_upgrade": 0,
+        "skipped_conflict": 0,
+        "failed": 0,
+    }
 
     for pdir in project_dirs:
         sync = upgrader.check_project_sync(pdir)
+        batch_action = "none"
+        if args.upgrade and sync["sync_status"] == "out_of_sync":
+            if sync["error"]:
+                batch_action = "failed"
+                batch_summary["failed"] += 1
+            else:
+                try:
+                    plan = upgrader.plan_upgrade(pdir)
+                    if plan.conflicts:
+                        batch_action = "skipped_conflict"
+                        batch_summary["skipped_conflict"] += 1
+                    elif args.dry_run:
+                        batch_action = "would_upgrade"
+                        batch_summary["would_upgrade"] += 1
+                    else:
+                        out_buf = io.StringIO()
+                        with contextlib.redirect_stdout(out_buf):
+                            rc = upgrader.apply_upgrade(plan)
+                        if rc == 0:
+                            batch_action = "upgraded"
+                            batch_summary["upgraded"] += 1
+                            sync = upgrader.check_project_sync(pdir)
+                        else:
+                            batch_action = "failed"
+                            batch_summary["failed"] += 1
+                except Exception as exc:
+                    sync["error"] = str(exc)
+                    batch_action = "failed"
+                    batch_summary["failed"] += 1
+
         try:
             rel_path = pdir.relative_to(scan_root).as_posix()
         except ValueError:
@@ -187,27 +225,28 @@ def _cmd_scan(argv: list[str]) -> int:
         status = sync["sync_status"]
         if status in summary:
             summary[status] += 1
-        records.append(
-            {
-                "name": sync["name"],
-                "path": rel_path or ".",
-                "abs_path": str(pdir),
-                "docker": bool(sync.get("docker", True)),
-                "mode": "docker" if sync.get("docker", True) else "host",
-                "kit_version": sync["kit_version"],
-                "baseline_version": sync["baseline_version"],
-                "plugins": sync["plugins"],
-                "upgrade_status": sync["upgrade_status"],
-                "sync_status": status,
-                "manifest": sync["manifest_path"],
-                "actions_count": len(sync["actions"]),
-                "conflicts_count": len(sync["conflicts"]),
-                "error": sync["error"],
-            }
-        )
+        rec_obj: dict[str, Any] = {
+            "name": sync["name"],
+            "path": rel_path or ".",
+            "abs_path": str(pdir),
+            "docker": bool(sync.get("docker", True)),
+            "mode": "docker" if sync.get("docker", True) else "host",
+            "kit_version": sync["kit_version"],
+            "baseline_version": sync["baseline_version"],
+            "plugins": sync["plugins"],
+            "upgrade_status": sync["upgrade_status"],
+            "sync_status": status,
+            "manifest": sync["manifest_path"],
+            "actions_count": len(sync["actions"]),
+            "conflicts_count": len(sync["conflicts"]),
+            "error": sync["error"],
+        }
+        if args.upgrade:
+            rec_obj["batch_action"] = batch_action
+        records.append(rec_obj)
 
     if args.json:
-        payload = {
+        payload: dict[str, Any] = {
             "root": str(scan_root),
             "baseline_version": baseline,
             "max_depth": args.max_depth,
@@ -215,36 +254,49 @@ def _cmd_scan(argv: list[str]) -> int:
             "summary": summary,
             "projects": records,
         }
+        if args.upgrade:
+            payload["batch_summary"] = batch_summary
+            payload["dry_run"] = bool(args.dry_run)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 0
+        return 1 if batch_summary["failed"] > 0 else 0
 
     print(f"=== 派生项目扫描 (基线 v{baseline}, 根目录: {scan_root}) ===")
     if not records:
         print(f"未在 {scan_root}（max_depth={args.max_depth}）下发现派生项目。")
         return 0
 
+    headers = ["NAME", "PATH", "MODE", "VERSION", "PLUGINS", "UPGRADE_STATUS", "SYNC"]
+    if args.upgrade:
+        headers.append("BATCH")
     table_rows: list[list[str]] = []
     for rec in records:
         kv = rec["kit_version"] or "unknown"
         ver_disp = f"v{kv}" if kv == baseline else f"v{kv} -> v{baseline}"
         plugs_disp = ",".join(rec["plugins"]) if rec["plugins"] else "-"
-        table_rows.append(
-            [
-                rec["name"],
-                rec["path"],
-                rec["mode"],
-                ver_disp,
-                plugs_disp,
-                rec["upgrade_status"],
-                rec["sync_status"],
-            ]
-        )
-    print(_format_table(["NAME", "PATH", "MODE", "VERSION", "PLUGINS", "UPGRADE_STATUS", "SYNC"], table_rows))
+        row = [
+            rec["name"],
+            rec["path"],
+            rec["mode"],
+            ver_disp,
+            plugs_disp,
+            rec["upgrade_status"],
+            rec["sync_status"],
+        ]
+        if args.upgrade:
+            row.append(str(rec.get("batch_action", "none")))
+        table_rows.append(row)
+    print(_format_table(headers, table_rows))
     print(
         f"\n共发现 {len(records)} 个派生项目: "
         f"ok={summary['ok']}, out_of_sync={summary['out_of_sync']}, pending_merge={summary['pending_merge']}"
     )
-    return 0
+    if args.upgrade:
+        print(
+            f"批量升级结果{' (dry-run)' if args.dry_run else ''}: "
+            f"upgraded={batch_summary['upgraded']}, would_upgrade={batch_summary['would_upgrade']}, "
+            f"skipped_conflict={batch_summary['skipped_conflict']}, failed={batch_summary['failed']}"
+        )
+    return 1 if batch_summary["failed"] > 0 else 0
 
 
 def _run_git_cmd(dest: Path, git_args: list[str], timeout: int = 5) -> subprocess.CompletedProcess[str] | None:
@@ -1434,6 +1486,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（进展、插件、任务、Git、容器）")
     sub.add_parser("lint", add_help=False, help="运行项目治理与插件质检模块")
     sub.add_parser("tools", add_help=False, help="输出底座与活跃插件声明的工具总清单")
+    sub.add_parser("task", add_help=False, help="阶段任务清单管理（list / new / done，位于 docs/dev/tasks/，做完即删）")
     sub.add_parser("plugin", add_help=False, help="插件管理（list / add / remove / show / export / deps / new / validate / sync）")
     sub.add_parser("docker", add_help=False, help="宿主机共享基础镜像管理（build-image / list-images / show-image）")
     sub.add_parser("run", add_help=False, help="运行活跃插件工具脚本（awkit run <plugin> <tool> ...）")
@@ -1458,6 +1511,7 @@ def main(argv: list[str] | None = None) -> int:
         "brief": _cmd_brief,
         "lint": _cmd_lint,
         "tools": _cmd_tools,
+        "task": tasks.cmd_task,
         "plugin": _cmd_plugin,
         "docker": _cmd_docker,
         "run": _cmd_run,

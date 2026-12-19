@@ -994,6 +994,27 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(docx_clean_data["issues"], [], msg=docx_clean_data)
             self.assertEqual(docx_clean_data["warnings"], [], msg=docx_clean_data)
 
+            # 5) results/ 计算结果晚于交付文档时输出滞后复核提醒，刷新文档后零告警
+            import os
+            import time
+
+            rep_md = dest / "docs" / "fresh_check.md"
+            rep_md.write_text("# 技术报告\n\n基准误差为 1.2%。\n", encoding="utf-8")
+            res_json = dest / "results" / "bench.json"
+            res_json.parent.mkdir(parents=True, exist_ok=True)
+            res_json.write_text('{"err": 0.9}\n', encoding="utf-8")
+            now_ts = time.time()
+            os.utime(rep_md, (now_ts - 60, now_ts - 60))
+            os.utime(res_json, (now_ts, now_ts))
+
+            stale_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
+            self.assertTrue(stale_lint["ok"])
+            self.assertTrue(any("results/bench.json" in w for w in stale_lint["warnings"]), msg=stale_lint["warnings"])
+
+            os.utime(rep_md, (now_ts + 5, now_ts + 5))
+            fresh_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
+            self.assertEqual(fresh_lint["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
