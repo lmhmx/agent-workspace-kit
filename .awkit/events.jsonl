@@ -74,3 +74,4 @@
 {"ts": "2026-12-19 20:08", "level": "M", "action": "feat", "tags": ["rules", "tools"], "tool": "Gemini", "summary": "新增 sci-compute 轻量结果溯源工具 provenance.py 及 agent-hooks 的 reference/ 只读与 releases/ 只增不改护栏", "refs": ["D046"]}
 {"ts": "2026-12-19 21:58", "level": "C", "action": "refine", "tags": ["tools", "docs"], "tool": "Gemini", "summary": "重构 awkit 核心引擎（拆分超大函数与抽出 diagnostics.py）并新增开发架构文档（D047）"}
 {"ts": "2026-12-20 00:53", "level": "M", "action": "refine", "tags": ["arch", "tools"], "tool": "Gemini", "summary": "精简人机协同：移除 AGENTS.local.md 与 issues.md，统一 @HUMAN，新增 run --verify 分别验证（refs: D048）"}
+{"ts": "2026-12-20 01:26", "level": "C", "action": "refine", "tags": ["rules", "tools"], "tool": "Gemini", "summary": "完善 @HUMAN[to be reviewed] 两态流转、固化 decisions.md 格式与 15 行上限及 tasks 沉淀规则（D049）"}

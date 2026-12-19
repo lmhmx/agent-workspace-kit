@@ -54,8 +54,9 @@ class GovernanceTests(unittest.TestCase):
         _ensure_scripts_on_path()
         from awkit.lint_checks import check_governance as gov_mod
 
-        dec_issues = gov_mod._lint_decisions(REPO_ROOT / "docs" / "dev" / "decisions.md", 5)
+        dec_issues, dec_warnings = gov_mod._lint_decisions(REPO_ROOT / "docs" / "dev" / "decisions.md", 15)
         self.assertEqual(dec_issues, [], f"外层 docs/dev/decisions.md 不合规: {dec_issues}")
+        self.assertEqual(dec_warnings, [], f"外层 docs/dev/decisions.md 存在告警: {dec_warnings}")
 
         # 外层自举（--no-docker 本机模式）治理自检必须零问题零告警
         self.assertFalse((REPO_ROOT / ".docker").exists(), "外层本机自举模式不应创建根目录 .docker/")
@@ -771,8 +772,31 @@ class GovernanceTests(unittest.TestCase):
 
             dec_p = dest / "docs" / "dev" / "decisions.md"
             saved_dec = dec_p.read_text(encoding="utf-8")
-            dec_p.write_text(saved_dec.replace("## D001", "## D001 附带标题"), encoding="utf-8")
+            # 允许 `## D001 简短标题`，同时拦截未补零编号、自替代引用，并对缺少核心锚点字段给出告警
+            dec_p.write_text(
+                "# 关键决策记录（ADR）\n\n<!--\n## D001 注释示例不应误检\n-->\n\n"
+                "## D001 附带简短标题\n- **日期**：2026-12-20 ｜ **状态**：生效\n- **决策**：采用标准格式\n",
+                encoding="utf-8",
+            )
+            ok_dec = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(ok_dec["ok"], msg=ok_dec)
+            dec_p.write_text(
+                "# 关键决策记录（ADR）\n\n## D1 未补零标题\n- **日期**：2026-12-20\n- **决策**：非法编号\n",
+                encoding="utf-8",
+            )
             self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "governance"]).returncode, 1)
+            dec_p.write_text(
+                "# 关键决策记录（ADR）\n\n## D001 自替代测试\n- **日期**：2026-12-20 ｜ **状态**：已被 D001 替代\n- **决策**：非法自替代\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "governance"]).returncode, 1)
+            dec_p.write_text(
+                "# 关键决策记录（ADR）\n\n## D001 缺锚点告警\n- 仅有一段普通说明\n",
+                encoding="utf-8",
+            )
+            warn_dec = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(warn_dec["ok"], msg=warn_dec)
+            self.assertTrue(any("缺少建议锚点字段" in w for w in warn_dec["warnings"]), msg=warn_dec["warnings"])
             dec_p.write_text(saved_dec, encoding="utf-8")
 
             agents_p.write_text(
@@ -1324,11 +1348,18 @@ class GovernanceTests(unittest.TestCase):
             (proj / "src" / "core").mkdir(parents=True, exist_ok=True)
             (proj / "src" / "sim").mkdir(parents=True, exist_ok=True)
             (proj / "src" / "core" / "app.py").write_text(
-                "# @HUMAN: 确认此处阈值是否改为 0.05\nVALUE = 1\n",
+                "# @HUMAN: 确认此处阈值是否改为 0.05\n"
+                "# @HUMAN[to be reviewed]: 已改用 RK4 积分，待验收删除\n"
+                "VALUE = 1\n",
                 encoding="utf-8",
             )
             (proj / "src" / "sim" / "run.py").write_text("X = 2\n", encoding="utf-8")
-            rm_p.write_text(orig_rm + "\n- @HUMAN 决定下一阶段是否启用 GPU\n", encoding="utf-8")
+            rm_p.write_text(
+                orig_rm
+                + "\n- @HUMAN 决定下一阶段是否启用 GPU\n"
+                + "- [x] @HUMAN 已完成勾选的旧任务不应再触发待办\n",
+                encoding="utf-8",
+            )
 
             cfg_p = proj / ".awkit" / "config.json"
             cfg_data = json.loads(cfg_p.read_text(encoding="utf-8"))
@@ -1350,13 +1381,21 @@ class GovernanceTests(unittest.TestCase):
 
             brief_hn = _awkit(["brief", "--dest", str(proj)])
             self.assertEqual(brief_hn.returncode, 0)
-            self.assertIn("[人类介入标记 @HUMAN (2)]", brief_hn.stdout)
+            self.assertIn("[人类待办 @HUMAN (2)]", brief_hn.stdout)
+            self.assertIn("[待人类验收 @HUMAN[to be reviewed] (1)]", brief_hn.stdout)
             self.assertIn("src/core/app.py:L1", brief_hn.stdout)
+            self.assertIn("src/core/app.py:L2", brief_hn.stdout)
             self.assertIn("决定下一阶段是否启用 GPU", brief_hn.stdout)
+            self.assertNotIn("已完成勾选的旧任务", brief_hn.stdout)
             self.assertIn("[项目验证项 (3)] unit, sim, fail_case", brief_hn.stdout)
             # 模板 README 中的反引号 `@HUMAN` 速查说明不应误报
             brief_hn_json = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
-            self.assertEqual(len(brief_hn_json["human_notes"]), 2, msg=brief_hn_json["human_notes"])
+            self.assertEqual(len(brief_hn_json["human_notes"]), 3, msg=brief_hn_json["human_notes"])
+            self.assertEqual(
+                [x["status"] for x in brief_hn_json["human_notes"]],
+                ["open", "open", "to_be_reviewed"],
+                msg=brief_hn_json["human_notes"],
+            )
             self.assertEqual(len(brief_hn_json["verify"]), 3)
 
             # verify --list / 单选 / 逗号多选 / 未知项 fail-closed / 失败退出码

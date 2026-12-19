@@ -43,6 +43,7 @@
 
 ## 近期常规变更（[C]，最近 15 条）
 
+- [C][#rules][#tools][refine] 2026-12-20 01:26 · Gemini · 完善 @HUMAN[to be reviewed] 两态流转、固化 decisions.md 格式与 15 行上限及 tasks 沉淀规则（D049）
 - [C][#tools][#docs][refine] 2026-12-19 21:58 · Gemini · 重构 awkit 核心引擎（拆分超大函数与抽出 diagnostics.py）并新增开发架构文档（D047）
 - [C][#arch][#tools][fix] 2026-12-19 19:24 · Gemini · 修复单文件覆写失步、隔离环境客户端钩子锁死、未启用插件越界运行等8项体验与边界问题（refs: D045）
 - [C][#arch][#tests][fix] 2026-12-19 16:45 · Gemini · 二次复查加固：修复doctor/list崩溃、插件ID防抢注与覆写保留、plugin deps虚拟环境定位、lint模块隔离及悬空devcontainer清理（refs: D042）
@@ -57,6 +58,5 @@
 - [C][#tools][#tests][fix] 2026-12-12 21:55 · Antigravity · 加固护栏词法解析、插件容错回滚、OOXML/OMML 命名空间、文档质检与日志锁边界（refs: D024）
 - [C][#tools][#docker][fix] 2026-12-12 21:08 · Antigravity · 修复旧版 Dockerfile 迁移、单容器标记校验、同步冲突拦截、插件回滚与护栏绕过（refs: D024）
 - [C][#arch][#docker][refine] 2026-12-12 20:38 · Antigravity · 取消 report 侧车服务，收敛为统一单容器 box（按插件自动切换 BASE_IMAGE 与字体挂载）（refs: D024）
-- [C][#arch][#tools][refine] 2026-12-12 19:54 · Antigravity · 架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配（refs: D023）
 
-> 统计：总计 76 条（M=34, C=42）。
+> 统计：总计 77 条（M=34, C=43）。

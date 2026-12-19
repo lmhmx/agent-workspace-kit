@@ -16,7 +16,7 @@
     "a3_max_items": 8,
     "a4_max_rows": 12,
     "bullet_max_chars": 120,
-    "decision_max_lines": 5,
+    "decision_max_lines": 15,
     "skill_max_lines": 150
   },
   "enabled_plugins": [],

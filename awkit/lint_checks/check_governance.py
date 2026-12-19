@@ -405,35 +405,37 @@ def _lint_plugins(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     return issues, warnings
 
 
-def _lint_decisions(decisions_path: Path, max_lines: int, is_raw_template: bool = False) -> list[str]:
+def _lint_decisions(decisions_path: Path, max_lines: int, is_raw_template: bool = False) -> tuple[list[str], list[str]]:
     issues: list[str] = []
+    warnings: list[str] = []
     if not decisions_path.is_file():
-        return [] if is_raw_template else [f"缺少决策记录文件: {decisions_path.as_posix()}"]
+        return ([] if is_raw_template else [f"缺少决策记录文件: {decisions_path.as_posix()}"]), warnings
     txt = decisions_path.read_text(encoding="utf-8-sig")
-    raw_matches = list(re.finditer(r"^##\s+(.+?)\s*$", txt, re.MULTILINE))
+    cleaned_txt = re.sub(r"<!--[\s\S]*?-->", "", txt)
+    raw_matches = list(re.finditer(r"^##\s+(.+?)\s*$", cleaned_txt, re.MULTILINE))
     if not raw_matches:
-        return issues
+        return issues, warnings
 
     seen_ids: dict[int, int] = {}
     all_ids: set[int] = set()
     sections: list[tuple[int, str]] = []
     for idx, m in enumerate(raw_matches):
         raw_h = m.group(1).strip()
-        dm = re.match(r"^D(\d+)(?:\s+.*|[：:–—-].*)?$", raw_h)
+        dm = re.match(r"^D(\d+)(?:(?:\s+|[：:–—-]\s*).+)?$", raw_h)
         if not dm:
-            issues.append(f"decisions.md 存在非法二级标题（须为 '## DXXX'）: '## {raw_h}'")
+            issues.append(f"decisions.md 存在非法二级标题（须为 '## DXXX' 或 '## DXXX 简短标题'）: '## {raw_h}'")
             continue
         num = int(dm.group(1))
-        if not re.match(r"^D\d+$", raw_h):
-            issues.append(f"decisions.md 二级标题须严格采用 '## D{num:03d}' 格式: '## {raw_h}'")
+        if dm.group(1) != f"{num:03d}":
+            issues.append(f"decisions.md 决策编号须补零对齐（如 '## D{num:03d}'）: '## {raw_h}'")
         seen_ids[num] = seen_ids.get(num, 0) + 1
         all_ids.add(num)
-        end = raw_matches[idx + 1].start() if idx + 1 < len(raw_matches) else len(txt)
-        body = txt[m.end() : end]
+        end = raw_matches[idx + 1].start() if idx + 1 < len(raw_matches) else len(cleaned_txt)
+        body = cleaned_txt[m.end() : end]
         sections.append((num, body))
 
     if not all_ids:
-        return issues
+        return issues, warnings
 
     dups = sorted(k for k, v in seen_ids.items() if v > 1)
     if dups:
@@ -450,12 +452,17 @@ def _lint_decisions(decisions_path: Path, max_lines: int, is_raw_template: bool 
         non_empty = [l for l in body.splitlines() if l.strip()]
         if len(non_empty) > max_lines:
             issues.append(f"decisions.md D{num:03d} 正文超过 {max_lines} 行（当前 {len(non_empty)} 行）")
+        missing_fields = [f for f in ("日期", "决策") if f"**{f}**" not in body]
+        if missing_fields:
+            warnings.append(f"decisions.md D{num:03d} 缺少建议锚点字段: {', '.join(missing_fields)}")
         for ref_m in re.finditer(r"已被\s*D(\d+)\s*替代", body):
             target_id = int(ref_m.group(1))
-            if target_id not in all_ids:
+            if target_id == num:
+                issues.append(f"decisions.md D{num:03d} 不能标注被自身替代")
+            elif target_id not in all_ids:
                 issues.append(f"decisions.md D{num:03d} 引用了不存在的替代决策 D{target_id:03d}")
 
-    return issues
+    return issues, warnings
 
 
 
@@ -597,7 +604,9 @@ def _lint_docs(
     else:
         print(f"[DOCS] 工程文档断链=0（检查 {sum(1 for p in md_files if p.is_file())} 份文档）")
 
-    issues.extend(_lint_decisions(decisions_path, decision_max_lines, is_raw_template=_is_raw_template(agents_txt)))
+    dec_iss, dec_warn = _lint_decisions(decisions_path, decision_max_lines, is_raw_template=_is_raw_template(agents_txt))
+    issues.extend(dec_iss)
+    warnings.extend(dec_warn)
 
     active_plugins, _ = discover_active_plugins(root, common.PLUGINS_DIR, kit_version=parse_kit_version_from_agents(agents_txt))
     has_changelog = "changelog" in active_plugins or (awkit_dir / "events.jsonl").is_file()
@@ -751,7 +760,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         if isinstance(raw_nested_skips, list)
         else set()
     )
-    decision_max_lines = int(opts.get("decision_max_lines", 5))
+    decision_max_lines = int(opts.get("decision_max_lines", 15))
     skill_max_lines = int(opts.get("skill_max_lines", 150))
     task_max_lines = int(opts.get("task_max_lines", 150))
     agents_path = ctx.agents_path or (ctx.root / "AGENTS.md")

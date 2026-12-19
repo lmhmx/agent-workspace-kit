@@ -1,7 +1,7 @@
 # 关键决策记录
 
-> 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D048`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 决策/`tasks/`、统一 `@HUMAN` 人类介入标记与 `README.md` 速查表、`awkit run --verify` 按模块/改动路径分别验证、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`reference/` 只读与 `releases/` 只增不改、`sci-compute` 轻量结果溯源）；`D001`–`D035` 为早期演进史。
+> 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
+> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D049`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 标准化 `decisions.md`/`tasks/`、统一 `@HUMAN` 与 `@HUMAN[to be reviewed]` 两态流转、`awkit run --verify` 按模块/改动路径分别验证、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`reference/` 只读与 `releases/` 只增不改、`sci-compute` 轻量结果溯源）；`D001`–`D035` 为早期演进史。
 
 ## D001
 
@@ -290,3 +290,13 @@
 - **日期**：2026-12-20
 - **决策**：优化人机协同精简架构：彻底移除 `AGENTS.local.md` 与 `docs/dev/issues.md` 协议；统一以 `@HUMAN` 替代 `AGENTS.md` `[U]` 并作为全项目代码/文档人类明确介入标记（由 `awkit brief` 自动扫描置顶），在 `template/README.md` 补充 5 行信息落点速查表；新增 `awkit/verify.py` 并在 `awkit run --verify` 支持按模块名称、`--changed` 改动路径匹配与 `--all` 分别验证；精简 `B4` 子 Agent 独立小节并将 `agent-hooks` 明确为非默认按需选装插件。
 - **原因**：消除多处台账分散注意力与全量测试耗时痛点，用单一 `@HUMAN` 标记降低人类协作者认知门槛，聚焦轻量高效的人机协同主链路。
+
+## D049 完善 `@HUMAN` 两态流转与 `decisions.md` 固化格式
+
+- **日期**：2026-12-20 ｜ **状态**：生效
+- **决策**：为代码/文档中的 `@HUMAN` 批注引入 `@HUMAN[to be reviewed]` 待验收态，并将 `decisions.md` 单条上限放宽至 15 行且固化标准模板。
+- **核心约定与边界**：
+  - `awkit brief` 分组展示 `[人类待办 @HUMAN]` 与 `[待人类验收 @HUMAN[to be reviewed]]`，并自动跳过 Markdown 已勾选 `- [x]` 项；`AGENTS.md` `A1` 的 `- @HUMAN` 仍保持永久不可变。
+  - `template/docs/dev/decisions.md` 固化 3 类状态（`生效` / `已被 DXXX 替代` / `已废弃`）、顶部速查与 HTML 注释示例；`_lint_decisions` 放开 `## D001 简短标题`、剥离 HTML 注释、阻断自替代并对缺 `日期`/`决策` 字段给软告警。
+  - `template/AGENTS.md` `B4` 补齐“删除 `tasks/` 前将长期约定沉淀至 `decisions.md`”与“多分支并行进展写各自 `tasks/` 防 `README.md` 冲突”规则。
+- **原因与否决方案**：解决 AI 改完批注后既不能删又反复刷屏的闭环缺口，同时在不新增 `spec-*.md` 文件层的前提下承接复杂接口约定与边界说明。

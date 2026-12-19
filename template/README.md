@@ -40,9 +40,9 @@
 |---|---|
 | 项目目标、当前任务、阻塞与待拍板项 | `README.md`（需重点介入可标 `@HUMAN`） |
 | 项目长期规则与人工红线（AI 禁删改） | `AGENTS.md` `A1`（行首加 `- @HUMAN`） |
-| 已拍板架构决策与关键否决方案 | `docs/dev/decisions.md` |
-| 复杂阶段任务拆解（做完即删） | `docs/dev/tasks/<slug>.md` |
-| 代码或文档中的临时批注与修改指令 | 直接就地写 `@HUMAN: ...`（`awkit brief` 自动汇总提示） |
+| 已拍板架构决策、核心约定与关键否决方案 | `docs/dev/decisions.md`（单条 ≤ 15 行，带简短标题与状态） |
+| 复杂阶段任务拆解或并行分支进展（做完即删） | `docs/dev/tasks/<slug>.md`（删前将长期约定沉淀至 `decisions.md`） |
+| 代码或文档中的临时批注与修改指令 | 就地写 `@HUMAN: ...`（AI 改完后标为 `@HUMAN[to be reviewed]` 待人类验收删除） |
 
 ---
 > **AI 协作与工具**：AI 执行规范见 [AGENTS.md](AGENTS.md)；常用命令与插件工具运行 `awkit --help` 或 `awkit run --list`。

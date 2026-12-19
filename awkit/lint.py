@@ -477,11 +477,13 @@ def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
 _HUMAN_NOTE_SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules", ".awkit", "dist", "build"}
 _HUMAN_NOTE_SKIP_FILES = {"docs/dev/changelog.md", "docs/dev/decisions.md"}
 _HUMAN_NOTE_EXTS = {".md", ".txt", ".py", ".js", ".ts", ".tsx", ".jsx", ".tex", ".yml", ".yaml", ".toml", ".sh", ".ps1", ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".java", ".r", ".m"}
+_HUMAN_REVIEW_RE = re.compile(r"@HUMAN\[\s*to[- ]be[- ]reviewed\s*\]", re.IGNORECASE)
 _HUMAN_TAG_RE = re.compile(r"@HUMAN\b")
+_MD_CHECKED_ITEM_RE = re.compile(r"^\s*[-*+]\s+\[[xX]\]\s+")
 
 
 def _collect_brief_human_notes(root: Path, limit: int = 15) -> list[dict[str, Any]]:
-    """扫描 README.md、src/ 与 docs/ 中带 @HUMAN 标记的人类介入批注（忽略代码块与反引号说明）。"""
+    """扫描 README.md、src/ 与 docs/ 中带 @HUMAN / @HUMAN[to be reviewed] 的人类介入批注。"""
     targets: list[Path] = []
     readme_p = root / "README.md"
     if readme_p.is_file():
@@ -508,6 +510,7 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> list[dict[str, An
             raw_lines = fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
         except OSError:
             continue
+        is_md = fp.suffix.lower() == ".md"
         in_fence = False
         for lineno, line in enumerate(raw_lines, 1):
             stripped = line.strip()
@@ -516,12 +519,18 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> list[dict[str, An
                 continue
             if in_fence:
                 continue
+            if is_md and _MD_CHECKED_ITEM_RE.match(line):
+                continue
             # 跳过反引号内的语法说明（如 `@HUMAN`）
             no_code = re.sub(r"`[^`]*`", "", line)
-            if not _HUMAN_TAG_RE.search(no_code):
+            if _HUMAN_REVIEW_RE.search(no_code):
+                status = "to_be_reviewed"
+            elif _HUMAN_TAG_RE.search(no_code):
+                status = "open"
+            else:
                 continue
             snippet = stripped[:100] + ("…" if len(stripped) > 100 else "")
-            hits.append({"file": rel, "line": lineno, "text": snippet})
+            hits.append({"file": rel, "line": lineno, "text": snippet, "status": status})
             if len(hits) >= limit:
                 break
     return hits
@@ -648,9 +657,16 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
             print(f"  - {sp}")
 
     if human_notes:
-        print(f"[人类介入标记 @HUMAN ({len(human_notes)})]")
-        for hn in human_notes:
-            print(f"  - {hn['file']}:L{hn['line']} -> {hn['text']}")
+        open_notes = [h for h in human_notes if h.get("status") != "to_be_reviewed"]
+        review_notes = [h for h in human_notes if h.get("status") == "to_be_reviewed"]
+        if open_notes:
+            print(f"[人类待办 @HUMAN ({len(open_notes)})]")
+            for hn in open_notes:
+                print(f"  - {hn['file']}:L{hn['line']} -> {hn['text']}")
+        if review_notes:
+            print(f"[待人类验收 @HUMAN[to be reviewed] ({len(review_notes)})]")
+            for hn in review_notes:
+                print(f"  - {hn['file']}:L{hn['line']} -> {hn['text']}")
 
     if verify_items:
         vnames = ", ".join(v["name"] for v in verify_items)

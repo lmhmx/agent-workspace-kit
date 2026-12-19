@@ -87,8 +87,8 @@ my_proj/
 
 派生项目通过 3 类核心文档 + 按需阶段任务实现跨会话、跨工具清晰留痕，并统一使用 **`@HUMAN`** 作为全项目人类明确介入标记：
 - **`README.md`（项目门面、进展与极简速查表）**：「项目概况」与「未来规划与当前任务」由人类主导；「当前进展」由 AI 在阶段收工时覆盖更新（阻塞与待拍板项可直接加 `@HUMAN` 标注）；内置「信息写在哪里」极简对照表。
-- **`AGENTS.md`（AI 协作规范与 `@HUMAN` 长期红线）**：`A1` 中以 `- @HUMAN` 开头的条目 AI 严禁删改且升级永久保留；`A3` 仅记 AI 踩坑 ≥ 2 次的高频防呆（≤ 8 条，根治即删）。业务代码与文档中的 `@HUMAN:` 批注同样受保护并由 `awkit brief` 自动汇总置顶。
-- **`docs/dev/decisions.md` 与按需 `docs/dev/tasks/*.md`**：`decisions.md` 追加式记录已拍板架构决策及关键否决方案（`## D001`…，每条 ≤ 5 行）；复杂多步拆解按需写入 `docs/dev/tasks/<slug>.md`（做完即删）。
+- **`AGENTS.md`（AI 协作规范与 `@HUMAN` 长期红线）**：`A1` 中以 `- @HUMAN` 开头的条目 AI 严禁删改且升级永久保留；`A3` 仅记 AI 踩坑 ≥ 2 次的高频防呆（≤ 8 条，根治即删）。业务代码与文档中的 `@HUMAN:` 批注严禁删除，AI 改完后标为 `@HUMAN[to be reviewed]`，由 `awkit brief` 分组置顶待人类验收清理。
+- **`docs/dev/decisions.md` 与按需 `docs/dev/tasks/*.md`**：`decisions.md` 固化标准格式（`## D001 简短标题`，每条 ≤ 15 行，含状态 `生效` / `已被 DXXX 替代` / `已废弃` 与核心约定/否决方案）；复杂多步拆解与并行分支进展按需写入 `docs/dev/tasks/<slug>.md`（删前将长期约定沉淀至 `decisions.md`）。
 
 ### 4. 可选 Docker 模式 + 共享基础镜像离线预装 + 四层独立版本
 
@@ -228,9 +228,9 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 人机协同精简与按模块业务验证升级（`D048`）
-- **最近完成与验证结论**：完成人机协同 4 项精简升级——移除 `AGENTS.local.md` 与 `docs/dev/issues.md`、全项目统一 `@HUMAN` 人类介入标记（替代 `[U]`）并在 `template/README.md` 补充速查表、新增 `awkit/verify.py` 支持 `awkit run --verify <name> | --changed | --all` 分别验证、精简 `B4` 子 Agent 小节并将 `agent-hooks` 降级为按需选装；41 项纯标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 全部通过。
-- **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包（含 `verify.py`）与更新后的架构/决策文档。
+- **当前阶段**：`v0.2.0` 人机协同闭环与决策格式固化（`D049`）
+- **最近完成与验证结论**：完成 `@HUMAN[to be reviewed]` 两态流转（`awkit brief` 自动分流并跳过已勾选 `- [x]` 项）、`decisions.md` 单条上限放宽至 15 行与标准模板固化（支持 `## D001 简短标题`、3 类状态、HTML 注释示例与缺锚点软告警），并补齐 `tasks/` 删除前沉淀与并行分支进展规则；全套回归测试与双基线体检通过。
+- **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与更新后的规范/决策文档。
 - **阻塞 / 待决**：无阻塞（改动待按需提交）。
 
 ## 未来规划与当前任务
