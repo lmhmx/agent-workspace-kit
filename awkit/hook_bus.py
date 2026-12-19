@@ -494,9 +494,33 @@ def uninstall_git_pre_commit_hook(root: Path) -> int:
     return 0
 
 
-def install_client_hooks(root: Path, client: str, *, force: bool = False) -> int:
+def _rewrite_hook_commands(node: Any, prefix_cmd: str) -> Any:
+    if isinstance(node, dict):
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "command" and isinstance(v, str) and v.startswith("awkit hook "):
+                out[k] = f"{prefix_cmd} {v[len('awkit '):]}"
+            else:
+                out[k] = _rewrite_hook_commands(v, prefix_cmd)
+        return out
+    if isinstance(node, list):
+        return [_rewrite_hook_commands(item, prefix_cmd) for item in node]
+    return node
+
+
+def install_client_hooks(root: Path, client: str, *, force: bool = False, portable: bool = False) -> int:
+    import shutil as _shutil
+
     seed_dir = common.PLUGINS_DIR / "agent-hooks" / "seed"
     targets = list(CLIENT_HOOK_TEMPLATES.keys()) if client == "all" else [client]
+    in_isolated_env = (
+        sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+        or bool(os.environ.get("CONDA_PREFIX"))
+        or (_shutil.which("awkit") is None)
+    )
+    use_explicit_py = (not portable) and in_isolated_env and bool(sys.executable)
+    py_prefix = f'"{Path(sys.executable).resolve().as_posix()}" -m awkit' if use_explicit_py else ""
+
     for client_name in targets:
         src_name, dst_rel = CLIENT_HOOK_TEMPLATES[client_name]
         src_fp = seed_dir / src_name
@@ -508,9 +532,15 @@ def install_client_hooks(root: Path, client: str, *, force: bool = False) -> int
             print(f"[SKIP] {dst_rel} 已存在，保留既有配置（如需覆盖请追加 --force）。")
             continue
         dst_fp.parent.mkdir(parents=True, exist_ok=True)
-        content = src_fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        raw_content = src_fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        if use_explicit_py:
+            parsed = json.loads(raw_content)
+            content = json.dumps(_rewrite_hook_commands(parsed, py_prefix), ensure_ascii=False, indent=2) + "\n"
+        else:
+            content = raw_content
         dst_fp.write_text(content, encoding="utf-8", newline="\n")
-        print(f"[OK] 已生成 {client_name} 客户端钩子接线配置: {dst_rel}")
+        mode_hint = "（已绑定当前 Python 环境解释器，避免 GUI 客户端缺 PATH 锁死；入库共享可加 --portable）" if use_explicit_py else ""
+        print(f"[OK] 已生成 {client_name} 客户端钩子接线配置: {dst_rel}{mode_hint}")
     return 0
 
 
@@ -543,9 +573,9 @@ def _handle_install(args: argparse.Namespace) -> int:
     if target == "git":
         return install_git_pre_commit_hook(root)
     if target in ("claude", "cursor"):
-        return install_client_hooks(root, target, force=args.force)
+        return install_client_hooks(root, target, force=args.force, portable=args.portable)
     # target == "all"
-    rc = install_client_hooks(root, "all", force=args.force)
+    rc = install_client_hooks(root, "all", force=args.force, portable=args.portable)
     if rc != 0:
         return rc
     if (root / ".git").exists():
@@ -588,6 +618,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inst.add_argument("target", nargs="?", choices=("git", "claude", "cursor", "all"), default="git", help="安装目标（默认 git）")
     p_inst.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_inst.add_argument("--force", action="store_true", help="客户端配置文件已存在时强制覆盖")
+    p_inst.add_argument("--portable", action="store_true", help="客户端配置始终写入通用裸 `awkit hook` 命令（不绑定当前虚拟环境解释器路径）")
 
     p_uninst = sub.add_parser("uninstall", help="卸载 Git pre-commit 门禁或 AI 客户端（claude / cursor / all）钩子接线")
     p_uninst.add_argument("target", nargs="?", choices=("git", "claude", "cursor", "all"), default="git", help="卸载目标（默认 git）")

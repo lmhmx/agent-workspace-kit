@@ -1000,16 +1000,19 @@ class ReportCnTests(unittest.TestCase):
 
             rep_md = dest / "docs" / "fresh_check.md"
             rep_md.write_text("# 技术报告\n\n基准误差为 1.2%。\n", encoding="utf-8")
-            res_json = dest / "results" / "bench.json"
+            res_old = dest / "results" / "a_older.json"
+            res_json = dest / "results" / "z_bench.json"
             res_json.parent.mkdir(parents=True, exist_ok=True)
+            res_old.write_text('{"err": 1.1}\n', encoding="utf-8")
             res_json.write_text('{"err": 0.9}\n', encoding="utf-8")
             now_ts = time.time()
             os.utime(rep_md, (now_ts - 60, now_ts - 60))
+            os.utime(res_old, (now_ts - 20, now_ts - 20))
             os.utime(res_json, (now_ts, now_ts))
 
             stale_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
             self.assertTrue(stale_lint["ok"])
-            self.assertTrue(any("results/bench.json" in w for w in stale_lint["warnings"]), msg=stale_lint["warnings"])
+            self.assertTrue(any("results/z_bench.json" in w for w in stale_lint["warnings"]), msg=stale_lint["warnings"])
 
             os.utime(rep_md, (now_ts + 5, now_ts + 5))
             fresh_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)

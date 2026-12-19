@@ -301,11 +301,19 @@ def plan_upgrade(
     if not plugins_manifest_drifted and isinstance(old_pmeta, dict):
         for pid, meta in planned_plugins_meta.items():
             prev_m = old_pmeta.get(pid)
-            if not isinstance(prev_m, dict) or prev_m != meta:
+            if not isinstance(prev_m, dict):
+                plugins_manifest_drifted = True
+                break
+            if meta.get("source") == "builtin":
+                core_keys = ("version", "source", "digest")
+                if any(prev_m.get(k) != meta.get(k) for k in core_keys):
+                    plugins_manifest_drifted = True
+                    break
+            elif prev_m != meta:
                 plugins_manifest_drifted = True
                 break
     if plugins_manifest_drifted and not adopted_now:
-        actions.append("刷新受管清单插件摘要记录")
+        actions.append("刷新受管清单插件摘要记录（可执行 awkit plugin sync）")
 
     ref_texts = _render_template_reference(proj, tpl_version, include_docker_files=(use_docker or disable_docker_now))
     if True:

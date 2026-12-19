@@ -1048,6 +1048,42 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
     return None
 
 
+def _extract_awkit_subtokens(tokens: list[str]) -> list[str] | None:
+    if not tokens:
+        return None
+    base = cmd_basename(tokens[0])
+    if base in ("awkit", "agent-workspace-kit"):
+        return tokens[1:]
+    if PYTHON_BIN_RE.match(base):
+        i = 1
+        n = len(tokens)
+        while i < n:
+            tok = tokens[i]
+            if tok == "-m" and i + 1 < n and tokens[i + 1] in ("awkit", "awkit.cli"):
+                return tokens[i + 2 :]
+            if tok.startswith("-m") and tok[2:] in ("awkit", "awkit.cli"):
+                return tokens[i + 1 :]
+            if not tok.startswith("-"):
+                break
+            i += 1
+    return None
+
+
+def _check_destructive_awkit(tokens: list[str]) -> str | None:
+    sub = _extract_awkit_subtokens(tokens)
+    if not sub:
+        return None
+    cmd = sub[0]
+    rest = sub[1:]
+    if cmd == "hook" and rest and rest[0] == "uninstall":
+        return "安全护栏自保护阻断 AI 卸载钩子配置 (`awkit hook uninstall`): 如需卸载请由人类在终端手动执行。"
+    if cmd == "upgrade" and "--force" in rest:
+        return "安全护栏阻断 AI 执行强制覆盖升级 (`awkit upgrade --force`): 如确认丢弃受管区修改请由人类手动执行。"
+    if cmd == "plugin" and len(rest) >= 2 and rest[0] == "remove" and any(t in ALWAYS_PROTECTED_PLUGINS for t in rest[1:]):
+        return "安全护栏自保护阻断 AI 卸载运行时护栏插件 (`awkit plugin remove`): 如需禁用请由人类手动执行。"
+    return None
+
+
 def _check_command_string(root: Path, cmd: str, in_container: bool = False, depth: int = 0) -> str | None:
     if depth > 5 or not cmd.strip():
         return None
@@ -1060,9 +1096,16 @@ def _check_command_string(root: Path, cmd: str, in_container: bool = False, dept
         if not tokens:
             continue
 
+        aw_err = _check_destructive_awkit(tokens)
+        if aw_err is not None:
+            return aw_err
+
         docker_inner = _extract_docker_inner_tokens(tokens)
         if docker_inner is not None:
             inner_tokens = strip_leading_wrappers(docker_inner)
+            aw_in_err = _check_destructive_awkit(inner_tokens)
+            if aw_in_err is not None:
+                return aw_in_err
             g_err = _check_destructive_git(inner_tokens, root=root)
             if g_err is not None:
                 return g_err

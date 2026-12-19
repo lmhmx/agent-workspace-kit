@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D044`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 决策/按需 `issues.md` 问题台账/`tasks/`、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`awkit hook install` 统一接线与子 Agent 单一写口硬隔离）；`D001`–`D035` 为早期演进史。
+> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D045`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 决策/按需 `issues.md` 问题台账/`tasks/`、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`awkit hook install` 隔离环境安全接线与子 Agent 单一写口硬隔离）；`D001`–`D035` 为早期演进史。
 
 ## D001
 
@@ -266,3 +266,9 @@
 - **日期**：2026-12-19
 - **决策**：精简合并 `awkit` 命令面并接入按需问题台账：将顶层命令由 13 项收敛为 10 项，裁撤 `check`（统一用 `upgrade --check`）、`tools`（并入 `run --list` 与 `brief` 插件工具提示）和 `task`（回归 `docs/dev/tasks/*.md` 纯 Markdown 直写 + `brief`/`lint` 自动追踪）；清理 `lint` 内残留的 `--brief/--tools/--sync-plugins/--install-hook` 与 `init --list-plugins` 双轨参数，将 `docker` 子命令简化为 `build/list/show`，并将 Git 与 Claude/Cursor 钩子接线统一收拢至 `awkit hook install|uninstall`；在模板规范中引入按需 `docs/dev/issues.md` 问题与排障台账（`## I001` + `OPEN/RESOLVED`），联动 `brief` 未决问题快照、`check_governance` 格式/容量校验与 `subagent` 写口保护。
 - **原因**：坚守“结构化记录归 Markdown 直写、确定性校验与聚合归 CLI”的分界原则，彻底消除历史双轨入口与命令概念重叠，同时在不新增空文件和子命令的前提下补齐跨会话问题与排障留痕闭环。
+
+## D045
+
+- **日期**：2026-12-19
+- **决策**：完成全链路使用摩擦与逻辑边界打磨（保持 `awkit run <plugin> <tool>` 显式双参不绑短写）：修复 `plugin export` 后未刷清单与项目单文件覆写编辑误触发 `upgrade --check`/`doctor` 失步、手改 `config.json` `enabled_plugins` 在 `lint` 漏告警、`awkit run` 尾随 `--dest` 吞参与项目内越权执行未启用内置插件；为 `hook install claude|cursor` 增加 Conda/虚拟环境解释器自动绑定与 `--portable`，补充容器内增删插件的宿主机重建提醒、护栏对 `hook uninstall`/`upgrade --force`/自卸载的 `pre-bash` 拦截、`report-cn` 最新结果时间戳追踪修复、`init --git` 一键建仓装钩子、`AGENTS.md` 任务勾选与 `issues.md` 免挂 `A4` 优化及 `.gitignore` `tmp*` 收窄。
+- **原因**：消除单文件覆写与基线门禁打架、Conda 环境 GUI 客户端 `failClosed` 锁死、未启用插件越界运行及日常建项/交接的细微摩擦，确保插件命名空间面向第三方扩展保持正交稳定。

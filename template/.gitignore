@@ -32,7 +32,7 @@ build/
 *.swo
 .idea/
 
-# 科学计算中间数据与 Notebook 缓存
+# 科学计算中间数据与 Notebook 缓存（如需入库 data/ 下小型基准算例，可在文末自定义区添加 !data/*.mat）
 *.npy
 *.npz
 *.h5
@@ -75,5 +75,9 @@ secrets/
 ~$*
 .DS_Store
 Thumbs.db
+
+# 临时文件与目录（避免 tmp* 误伤 tmpl_* 等模板代码文件）
+/tmp/
+tmp_*
 
 # === 项目自定义忽略规则（人类维护，脚本永不改写） ===

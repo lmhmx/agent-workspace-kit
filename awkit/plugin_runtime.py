@@ -1303,4 +1303,15 @@ def check_plugins_sync_status(root: Path, *, kit_version: str | None = None) -> 
             if old_dep != new_dep:
                 warnings.append(f"{dep_rel} 插件依赖区块未同步（请运行 awkit plugin sync）")
 
+    manifest_path = root / ".awkit" / "manifest.json"
+    if manifest_path.is_file() and not _is_raw_template_root(root):
+        try:
+            m_obj = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            m_obj = None
+        if isinstance(m_obj, dict):
+            m_ep = sorted(str(x) for x in (m_obj.get("enabled_plugins") or []) if isinstance(x, str))
+            if m_ep != sorted(valid_plugins.keys()):
+                warnings.append(".awkit/config.json 的已启用插件与 .awkit/manifest.json 未同步（请运行 awkit plugin sync）")
+
     return warnings

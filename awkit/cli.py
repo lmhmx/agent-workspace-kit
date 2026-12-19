@@ -969,6 +969,11 @@ def _cmd_plugin_add(argv: list[str]) -> int:
                 print(f"  {step}) 构建所需基础镜像（仅本机首次需要）: awkit docker build {' '.join(missing)} --dest .")
                 step += 1
             print(f"  {step}) 重建并启动容器: {compose_cmd} up -d --build")
+        else:
+            print(
+                f"[WARN] 当前运行在容器内，{COMPOSE_REL} 或容器依赖已更新；"
+                f"请回到宿主机执行 `awkit plugin sync && docker compose -f {COMPOSE_REL} up -d --build`（或 Rebuild Container）使其生效。"
+            )
     elif not has_compose:
         print(f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明或用 `awkit run --list` 查看可用工具。")
     return 0
@@ -1003,7 +1008,10 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
     if (dest_res / COMPOSE_REL).is_file() and (
         sync.get("compose_updated") or sync.get("deps_updated")
     ):
-        print(f"[INFO] 提示: 请运行 docker compose -f {COMPOSE_REL} up -d --build 重建 box 容器。")
+        if is_in_container():
+            print(f"[WARN] 当前运行在容器内，请回到宿主机执行 `awkit plugin sync && docker compose -f {COMPOSE_REL} up -d --build` 重建容器。")
+        else:
+            print(f"[INFO] 提示: 请运行 docker compose -f {COMPOSE_REL} up -d --build 重建 box 容器。")
     return 0
 
 
@@ -1378,21 +1386,21 @@ def _cmd_run(argv: list[str]) -> int:
         if len(pos) < 2 and tok in ("-h", "--help"):
             ap.parse_args(["--help"])
             return 0
-        if not extra and tok == "--list":
+        if len(pos) < 2 and tok == "--list":
             list_mode = True
             i += 1
             continue
-        if not extra and tok == "--json" and (list_mode or not pos):
+        if len(pos) < 2 and tok == "--json" and (list_mode or not pos):
             as_json = True
             i += 1
             continue
-        if not extra and tok == "--dest":
+        if tok == "--dest":
             if i + 1 >= len(argv):
                 ap.error("argument --dest: expected one argument")
             dest = Path(argv[i + 1])
             i += 2
             continue
-        if not extra and tok.startswith("--dest="):
+        if tok.startswith("--dest="):
             dest = Path(tok.split("=", 1)[1])
             i += 1
             continue
@@ -1403,8 +1411,8 @@ def _cmd_run(argv: list[str]) -> int:
         if len(pos) < 2:
             ap.parse_args(argv)
             return 2
-        extra.extend(argv[i:])
-        break
+        extra.append(tok)
+        i += 1
 
     if list_mode or len(pos) == 0:
         return _print_plugin_tools_list(resolve_default_dest(dest), as_json=as_json)

@@ -117,6 +117,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         action="store_true",
         help="可选：生成 .devcontainer/devcontainer.json 复用 .docker/compose.yml，支持 VS Code/Cursor 一键 Reopen in Container",
     )
+    ap.add_argument("--git", action="store_true", help="可选：自动初始化 Git 仓库并安装 pre-commit 治理门禁钩子")
     ap.add_argument("--tags", help="可选：自定义日志领域标签，逗号分隔（仅启用 changelog 插件时可用）")
     ap.add_argument("--skills", action="store_true", help="可选：同时导出 .agents/skills/ 技能存根（默认不生成）")
     ap.add_argument("--build-image", action="store_true", help="可选：初始化后自动在宿主机构建所需共享基础镜像")
@@ -298,6 +299,8 @@ def main(
                 print(f"  - 探测宿主机 UID/GID: {uid_gid[0]}:{uid_gid[1]} -> {DOCKER_ENV_REL}")
         if has_changelog:
             print(f"  - 日志 tags: {list(preview_tags)}")
+        if args.git:
+            print("  - 初始化 Git 仓库并安装 pre-commit 治理门禁钩子")
         return 0
 
     archive_name_used = ""
@@ -538,6 +541,25 @@ def main(
     common.write_manifest(dest_resolved, manifest)
 
     print(f"[OK] 新项目已生成 (模板 v{tpl_version}, plugins={selected_ids or ['none']}): {dest_resolved}")
+    if args.git:
+        if not (dest_resolved / ".git").exists():
+            git_res = subprocess.run(
+                ["git", "init"],
+                cwd=str(dest_resolved),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if git_res.returncode == 0:
+                print(f"[OK] 已初始化 Git 仓库: {dest_resolved / '.git'}")
+            else:
+                print(f"[WARN] git init 失败: {(git_res.stderr or git_res.stdout).strip()}", file=sys.stderr)
+        if (dest_resolved / ".git").exists():
+            from . import hook_bus
+
+            hook_bus.install_git_pre_commit_hook(dest_resolved)
     if not docker_enabled:
         print("[INFO] 运行模式: 本机虚拟环境 (--no-docker，未生成 .docker/)")
     if written_bridges:

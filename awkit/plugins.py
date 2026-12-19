@@ -501,6 +501,7 @@ def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool
         raise FileExistsError(f"目标覆写文件已存在（如需覆盖请传 --force）: {dst_fp}")
     dst_fp.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_fp, dst_fp)
+    _update_manifest_plugins(dest_res)
     return dst_fp
 
 
@@ -542,14 +543,18 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     kit_ver = _resolve_project_kit_version(dest_res)
     active, errs = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
     builtin = discover_builtin_plugins()
+    is_project = (dest_res / common.CONFIG_REL).is_file() or common.resolve_manifest_path(dest_res) is not None
     if plugin_id in active:
         pdir, pdata, _ = active[plugin_id]
+    elif plugin_id in errs:
+        print(f"[FAIL] 插件 {plugin_id} 校验失败: {'; '.join(errs[plugin_id])}", file=sys.stderr)
+        return 1
     elif plugin_id in builtin:
+        if is_project:
+            print(f"[FAIL] 当前项目未启用内置插件 {plugin_id!r}（请先执行 `awkit plugin add {plugin_id}`）", file=sys.stderr)
+            return 1
         pdir, pdata = builtin[plugin_id]
     else:
-        if plugin_id in errs:
-            print(f"[FAIL] 插件 {plugin_id} 校验失败: {'; '.join(errs[plugin_id])}", file=sys.stderr)
-            return 1
         print(f"[FAIL] 未找到插件 {plugin_id!r}", file=sys.stderr)
         return 1
 

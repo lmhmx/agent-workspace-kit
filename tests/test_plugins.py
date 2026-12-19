@@ -472,11 +472,59 @@ class PluginsTests(unittest.TestCase):
             r_new = _awkit(["init", "--dest", str(dest), "--name", "test-proj", "--no-docker", "--plugins", "agent-hooks"])
             self.assertEqual(r_new.returncode, 0, msg=r_new.stdout + r_new.stderr)
 
-            # 统一钩子接线：awkit hook install / uninstall claude|cursor
+            # 统一钩子接线：隔离环境自动绑定解释器 vs --portable 通用裸命令
+            conda_env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "CONDA_PREFIX": str(dest / "fake_conda")}
+            r_cur = subprocess.run(
+                [sys.executable, "-m", "awkit", "hook", "install", "cursor", "--dest", str(dest)],
+                cwd=str(REPO_ROOT),
+                env=conda_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(r_cur.returncode, 0)
+            cur_txt = (dest / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+            self.assertIn("-m awkit hook session-start", cur_txt)
+            r_port = subprocess.run(
+                [sys.executable, "-m", "awkit", "hook", "install", "cursor", "--portable", "--force", "--dest", str(dest)],
+                cwd=str(REPO_ROOT),
+                env=conda_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(r_port.returncode, 0)
+            port_txt = (dest / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+            self.assertIn('"awkit hook session-start', port_txt)
+            self.assertNotIn("-m awkit hook", port_txt)
+            self.assertEqual(_awkit(["hook", "uninstall", "cursor", "--dest", str(dest)]).returncode, 0)
+            self.assertFalse((dest / ".cursor" / "hooks.json").exists())
+
             self.assertEqual(_awkit(["hook", "install", "claude", "--dest", str(dest)]).returncode, 0)
             self.assertTrue((dest / ".claude" / "settings.json").is_file())
             self.assertEqual(_awkit(["hook", "uninstall", "claude", "--dest", str(dest)]).returncode, 0)
             self.assertFalse((dest / ".claude" / "settings.json").exists())
+
+            # pre-bash 必须阻断 AI 自卸护栏或强制覆写升级
+            for bad_awkit_cmd in (
+                "awkit hook uninstall git",
+                "python -m awkit upgrade --force",
+                "awkit plugin remove agent-hooks",
+            ):
+                r_blk = _awkit(["hook", "--root", str(dest), "pre-bash", "--cmd", bad_awkit_cmd])
+                self.assertEqual(r_blk.returncode, 2, msg=f"pre-bash 应阻断高危命令: {bad_awkit_cmd}")
+
+            # 项目内未启用内置插件时，awkit run 必须拦截越界执行；手改 config.json 未 sync 时 lint 必须告警
+            r_unenabled = _awkit(["run", "changelog", "log_tool", "--dest", str(dest), "--", "stats"])
+            self.assertNotEqual(r_unenabled.returncode, 0)
+            self.assertIn("awkit plugin add changelog", r_unenabled.stderr)
+
+            cfg_fp = dest / ".awkit" / "config.json"
+            cfg_obj = json.loads(cfg_fp.read_text(encoding="utf-8"))
+            cfg_obj["enabled_plugins"] = ["agent-hooks", "changelog"]
+            cfg_fp.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            lint_unsync = json.loads(_awkit(["lint", "--only", "governance", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(any("awkit plugin sync" in w for w in lint_unsync["warnings"]), msg=lint_unsync["warnings"])
+            cfg_obj["enabled_plugins"] = ["agent-hooks"]
+            cfg_fp.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
             sub_env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "AWKIT_AGENT_ROLE": "subagent"}
             for gov_rel in ("README.md", "AGENTS.md", "docs/dev/decisions.md", "docs/dev/issues.md", ".awkit/config.json"):

@@ -18,8 +18,10 @@ description: "AI 运行时护栏规则配置、按需客户端接线（claude/cu
 awkit hook install git
 
 # 生成 Claude Code / Cursor 接线配置 -> .claude/settings.json / .cursor/hooks.json
+# （在 Conda / venv 或全局 PATH 无 awkit 时自动绑定当前 Python 解释器防 GUI 锁死；入库共享配置可加 --portable）
 awkit hook install claude
 awkit hook install cursor
+awkit hook install cursor --portable --force
 
 # 一键安装全部可用钩子（claude + cursor + git pre-commit）
 awkit hook install all
@@ -27,7 +29,7 @@ awkit hook install all
 
 ## 2. 底座事件总线与安全卸载架构
 
-- 按需生成的 `.claude/settings.json` / `.cursor/hooks.json` 统一调用底座受管命令 `awkit hook <event> --format <claude|cursor>`。
+- 按需生成的 `.claude/settings.json` / `.cursor/hooks.json` 统一调用底座受管命令 `awkit hook <event> --format <claude|cursor>`（隔离环境下自动展开为 `"<python>" -m awkit hook ...`）。
 - **事件串接与上下文注入**：`awkit hook` 按插件 `id` 排序自动串接全部活跃插件（含内置与 `.awkit/plugins/*/` 本地插件）声明的 `contributions.hooks.<event>`，并在 `stdin` JSON 中注入归一化 `_awkit` 字段与 `AWKIT_PROJECT_ROOT` 环境变量。
 - **安全卸载与防自锁保障**：
   - 即使禁用 `agent-hooks` 且当前无任何插件声明钩子，`awkit hook` 也会以退出码 `0` 静默放行，绝不会触发 Cursor `failClosed: true` 锁死。
@@ -39,7 +41,7 @@ awkit hook install all
 |---|---|---|
 | `session-start` | 会话启动 / 恢复 | 调用 `awkit brief` 注入开工快照（含活跃插件索引）；始终退出 `0` |
 | `pre-edit` | `Edit`/`Write` 写入前 | 阻断改写 `.awkit/manifest.json`、`.docker/.env`/`.env*`、`.git/*`、客户端钩子/任务配置、桥接入口文件、模板受管 🔒 核心文件、`AGENTS.md` 只读区与 `- [U]` 人类条目，以及误删 `README.md` `## 当前进展` 交接章节；支持子 Agent 与并发写范围硬隔离（见下）；命中退出 `2` |
-| `pre-bash` | `Bash`/`Shell` 执行前 | 阻断高危命令（`git push --force`/`-f`、`git reset --hard`、`git checkout/restore` 受保护文件、`rm -rf` 及删除受保护文件，含 `docker exec` 与 `ssh` 透传片段）、Shell 重定向/`tee` 改写受保护文件，并在存在 `.docker/compose.yml`（Docker 模式）时阻断宿主机直跑 `python src/...`（`--no-docker` 自动放行）；命中退出 `2` |
+| `pre-bash` | `Bash`/`Shell` 执行前 | 阻断高危命令（`git push --force`/`-f`、`git reset --hard`、`git checkout/restore` 受保护文件、`rm -rf` 及删除受保护文件，含 `docker exec` 与 `ssh` 透传片段）、护栏自毁命令（`awkit hook uninstall`、`awkit upgrade --force`、`awkit plugin remove agent-hooks\|remote-docker`）、Shell 重定向/`tee` 改写受保护文件，并在存在 `.docker/compose.yml`（Docker 模式）时阻断宿主机直跑 `python src/...`（`--no-docker` 自动放行）；命中退出 `2` |
 | `stop` | 回合收工前 | 检测 `git status --porcelain`：业务代码或业务文档（排除 `docs/dev/` 元文档）有未提交改动且交接文件未更新时输出非阻断提醒；始终退出 `0` |
 
 ### 多 Agent 并行硬隔离环境变量（按需启用）

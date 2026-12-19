@@ -207,8 +207,9 @@ def check_deliverable_freshness(
     except OSError:
         return []
 
+    threshold = doc_mtime + 2.0
     newest_fp: Path | None = None
-    newest_mtime = doc_mtime
+    newest_mtime = threshold
     for fp in res_dir_res.rglob("*"):
         if not fp.is_file() or fp.suffix.lower() not in _RESULT_DATA_EXTS:
             continue
@@ -216,7 +217,7 @@ def check_deliverable_freshness(
             mt = fp.stat().st_mtime
         except OSError:
             continue
-        if mt > newest_mtime + 2.0:
+        if mt > threshold and (newest_fp is None or mt > newest_mtime):
             newest_mtime = mt
             newest_fp = fp
 

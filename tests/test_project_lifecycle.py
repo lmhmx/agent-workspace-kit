@@ -522,6 +522,43 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertFalse((p_conf / "AGENTS.md.part-b.new").exists(), "批量升级跳过冲突项目时不得遗留半成品 .new")
             self.assertEqual(_awkit(["upgrade", "--dest", str(p_ok), "--check"]).returncode, 0)
 
+    def test_d045_init_git_override_stability_and_tail_dest(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_git = Path(tmp) / "git_proj"
+            r_git_init = _awkit(
+                ["init", "--dest", str(p_git), "--name", "git_proj", "--no-docker", "--git", "--plugins", "changelog,report-cn"]
+            )
+            self.assertEqual(r_git_init.returncode, 0, msg=r_git_init.stdout + r_git_init.stderr)
+            self.assertTrue((p_git / ".git" / "hooks" / "pre-commit").is_file())
+            doc_git = json.loads(_awkit(["doctor", "--dest", str(p_git), "--json"]).stdout)
+            self.assertTrue(doc_git["ok"], msg=doc_git)
+            self.assertEqual(doc_git["warnings"], [], msg=doc_git)
+
+            ig_tmpl = subprocess.run(["git", "check-ignore", "-q", "src/tmpl_loader.py"], cwd=str(p_git), check=False)
+            self.assertNotEqual(ig_tmpl.returncode, 0, "src/tmpl_*.py 不得被 .gitignore 误伤忽略")
+            ig_tmp = subprocess.run(["git", "check-ignore", "-q", "tmp_scratch.log"], cwd=str(p_git), check=False)
+            self.assertEqual(ig_tmp.returncode, 0, "tmp_* 临时文件应继续被 .gitignore 忽略")
+
+            # awkit plugin export 单文件覆写导出及定制修改后，upgrade --check 不应误报失步
+            r_exp = _awkit(["plugin", "export", "report-cn", "checks/terms/general.json", "--dest", str(p_git)])
+            self.assertEqual(r_exp.returncode, 0, msg=r_exp.stdout + r_exp.stderr)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(p_git), "--check"]).returncode, 0)
+            ov_fp = p_git / ".awkit" / "plugins" / "report-cn" / "checks" / "terms" / "general.json"
+            ov_obj = json.loads(ov_fp.read_text(encoding="utf-8"))
+            ov_obj["forbidden"] = list(ov_obj.get("forbidden", [])) + ["项目专属禁词ABC"]
+            ov_fp.write_text(json.dumps(ov_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.assertEqual(
+                _awkit(["upgrade", "--dest", str(p_git), "--check"]).returncode,
+                0,
+                "修改项目自有的内置插件单文件覆写后，upgrade --check 不应误报基线过期",
+            )
+
+            # awkit run 在省略 `--` 时也能正确提取后置的 --dest <dir>
+            r_tail_dest = _awkit(["run", "changelog", "log_tool", "validate", "--dest", str(p_git)])
+            self.assertEqual(r_tail_dest.returncode, 0, msg=r_tail_dest.stdout + r_tail_dest.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

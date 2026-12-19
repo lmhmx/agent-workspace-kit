@@ -27,11 +27,11 @@ awkit plugin list
 
 # 示例安装：
 
-# 默认 Docker 容器沙箱模式
-awkit init --dest ./my_proj --name my_proj --title "我的工程项目" --plugins changelog,agent-hooks
+# 默认 Docker 容器沙箱模式（追加 --git 可一键完成 git init 与 pre-commit 门禁安装）
+awkit init --dest ./my_proj --name my_proj --title "我的工程项目" --plugins changelog,agent-hooks --git
 
 # 纯本机无容器模式（可通过 awkit plugin deps --install 安装插件依赖，并支持 --docker / --no-docker 对称切换）
-awkit init --dest ./my_host_proj --name my_host_proj --no-docker --plugins sci-compute,agent-hooks
+awkit init --dest ./my_host_proj --name my_host_proj --no-docker --plugins sci-compute,agent-hooks --git
 
 # 科研计算 + 中文报告/Word/PPT/tex 全家桶（可选 --devcontainer）
 awkit init --dest ./my_report --name my_report --plugins all --devcontainer
@@ -227,15 +227,15 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 架构重构、CLI 精简合并与问题追踪闭环收口（`D036`–`D044`）
-- **最近完成与验证结论**：完成 `awkit` 命令面精简合并与问题追踪台账接入（`D044`：顶层命令由 13 项收敛为 10 项，裁撤 `check`/`tools`/`task` 并入 `upgrade --check`、`run --list` 与纯 Markdown `tasks/*.md` 约定；清理 `lint` 历史双轨参数并将钩子接线统一收拢至 `awkit hook install/uninstall`，`docker` 子命令简化为 `build/list/show`；新增按需 `docs/dev/issues.md` 问题与排障台账约定并联动 `brief` 未决快照、`lint` 格式校验与子 Agent 写口保护），全套标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 零问题零告警通过。
+- **当前阶段**：`v0.2.0` 全链路体验打磨与架构闭环收口（`D036`–`D045`）
+- **最近完成与验证结论**：完成全链路逻辑边界与日常使用摩擦修复（`D045`：修复 `plugin export` 单文件覆写与 `doctor`/`upgrade --check` 失步打架、手改 `config.json` `enabled_plugins` 同步提醒、`awkit run <plugin> <tool>` 尾随 `--dest` 解析与未启用内置插件越界拦截、`hook install claude|cursor` 隔离环境解释器自动绑定防 GUI `failClosed` 锁死、容器内增删插件重建提醒、护栏自卸/强制升级 `pre-bash` 保护、`report-cn` 最新结果时间戳修复、`init --git` 一键初始化及 `AGENTS.md`/`.gitignore` 细节优化），全套标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 零问题零告警通过。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与精简后的 10 命令 `awkit` CLI。
 - **阻塞 / 待决**：无阻塞，待发布 `v0.2.0`。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固、CLI 精简与问题台账闭环（`D036`–`D044`）
+- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固、CLI 精简与使用体验打磨（`D036`–`D045`）
 - [ ] 提交代码并打标签发布 `v0.2.0`
 
 ### 后续规划
