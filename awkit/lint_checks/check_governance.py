@@ -189,7 +189,7 @@ def _lint_agents(
         if not sec_txt:
             continue
         for item in [l.strip() for l in sec_txt.splitlines() if l.lstrip().startswith("- ")]:
-            if "[U]" in item:
+            if "@HUMAN" in item:
                 continue
             if len(item) > cfg.bullet_max_chars:
                 warnings.append(f"AGENTS.md {sec_name} 存在过长条目（{len(item)} > {cfg.bullet_max_chars} 字）: {item[:36]}…")
@@ -318,7 +318,7 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
                 else:
                     issues.append(
                         "AGENTS.md Part B 🔒 哈希与 .awkit/manifest.json 不一致（AI 严禁修改 Part B 只读区或 .awkit/manifest.json；"
-                        "人类定制规则请由用户在 Part A A1 新增 `[U]` 条目）"
+                        "人类定制规则请由用户在 Part A A1 新增 `@HUMAN` 条目）"
                     )
 
     if expected_sec0 and agents_txt:
@@ -458,47 +458,6 @@ def _lint_decisions(decisions_path: Path, max_lines: int, is_raw_template: bool 
     return issues
 
 
-def _lint_issues_ledger(issues_path: Path, max_lines: int = 250) -> tuple[list[str], list[str]]:
-    """校验按需创建的 docs/dev/issues.md（问题与排障台账）：编号格式、唯一性、OPEN/RESOLVED 状态与容量提醒。"""
-    issues: list[str] = []
-    warnings: list[str] = []
-    if not issues_path.is_file():
-        return issues, warnings
-
-    raw_txt = issues_path.read_text(encoding="utf-8-sig", errors="replace")
-    total_lines = len(raw_txt.splitlines())
-    if max_lines > 0 and total_lines > max_lines:
-        warnings.append(
-            f"docs/dev/issues.md 行数过多（{total_lines} > {max_lines}），"
-            "建议清理普通已解决（RESOLVED）条目，或将长期结论沉淀至 docs/dev/ 规范与 decisions.md"
-        )
-
-    cleaned = re.sub(r"```[\s\S]*?```", "", raw_txt)
-    cleaned = re.sub(r"<!--[\s\S]*?-->", "", cleaned)
-    matches = list(re.finditer(r"^##\s+(.+?)\s*$", cleaned, re.MULTILINE))
-    if not matches:
-        return issues, warnings
-
-    seen_ids: dict[int, int] = {}
-    status_re = re.compile(r"^\s*[-*]\s+(?:\*\*状态\*\*|状态)\s*[：:]\s*(OPEN|RESOLVED)\b", re.IGNORECASE | re.MULTILINE)
-    for idx, m in enumerate(matches):
-        raw_h = m.group(1).strip()
-        im = re.match(r"^I(\d+)(?:$|\s+.+|[：:–—-].*)$", raw_h)
-        if not im:
-            issues.append(f"issues.md 二级标题须以 '## IXXX' 编号开头（如 '## I001 简短标题'）: '## {raw_h}'")
-            continue
-        num = int(im.group(1))
-        seen_ids[num] = seen_ids.get(num, 0) + 1
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned)
-        body = cleaned[m.end() : end]
-        if not status_re.search(body):
-            issues.append(f"issues.md I{num:03d} 缺少有效状态声明（须包含 '- **状态**：OPEN' 或 '- **状态**：RESOLVED'）")
-
-    dups = sorted(k for k, v in seen_ids.items() if v > 1)
-    if dups:
-        issues.append(f"issues.md 存在重复问题编号: {[f'I{n:03d}' for n in dups]}")
-    return issues, warnings
-
 
 def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
     issues: list[str] = []
@@ -575,7 +534,6 @@ def _lint_docs(
     agents_txt: str,
     decision_max_lines: int,
     task_max_lines: int = 150,
-    issues_max_lines: int = 250,
 ) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
@@ -640,9 +598,6 @@ def _lint_docs(
         print(f"[DOCS] 工程文档断链=0（检查 {sum(1 for p in md_files if p.is_file())} 份文档）")
 
     issues.extend(_lint_decisions(decisions_path, decision_max_lines, is_raw_template=_is_raw_template(agents_txt)))
-    iss_l, warn_l = _lint_issues_ledger(docs_dev / "issues.md", max_lines=issues_max_lines)
-    issues.extend(iss_l)
-    warnings.extend(warn_l)
 
     active_plugins, _ = discover_active_plugins(root, common.PLUGINS_DIR, kit_version=parse_kit_version_from_agents(agents_txt))
     has_changelog = "changelog" in active_plugins or (awkit_dir / "events.jsonl").is_file()
@@ -799,7 +754,6 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     decision_max_lines = int(opts.get("decision_max_lines", 5))
     skill_max_lines = int(opts.get("skill_max_lines", 150))
     task_max_lines = int(opts.get("task_max_lines", 150))
-    issues_max_lines = int(opts.get("issues_max_lines", 250))
     agents_path = ctx.agents_path or (ctx.root / "AGENTS.md")
 
     issues, warnings, agents_txt = _lint_agents(ctx.root, agents_path, agents_cfg)
@@ -828,7 +782,6 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         agents_txt,
         decision_max_lines,
         task_max_lines=task_max_lines,
-        issues_max_lines=issues_max_lines,
     )
     issues.extend(doc_iss)
     warnings.extend(doc_warn)

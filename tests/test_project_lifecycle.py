@@ -150,12 +150,12 @@ class ProjectLifecycleTests(unittest.TestCase):
             dest = Path(tmp) / "upg_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "upg_proj", "--plugins", "none"]).returncode, 0)
 
-            # 在 Part A 添加 [U] 规则，修改 Part B 触发冲突
+            # 在 Part A 添加 @HUMAN 规则，修改 Part B 触发冲突
             agents_p = dest / "AGENTS.md"
             orig = agents_p.read_text(encoding="utf-8")
             tampered = orig.replace(
                 "## A1. 项目约定与用户规则\n",
-                "## A1. 项目约定与用户规则\n- [U] 升级必须保留的用户规则\n",
+                "## A1. 项目约定与用户规则\n- @HUMAN 升级必须保留的用户规则\n",
                 1,
             ).replace("小步修改", "本地篡改PartB")
             agents_p.write_text(tampered, encoding="utf-8")
@@ -170,11 +170,11 @@ class ProjectLifecycleTests(unittest.TestCase):
             manifest = json.loads((dest / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["upgrade_status"], "pending_merge")
 
-            # --resolve 收口冲突并保留 [U] 规则
+            # --resolve 收口冲突并保留 @HUMAN 规则
             res_ok = _awkit(["upgrade", "--dest", str(dest), "--resolve"])
             self.assertEqual(res_ok.returncode, 0, msg=res_ok.stdout + res_ok.stderr)
             self.assertFalse((dest / "AGENTS.md.part-b.new").exists())
-            self.assertIn("- [U] 升级必须保留的用户规则", agents_p.read_text(encoding="utf-8"))
+            self.assertIn("- @HUMAN 升级必须保留的用户规则", agents_p.read_text(encoding="utf-8"))
             self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
 
             # --force 强制覆盖 Part B 但仍保留 Part A
@@ -183,7 +183,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(frc.returncode, 0, msg=frc.stdout + frc.stderr)
             after_frc = agents_p.read_text(encoding="utf-8")
             self.assertIn("小步修改", after_frc)
-            self.assertIn("- [U] 升级必须保留的用户规则", after_frc)
+            self.assertIn("- @HUMAN 升级必须保留的用户规则", after_frc)
             self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
 
     def test_upgrade_adopt_and_enable_docker(self) -> None:

@@ -174,11 +174,11 @@ class PluginsTests(unittest.TestCase):
                 pe = _awkit(["hook", "--root", str(dest), "pre-edit", "--path", blocked])
                 self.assertEqual(pe.returncode, 2, msg=f"应阻断编辑 {blocked}: {pe.stdout}{pe.stderr}")
 
-            # pre-edit: 阻断 AGENTS.md KIT:PART-B 与 [U] 规则，但放行 Part A 正常编辑
+            # pre-edit: 阻断 AGENTS.md KIT:PART-B 与 @HUMAN 规则，但放行 Part A 正常编辑
             agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8")
             agents_with_u = agents_txt.replace(
                 "## A1. 项目约定与用户规则\n",
-                "## A1. 项目约定与用户规则\n- [U] 禁止删改的用户红线\n",
+                "## A1. 项目约定与用户规则\n- @HUMAN 禁止删改的用户红线\n",
                 1,
             )
             (dest / "AGENTS.md").write_text(agents_with_u, encoding="utf-8")
@@ -191,7 +191,7 @@ class PluginsTests(unittest.TestCase):
             )
             self.assertEqual(pe_pb.returncode, 2, msg=pe_pb.stdout + pe_pb.stderr)
 
-            u_payload = json.dumps({"tool_input": {"file_path": "AGENTS.md", "old_string": "- [U] 禁止删改的用户红线", "new_string": ""}})
+            u_payload = json.dumps({"tool_input": {"file_path": "AGENTS.md", "old_string": "- @HUMAN 禁止删改的用户红线", "new_string": ""}})
             pe_u = _run(
                 [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--format", "claude"],
                 cwd=REPO_ROOT,
@@ -527,7 +527,7 @@ class PluginsTests(unittest.TestCase):
             cfg_fp.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
             sub_env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "AWKIT_AGENT_ROLE": "subagent"}
-            for gov_rel in ("README.md", "AGENTS.md", "docs/dev/decisions.md", "docs/dev/issues.md", ".awkit/config.json"):
+            for gov_rel in ("README.md", "AGENTS.md", "docs/dev/decisions.md", ".awkit/config.json"):
                 r_sub = subprocess.run(
                     [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--path", gov_rel],
                     cwd=str(REPO_ROOT),

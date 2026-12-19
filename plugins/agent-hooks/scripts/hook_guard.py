@@ -64,7 +64,7 @@ tokenize_segment = _hu.tokenize_segment
 PART_B_RE = re.compile(r"(<!--\s*KIT:PART-B BEGIN[^>]*-->.*?<!--\s*KIT:PART-B END\s*-->)", re.DOTALL)
 PART_B_MARKER_RE = re.compile(r"KIT:PART-B", re.IGNORECASE)
 PART_B_HEADING_RE = re.compile(r"(?m)^\s*(?:#\s+Part\s+B\b|##\s+B[1-5]\.)")
-USER_RULE_LINE_RE = re.compile(r"^\s*-\s+\[U\]")
+USER_RULE_LINE_RE = re.compile(r"^\s*-\s+@HUMAN\b")
 
 MANIFEST_REL_PATH = ".awkit/manifest.json"
 HOST_ALLOWED_PY_PREFIXES = (".awkit/", "tests/")
@@ -274,7 +274,6 @@ def _check_protected_edit_path(
             or _is_agents_root_path(rel)
             or norm_rel.endswith("/agents.md")
             or path_eq(rel, "docs/dev/decisions.md")
-            or path_eq(rel, "docs/dev/issues.md")
             or path_eq(rel, "docs/dev/changelog.md")
             or (not is_tmp and (norm_rel == ".awkit" or norm_rel.startswith(".awkit/")))
         )
@@ -345,7 +344,7 @@ def _extract_part_b_trailing(agents_txt: str) -> str:
 
 
 def _extract_user_rule_lines(agents_txt: str) -> Counter[str]:
-    """提取 AGENTS.md 中非代码块、非 HTML 注释里的 `- [U]` 人类定制条目。"""
+    """提取 AGENTS.md 中非代码块、非 HTML 注释里的 `- @HUMAN` 人类定制条目。"""
     cleaned = re.sub(r"```[\s\S]*?```", "", agents_txt.replace("\r\n", "\n"))
     cleaned = re.sub(r"<!--[\s\S]*?-->", "", cleaned)
     rules: Counter[str] = Counter()
@@ -362,7 +361,7 @@ def _check_user_rules_preserved(orig_rules: Counter[str], new_txt: str) -> str |
     for rule_line, count in orig_rules.items():
         if new_rules.get(rule_line, 0) < count:
             preview = rule_line[:48] + ("…" if len(rule_line) > 48 else "")
-            return f"禁止删除或修改 AGENTS.md 中带 [U] 的人类定制规则条目（AI 仅可建议）: {preview}"
+            return f"禁止删除或修改 AGENTS.md 中带 @HUMAN 的人类定制规则条目（AI 仅可建议）: {preview}"
     return None
 
 
@@ -390,7 +389,7 @@ def _check_agents_readonly(
             if new_m is None:
                 return "禁止删除或破坏 AGENTS.md 中的 KIT:PART-B 🔒 只读标记块。"
             if new_m.group(1) != orig_m.group(1):
-                return "禁止修改 AGENTS.md 的 Part B 🔒 只读区内容（定制规则请写在 Part A A1 `[U]` 条目）。"
+                return "禁止修改 AGENTS.md 的 Part B 🔒 只读区内容（定制规则请写在 Part A A1 `@HUMAN` 条目）。"
             if _extract_sec0_raw(new_txt) != orig_sec0:
                 return "禁止修改 AGENTS.md 的 0. 阅读须知 🔒 只读区内容。"
             new_trailing = _extract_part_b_trailing(new_txt)
@@ -718,7 +717,7 @@ def _check_protected_shell_target(
     if _is_agents_root_path(rel):
         return (
             f"{action_desc}命中只读保护: 禁止通过 Shell 命令直接覆写/修改 AGENTS.md"
-            "（以免破坏 Part B 🔒 / [U] 规则；请通过编辑器工具局部更新 Part A ✏️）。"
+            "（以免破坏 Part B 🔒 / @HUMAN 规则；请通过编辑器工具局部更新 Part A ✏️）。"
         )
     prot_err = _check_protected_edit_path(
         root,
@@ -1299,7 +1298,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--format", choices=fmt_choices, default="auto", help="输出格式（默认 auto 自动识别）")
     p_start.set_defaults(func=_cmd_session_start)
 
-    p_edit = sub.add_parser("pre-edit", help="校验文件写入权限（清单/受管文件/.docker/.env/钩子接线/Part B 🔒/[U] 规则防篡改）")
+    p_edit = sub.add_parser("pre-edit", help="校验文件写入权限（清单/受管文件/.docker/.env/钩子接线/Part B 🔒/@HUMAN 规则防篡改）")
     p_edit.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_edit.add_argument("--path", default=None, help="目标文件路径（省略时从 stdin hook JSON 解析）")
     p_edit.add_argument("--format", choices=fmt_choices, default="auto", help="钩子协议格式（默认 auto）")

@@ -41,6 +41,7 @@ from .plugin_runtime import (
     read_docker_env,
     resolve_plugin_file,
 )
+from .verify import list_verify_specs
 
 # 兼容外部插件使用 `from lint_checks import LintContext`
 sys.modules.setdefault("lint_checks", awkit_lint_checks)
@@ -473,38 +474,65 @@ def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
     return items
 
 
-def _collect_brief_issues(root: Path) -> dict[str, Any]:
-    issues_path = root / "docs" / "dev" / "issues.md"
-    if not issues_path.is_file():
-        return {"exists": False, "open_count": 0, "resolved_count": 0, "open_items": []}
-    raw_txt = issues_path.read_text(encoding="utf-8-sig", errors="replace")
-    cleaned = re.sub(r"```[\s\S]*?```", "", raw_txt)
-    cleaned = re.sub(r"<!--[\s\S]*?-->", "", cleaned)
-    matches = list(re.finditer(r"^##\s+(.+?)\s*$", cleaned, re.MULTILINE))
-    open_items: list[dict[str, str]] = []
-    resolved_cnt = 0
-    status_re = re.compile(r"^\s*[-*]\s+(?:\*\*状态\*\*|状态)\s*[：:]\s*(OPEN|RESOLVED)\b", re.IGNORECASE | re.MULTILINE)
-    for idx, m in enumerate(matches):
-        raw_h = m.group(1).strip()
-        im = re.match(r"^(I\d+)(?:\s+(.+?)|[：:–—-]\s*(.+?))?$", raw_h)
-        if not im:
+_HUMAN_NOTE_SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules", ".awkit", "dist", "build"}
+_HUMAN_NOTE_SKIP_FILES = {"docs/dev/changelog.md", "docs/dev/decisions.md"}
+_HUMAN_NOTE_EXTS = {".md", ".txt", ".py", ".js", ".ts", ".tsx", ".jsx", ".tex", ".yml", ".yaml", ".toml", ".sh", ".ps1", ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".java", ".r", ".m"}
+_HUMAN_TAG_RE = re.compile(r"@HUMAN\b")
+
+
+def _collect_brief_human_notes(root: Path, limit: int = 15) -> list[dict[str, Any]]:
+    """扫描 README.md、src/ 与 docs/ 中带 @HUMAN 标记的人类介入批注（忽略代码块与反引号说明）。"""
+    targets: list[Path] = []
+    readme_p = root / "README.md"
+    if readme_p.is_file():
+        targets.append(readme_p)
+    for folder in ("src", "docs"):
+        base = root / folder
+        if not base.is_dir():
             continue
-        iid = im.group(1)
-        ititle = (im.group(2) or im.group(3) or "").strip()
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned)
-        body = cleaned[m.end() : end]
-        sm = status_re.search(body)
-        st = sm.group(1).upper() if sm else "OPEN"
-        if st == "RESOLVED":
-            resolved_cnt += 1
-        else:
-            open_items.append({"id": iid, "title": ititle})
-    return {
-        "exists": True,
-        "open_count": len(open_items),
-        "resolved_count": resolved_cnt,
-        "open_items": open_items,
-    }
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if d not in _HUMAN_NOTE_SKIP_DIRS)
+            for fn in sorted(filenames):
+                fp = Path(dirpath) / fn
+                if fp.suffix.lower() in _HUMAN_NOTE_EXTS:
+                    targets.append(fp)
+
+    hits: list[dict[str, Any]] = []
+    for fp in targets:
+        if len(hits) >= limit:
+            break
+        try:
+            rel = fp.relative_to(root).as_posix()
+            if rel in _HUMAN_NOTE_SKIP_FILES or fp.stat().st_size > 262144:
+                continue
+            raw_lines = fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            continue
+        in_fence = False
+        for lineno, line in enumerate(raw_lines, 1):
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            # 跳过反引号内的语法说明（如 `@HUMAN`）
+            no_code = re.sub(r"`[^`]*`", "", line)
+            if not _HUMAN_TAG_RE.search(no_code):
+                continue
+            snippet = stripped[:100] + ("…" if len(stripped) > 100 else "")
+            hits.append({"file": rel, "line": lineno, "text": snippet})
+            if len(hits) >= limit:
+                break
+    return hits
+
+
+def _collect_brief_verify(root: Path) -> tuple[list[dict[str, Any]], str | None]:
+    try:
+        specs = list_verify_specs(root)
+        return list(specs.values()), None
+    except ValueError as exc:
+        return [], str(exc)
 
 
 def _collect_optional_skills(root: Path) -> list[str]:
@@ -561,7 +589,8 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
 
     git_info = _collect_brief_git(root)
     tasks = _collect_brief_tasks(root)
-    issues_ledger = _collect_brief_issues(root)
+    human_notes = _collect_brief_human_notes(root)
+    verify_items, verify_error = _collect_brief_verify(root)
     completed_tasks = [tt["file"] for tt in tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
@@ -569,14 +598,16 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     readme_status = _extract_readme_status(root / "README.md")
     optional_skills = _collect_optional_skills(root)
     payload = {
-        "ok": not plugin_errors,
+        "ok": not plugin_errors and verify_error is None,
         "root": str(root),
         "version_warning": ver_warn,
         "readme_status": readme_status,
+        "human_notes": human_notes,
+        "verify": verify_items,
+        "verify_error": verify_error,
         "plugins": plugins_summary,
         "plugin_errors": plugin_errors,
         "skills": optional_skills,
-        "issues_ledger": issues_ledger,
         "tasks": tasks,
         "completed_tasks": completed_tasks,
         "git": git_info,
@@ -616,11 +647,16 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         for sp in optional_skills:
             print(f"  - {sp}")
 
-    if issues_ledger["open_items"]:
-        print(f"[未决问题台账 ({issues_ledger['open_count']})]")
-        for iss in issues_ledger["open_items"]:
-            t_suffix = f": {iss['title']}" if iss["title"] else ""
-            print(f"  - {iss['id']}{t_suffix} (docs/dev/issues.md)")
+    if human_notes:
+        print(f"[人类介入标记 @HUMAN ({len(human_notes)})]")
+        for hn in human_notes:
+            print(f"  - {hn['file']}:L{hn['line']} -> {hn['text']}")
+
+    if verify_items:
+        vnames = ", ".join(v["name"] for v in verify_items)
+        print(f"[项目验证项 ({len(verify_items)})] {vnames} -> awkit run --verify <name> | --changed | --all")
+    elif verify_error:
+        print(f"  [WARN] verify 配置校验失败: {verify_error}")
 
     if tasks:
         print(f"[项目任务清单 ({len(tasks)})]")

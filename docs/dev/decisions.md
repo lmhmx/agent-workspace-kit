@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D046`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 决策/按需 `issues.md` 问题台账/`tasks/`、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`awkit hook install` 隔离环境安全接线、子 Agent 单一写口及 `reference/` 只读与 `releases/` 只增不改护栏、`sci-compute` 轻量结果溯源）；`D001`–`D035` 为早期演进史。
+> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D048`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 决策/`tasks/`、统一 `@HUMAN` 人类介入标记与 `README.md` 速查表、`awkit run --verify` 按模块/改动路径分别验证、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`reference/` 只读与 `releases/` 只增不改、`sci-compute` 轻量结果溯源）；`D001`–`D035` 为早期演进史。
 
 ## D001
 
@@ -284,3 +284,9 @@
 - **日期**：2026-12-19
 - **决策**：在不改变对外 CLI/API 行为的前提下完成 `awkit/` 可读性重构与开发文档补齐：拆分 `creator.main`、`upgrader.plan_upgrade` 与 `plugin_runtime._validate_contributions` 三个超大函数，将 `scan`/`doctor` 领域逻辑从 `cli.py` 抽离至独立模块 `awkit/diagnostics.py`，以 `AgentsThresholds` 收拢 `check_governance._lint_agents` 的 12 个参数并修复动态加载质检模块的 `sys.modules` 注册，新增 `docs/architecture.md` 并在 `AGENTS.md` `A4` 索引。
 - **原因**：降低核心引擎单函数圈复杂度与 `cli.py` 职责耦合，为后续维护与二次开发提供清晰的分层边界与架构文档。
+
+## D048
+
+- **日期**：2026-12-20
+- **决策**：优化人机协同精简架构：彻底移除 `AGENTS.local.md` 与 `docs/dev/issues.md` 协议；统一以 `@HUMAN` 替代 `AGENTS.md` `[U]` 并作为全项目代码/文档人类明确介入标记（由 `awkit brief` 自动扫描置顶），在 `template/README.md` 补充 5 行信息落点速查表；新增 `awkit/verify.py` 并在 `awkit run --verify` 支持按模块名称、`--changed` 改动路径匹配与 `--all` 分别验证；精简 `B4` 子 Agent 独立小节并将 `agent-hooks` 明确为非默认按需选装插件。
+- **原因**：消除多处台账分散注意力与全量测试耗时痛点，用单一 `@HUMAN` 标记降低人类协作者认知门槛，聚焦轻量高效的人机协同主链路。

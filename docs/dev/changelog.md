@@ -39,6 +39,7 @@
 - [M][#arch][#tools][feat] 2026-12-19 17:05 · Gemini · 增强项目管理与多Agent闭环：新增awkit task、scan --upgrade、子Agent写口隔离、README锚点校验、results新鲜度提示与并发测试（refs: D043）
 - [M][#arch][#tools][refine] 2026-12-19 18:23 · Gemini · 精简合并 awkit 为 10 项核心命令并接入按需 docs/dev/issues.md 问题与排障台账（refs: D044）
 - [M][#rules][#tools][feat] 2026-12-19 20:08 · Gemini · 新增 sci-compute 轻量结果溯源工具 provenance.py 及 agent-hooks 的 reference/ 只读与 releases/ 只增不改护栏（refs: D046）
+- [M][#arch][#tools][refine] 2026-12-20 00:53 · Gemini · 精简人机协同：移除 AGENTS.local.md 与 issues.md，统一 @HUMAN，新增 run --verify 分别验证（refs: D048）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -58,4 +59,4 @@
 - [C][#arch][#docker][refine] 2026-12-12 20:38 · Antigravity · 取消 report 侧车服务，收敛为统一单容器 box（按插件自动切换 BASE_IMAGE 与字体挂载）（refs: D024）
 - [C][#arch][#tools][refine] 2026-12-12 19:54 · Antigravity · 架构与护栏全面加固：hook_utils归一化总线、护栏自保、remote-docker ps/kill/fetch、gitignore区块、on_demand与doctor适配（refs: D023）
 
-> 统计：总计 75 条（M=33, C=42）。
+> 统计：总计 76 条（M=34, C=42）。

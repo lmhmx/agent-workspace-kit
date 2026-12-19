@@ -40,13 +40,13 @@ awkit hook install all
 | 子命令 | 触发时机 | 拦截与行为 |
 |---|---|---|
 | `session-start` | 会话启动 / 恢复 | 调用 `awkit brief` 注入开工快照（含活跃插件索引）；始终退出 `0` |
-| `pre-edit` | `Edit`/`Write` 写入前 | 阻断改写 `.awkit/manifest.json`、`.docker/.env`/`.env*`、`.git/*`、客户端钩子/任务配置、桥接入口文件、模板受管 🔒 核心文件、`AGENTS.md` 只读区与 `- [U]` 人类条目、`reference/` 只读资料、`releases/` 既有冻结文件，以及误删 `README.md` `## 当前进展` 交接章节；支持子 Agent 与并发写范围硬隔离（见下）；命中退出 `2` |
+| `pre-edit` | `Edit`/`Write` 写入前 | 阻断改写 `.awkit/manifest.json`、`.docker/.env`/`.env*`、`.git/*`、客户端钩子/任务配置、桥接入口文件、模板受管 🔒 核心文件、`AGENTS.md` 只读区与 `- @HUMAN` 人类条目、`reference/` 只读资料、`releases/` 既有冻结文件，以及误删 `README.md` `## 当前进展` 交接章节；支持子 Agent 与并发写范围硬隔离（见下）；命中退出 `2` |
 | `pre-bash` | `Bash`/`Shell` 执行前 | 阻断高危命令（`git push --force`/`-f`、`git reset --hard`、`git checkout/restore` 受保护文件、`rm -rf` 及删除受保护文件，含 `docker exec` 与 `ssh` 透传片段）、护栏自毁命令（`awkit hook uninstall`、`awkit upgrade --force`、`awkit plugin remove agent-hooks\|remote-docker`）、Shell 重定向/`tee`/`cp`/`mv`/`sed -i` 改写或删除受保护文件（含 `reference/` 全只读与 `releases/` 既有冻结文件防覆写/防删），并在存在 `.docker/compose.yml`（Docker 模式）时阻断宿主机直跑 `python src/...`（`--no-docker` 自动放行）；命中退出 `2` |
 | `stop` | 回合收工前 | 检测 `git status --porcelain`：业务代码或业务文档（排除 `docs/dev/` 元文档）有未提交改动且交接文件未更新时输出非阻断提醒；始终退出 `0` |
 
 ### 多 Agent 并行硬隔离环境变量（按需启用）
 
-- `AWKIT_AGENT_ROLE=subagent`：执行 B4“父子 Agent 单一写口”机器护栏，在 `pre-edit` 与 `pre-bash` 硬阻断子 Agent 改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md`、`docs/dev/issues.md`、`docs/dev/changelog.md` 与 `.awkit/`（放行 `.awkit/tmp/` 草稿目录）。
+- `AWKIT_AGENT_ROLE=subagent`：硬阻断子 Agent 改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md`、`docs/dev/changelog.md` 与 `.awkit/`（放行 `.awkit/tmp/` 草稿目录）。
 - `AWKIT_WRITE_SCOPE=src/sim,docs/ch3.md`：按逗号分隔前缀锁定当前会话允许写入的目录/文件范围（`.awkit/tmp/` 始终放行），防止并行会话相互踩踏。
 
 ## 4. 本地自检与人工定制

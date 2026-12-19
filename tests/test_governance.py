@@ -125,10 +125,10 @@ class GovernanceTests(unittest.TestCase):
         tpl_agents_txt = (TEMPLATE_DIR / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("<!-- KIT:PART-B BEGIN -->", tpl_agents_txt)
         self.assertIn("<!-- KIT:PART-B END -->", tpl_agents_txt)
-        self.assertIn("用户定制规则入口", tpl_agents_txt)
-        self.assertIn("### 常规开工、收工与文档自维护", tpl_agents_txt)
-        self.assertIn("子 Agent", tpl_agents_txt)
-        self.assertIn("对外单一出口", tpl_agents_txt)
+        self.assertIn("`@HUMAN` 人类规则入口", tpl_agents_txt)
+        self.assertIn("awkit run --verify", tpl_agents_txt)
+        self.assertNotIn("对外单一出口", tpl_agents_txt)
+        self.assertNotIn("AGENTS.local.md", tpl_agents_txt)
         self.assertIn(".awkit/plugins/", tpl_agents_txt)
         self.assertIn("三类文件所有权", tpl_agents_txt)
         for removed_slot in ("<!-- PACK:B2 -->", "<!-- PACK:B4 -->", "<!-- PACK:B5 -->", "{{PACKS}}", "{{BASE_IMAGE}}"):
@@ -224,8 +224,8 @@ class GovernanceTests(unittest.TestCase):
 
         # 3) template/.gitignore 本地覆写 + template/AGENTS.md + .awkit/config.json 软阈值
         tpl_gi_lines = {ln.strip() for ln in (TEMPLATE_DIR / ".gitignore").read_text(encoding="utf-8").splitlines()}
+        self.assertNotIn("AGENTS.local.md", tpl_gi_lines)
         for local_pat in (
-            "AGENTS.local.md",
             "CLAUDE.local.md",
             ".claude/settings.local.json",
             ".docker/.env",
@@ -351,7 +351,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("Part B 🔒 哈希与 .awkit/manifest.json 不一致", tamper_res.stdout)
             self.assertNotIn("part_b.override", tamper_res.stdout)
             self.assertIn("AI 严禁修改 Part B", tamper_res.stdout)
-            self.assertIn("[U]", tamper_res.stdout)
+            self.assertIn("@HUMAN", tamper_res.stdout)
 
             manifest_p = dest / ".awkit" / "manifest.json"
             mdata = json.loads(manifest_p.read_text(encoding="utf-8"))
@@ -417,7 +417,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(stale_res.returncode, 0)
             self.assertIn("README.md「当前进展」仍为初始化状态", stale_res.stdout)
 
-            # 8. A1/A3 缺日期与超长条目告警 + [U] 免检
+            # 8. A1/A3 缺日期与超长条目告警 + @HUMAN 免检
             agents_p.write_text(
                 orig_agents.replace(
                     "## A3. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
@@ -433,7 +433,7 @@ class GovernanceTests(unittest.TestCase):
             agents_p.write_text(
                 orig_agents.replace(
                     "## A3. 注意事项与已知坑（≤ 8 条，根治了即删）\n",
-                    "## A3. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- [U] " + ("人类自定义长期规则" * 15) + "\n",
+                    "## A3. 注意事项与已知坑（≤ 8 条，根治了即删）\n\n- @HUMAN " + ("人类自定义长期规则" * 15) + "\n",
                 ),
                 encoding="utf-8",
             )
@@ -1320,39 +1320,84 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue(any("当前进展" in w for w in res1["warnings"]), msg=res1["warnings"])
             rm_p.write_text(orig_rm, encoding="utf-8")
 
-            # 2) docs/dev/issues.md 按需台账：支持非连续编号（允许清理普通小缺陷）、brief 自动提炼 OPEN 问题，拦截缺失状态/重复编号
-            issues_p = proj / "docs" / "dev" / "issues.md"
-            issues_p.write_text(
-                "# 问题与排障台账\n\n"
-                "## I001 算例 B 步长 1e-4 发散\n"
-                "- **状态**：OPEN（2026-12-19）\n"
-                "- **现象**：t=1.2s 发散。\n\n"
-                "## I003 数据表头对齐修复\n"
-                "- **状态**：RESOLVED（2026-12-19）\n"
-                "- **结论**：统一为 UTF-8。\n",
+            # 2) @HUMAN 人类介入标记自动汇总（忽略反引号语法说明与代码块）+ awkit run --verify 按模块/按改动分别验证
+            (proj / "src" / "core").mkdir(parents=True, exist_ok=True)
+            (proj / "src" / "sim").mkdir(parents=True, exist_ok=True)
+            (proj / "src" / "core" / "app.py").write_text(
+                "# @HUMAN: 确认此处阈值是否改为 0.05\nVALUE = 1\n",
                 encoding="utf-8",
             )
-            lint_iss_ok = json.loads(_awkit(["lint", "--dest", str(proj), "--json"]).stdout)
-            self.assertTrue(lint_iss_ok["ok"], msg=lint_iss_ok)
-            self.assertEqual(lint_iss_ok["warnings"], [])
+            (proj / "src" / "sim" / "run.py").write_text("X = 2\n", encoding="utf-8")
+            rm_p.write_text(orig_rm + "\n- @HUMAN 决定下一阶段是否启用 GPU\n", encoding="utf-8")
 
-            brief_iss = _awkit(["brief", "--dest", str(proj)])
-            self.assertEqual(brief_iss.returncode, 0)
-            self.assertIn("[未决问题台账 (1)]", brief_iss.stdout)
-            self.assertIn("I001: 算例 B 步长 1e-4 发散", brief_iss.stdout)
-            self.assertNotIn("I003", brief_iss.stdout)
+            cfg_p = proj / ".awkit" / "config.json"
+            cfg_data = json.loads(cfg_p.read_text(encoding="utf-8"))
+            py_exe = f'"{sys.executable}"'
+            cfg_data["verify"] = {
+                "unit": {
+                    "cmd": f"{py_exe} -c \"print('UNIT_OK')\"",
+                    "paths": ["src/core/"],
+                    "desc": "核心模块单测",
+                },
+                "sim": {
+                    "cmd": f"{py_exe} -c \"print('SIM_OK')\"",
+                    "paths": ["src/sim/"],
+                    "desc": "仿真冒烟",
+                },
+                "fail_case": f"{py_exe} -c \"import sys; sys.exit(3)\"",
+            }
+            cfg_p.write_text(json.dumps(cfg_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-            brief_iss_json = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
-            self.assertEqual(brief_iss_json["issues_ledger"]["open_count"], 1)
-            self.assertEqual(brief_iss_json["issues_ledger"]["resolved_count"], 1)
+            brief_hn = _awkit(["brief", "--dest", str(proj)])
+            self.assertEqual(brief_hn.returncode, 0)
+            self.assertIn("[人类介入标记 @HUMAN (2)]", brief_hn.stdout)
+            self.assertIn("src/core/app.py:L1", brief_hn.stdout)
+            self.assertIn("决定下一阶段是否启用 GPU", brief_hn.stdout)
+            self.assertIn("[项目验证项 (3)] unit, sim, fail_case", brief_hn.stdout)
+            # 模板 README 中的反引号 `@HUMAN` 速查说明不应误报
+            brief_hn_json = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
+            self.assertEqual(len(brief_hn_json["human_notes"]), 2, msg=brief_hn_json["human_notes"])
+            self.assertEqual(len(brief_hn_json["verify"]), 3)
 
-            issues_p.write_text("# 问题台账\n\n## 缺少编号标题\n- **状态**：OPEN\n\n## I002 缺状态\n仅描述现象\n", encoding="utf-8")
-            lint_iss_bad = _awkit(["lint", "--dest", str(proj), "--json"])
-            self.assertEqual(lint_iss_bad.returncode, 1)
-            bad_issues_list = json.loads(lint_iss_bad.stdout)["issues"]
-            self.assertTrue(any("## IXXX" in x for x in bad_issues_list), msg=bad_issues_list)
-            self.assertTrue(any("I002" in x and "状态" in x for x in bad_issues_list), msg=bad_issues_list)
-            issues_p.unlink()
+            # verify --list / 单选 / 逗号多选 / 未知项 fail-closed / 失败退出码
+            v_list = json.loads(_awkit(["run", "--verify", "--list", "--json", "--dest", str(proj)]).stdout)
+            self.assertTrue(v_list["ok"])
+            self.assertEqual([x["name"] for x in v_list["verify"]], ["unit", "sim", "fail_case"])
+
+            v_one = json.loads(_awkit(["run", "--verify", "unit", "--json", "--dest", str(proj)]).stdout)
+            self.assertTrue(v_one["ok"], msg=v_one)
+            self.assertEqual(v_one["selected"], ["unit"])
+            self.assertIn("UNIT_OK", v_one["results"][0]["stdout"])
+
+            v_two = json.loads(_awkit(["run", "--verify", "unit,sim", "--json", "--dest", str(proj)]).stdout)
+            self.assertTrue(v_two["ok"], msg=v_two)
+            self.assertEqual(v_two["selected"], ["unit", "sim"])
+
+            v_unk = _awkit(["run", "--verify", "nonexistent", "--dest", str(proj)])
+            self.assertEqual(v_unk.returncode, 1)
+            v_fail = _awkit(["run", "--verify", "fail_case", "--dest", str(proj)])
+            self.assertEqual(v_fail.returncode, 1)
+
+            # verify --changed：仅运行命中 Git 改动路径的验证项，未命中时 0 跳过不盲跑全量
+            self.assertEqual(_run(["git", "init"], cwd=proj).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "t@example.com"], cwd=proj).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Tester"], cwd=proj).returncode, 0)
+            self.assertEqual(_run(["git", "add", "-A"], cwd=proj).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "init"], cwd=proj).returncode, 0)
+
+            # 仅改 README.md -> 0 项命中，安全跳过返回 0
+            rm_p.write_text(orig_rm, encoding="utf-8")
+            v_skip = _awkit(["run", "--verify", "--changed", "--json", "--dest", str(proj)])
+            self.assertEqual(v_skip.returncode, 0, msg=v_skip.stdout + v_skip.stderr)
+            self.assertEqual(json.loads(v_skip.stdout)["selected"], [])
+
+            # 仅改 src/core/app.py -> 仅命中并运行 unit，不运行 sim 和 fail_case
+            (proj / "src" / "core" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+            v_chg = _awkit(["run", "--verify", "--changed", "--json", "--dest", str(proj)])
+            self.assertEqual(v_chg.returncode, 0, msg=v_chg.stdout + v_chg.stderr)
+            v_chg_data = json.loads(v_chg.stdout)
+            self.assertEqual(v_chg_data["selected"], ["unit"])
+            self.assertTrue(v_chg_data["ok"])
 
             # 3) docs/dev/tasks/*.md 超过 150 行触发精简下沉提醒
             long_task = proj / "docs" / "dev" / "tasks" / "big_stage.md"

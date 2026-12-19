@@ -36,6 +36,7 @@ Level 3 · 领域编排层（10 项顶层命令按职责正交划分）
 Level 2 · 单源运行时与支撑层（禁止依赖 Level 3/4）
   ├── plugin_runtime.py                 # 插件契约校验、冲突检测、混合发现与宿主同步单源
   ├── upgrade_support.py                # UpgradePlan、_RollbackGuard 回滚、Diff 与 --adopt
+  ├── verify.py                         # 按模块/按 Git 改动路径分别执行的业务验证调度器
   ├── migrations.py                     # 声明式有序版本迁移注册表
   ├── hook_utils.py                     # 跨平台路径归一化、Shell 词法分段与透传解包
   └── lint_checks/                      # LintContext 与核心内置检查器 check_governance.py

@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import common, creator, diagnostics, docker_images, hook_bus, lint, plugin_runtime, upgrader
+from . import common, creator, diagnostics, docker_images, hook_bus, lint, plugin_runtime, upgrader, verify
 from .common import (
     configure_stdio,
     is_in_container,
@@ -696,14 +696,46 @@ def _print_plugin_tools_list(dest: Path, as_json: bool) -> int:
     return 0 if info["ok"] else 1
 
 
+def _cmd_run_verify(argv: list[str]) -> int:
+    vap = argparse.ArgumentParser(
+        prog="awkit run --verify",
+        description="按模块名称、Git 改动路径（--changed）或全量（--all）运行 .awkit/config.json 声明的业务验证项",
+    )
+    vap.add_argument("names", nargs="*", help="要运行的验证项名称（支持空格或逗号分隔，如 unit,sim；省略时列出全部可选项）")
+    vap.add_argument("--list", action="store_true", help="列出当前项目声明的业务验证项")
+    vap.add_argument("--changed", action="store_true", help="仅运行 paths 命中当前 Git 改动文件的验证项")
+    vap.add_argument("--all", dest="run_all", action="store_true", help="运行全部已声明的验证项")
+    vap.add_argument("--docker", dest="in_docker", action="store_true", help="在 Docker box 容器内转发执行验证命令")
+    vap.add_argument("--dry-run", action="store_true", help="仅预演将执行的验证项与命令，不实际运行")
+    vap.add_argument("--json", action="store_true", help="以 JSON 格式输出验证列表或结果")
+    vap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
+    vargs = vap.parse_args(argv)
+    return verify.run_verify(
+        resolve_default_dest(vargs.dest),
+        names=vargs.names,
+        changed=vargs.changed,
+        run_all=vargs.run_all,
+        list_only=vargs.list,
+        in_docker=vargs.in_docker,
+        dry_run=vargs.dry_run,
+        as_json=vargs.json,
+    )
+
+
 def _cmd_run(argv: list[str]) -> int:
+    head_before_sep = argv[: argv.index("--")] if "--" in argv else argv
+    if "--verify" in head_before_sep:
+        v_idx = argv.index("--verify")
+        return _cmd_run_verify(argv[:v_idx] + argv[v_idx + 1 :])
+
     ap = argparse.ArgumentParser(
         prog="awkit run",
-        description="按活跃插件（含项目单文件覆盖）运行插件内脚本工具，或列出当前可用插件工具（--list）",
+        description="运行活跃插件脚本工具，或经 --verify 按模块运行项目业务验证项",
     )
     ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 changelog / report-cn；省略或传 --list 时列出可用插件工具）")
     ap.add_argument("tool", nargs="?", help="工具脚本名（如 log_tool / tex_to_docx，不含 .py 亦可）")
     ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
+    ap.add_argument("--verify", action="store_true", help="切换为按模块业务验证模式（awkit run --verify <name> | --changed | --all | --list）")
     ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     if "--" in argv:
@@ -852,7 +884,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("lint", add_help=False, help="运行项目治理与插件交付物质检模块（纯只读门禁）")
     sub.add_parser("plugin", add_help=False, help="插件管理（list / add / remove / show / export / deps / new / validate / sync）")
     sub.add_parser("docker", add_help=False, help="宿主机共享基础镜像管理（build / list / show）")
-    sub.add_parser("run", add_help=False, help="运行或列出活跃插件工具脚本（awkit run <plugin> <tool> ... | awkit run --list）")
+    sub.add_parser("run", add_help=False, help="运行插件脚本工具或按模块业务验证（awkit run <plugin> <tool> | --list | --verify）")
     sub.add_parser("hook", add_help=False, help="运行时钩子分发与安装（session-start/pre-edit/pre-bash/stop | install/uninstall）")
     return ap
 
