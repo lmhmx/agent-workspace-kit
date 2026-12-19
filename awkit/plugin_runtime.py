@@ -20,7 +20,7 @@ HOOK_EVENTS: tuple[str, ...] = ("session-start", "pre-edit", "pre-bash", "stop")
 
 COMPOSE_REL = ".docker/compose.yml"
 DOCKER_ENV_REL = ".docker/.env"
-DOCKER_ENV_AUTO_MARKER = "# --- 脚本自动维护区（由 awkit / lint --sync-plugins 自动探测写入） ---"
+DOCKER_ENV_AUTO_MARKER = "# --- 脚本自动维护区（由 awkit plugin sync 自动探测写入） ---"
 DOCKER_ENV_TEMPLATE = (
     "# 本机私有容器环境配置（已 .gitignore，严禁提交 IP/密码/密钥；AI 禁止直接读写本文件）\n"
     "# 权责分工：人类维护下方「人类配置区」的执行模式与连接变量；脚本仅在「脚本自动维护区」就地合并宿主机探测项，保留全部注释与自定义键。\n"

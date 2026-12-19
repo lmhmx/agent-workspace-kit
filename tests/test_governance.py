@@ -78,10 +78,9 @@ class GovernanceTests(unittest.TestCase):
         self.assertEqual(brief_res.returncode, 0, msg=brief_res.stdout + brief_res.stderr)
         self.assertIn("[已启用插件 (0)]", brief_res.stdout)
 
-        tools_res = _awkit(["tools", "--dest", str(TEMPLATE_DIR)])
+        tools_res = _awkit(["run", "--list", "--dest", str(TEMPLATE_DIR)])
         self.assertEqual(tools_res.returncode, 0, msg=tools_res.stdout + tools_res.stderr)
-        self.assertIn("awkit lint", tools_res.stdout)
-        self.assertIn("awkit hook", tools_res.stdout)
+        self.assertIn("活跃插件工具清单", tools_res.stdout)
 
         # 干净的 3 文件底座根目录（compose.yml / Dockerfile.dockerignore 已收拢至 .docker/）
         tpl_root_files = {p.name for p in TEMPLATE_DIR.iterdir() if p.is_file()}
@@ -449,14 +448,14 @@ class GovernanceTests(unittest.TestCase):
             hook_path = dest / ".git" / "hooks" / "pre-commit"
             hook_path.parent.mkdir(parents=True, exist_ok=True)
             hook_path.write_text("#!/bin/sh\necho user-custom-hook\n", encoding="utf-8")
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--install-hook"]).returncode, 0)
+            self.assertEqual(_awkit(["hook", "install", "git", "--dest", str(dest)]).returncode, 0)
             hook_txt = hook_path.read_text(encoding="utf-8")
             self.assertIn("user-custom-hook", hook_txt)
             self.assertIn("KIT:PRE-COMMIT BEGIN", hook_txt)
             self.assertNotIn("task_ctl", hook_txt)
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--install-hook"]).returncode, 0)
+            self.assertEqual(_awkit(["hook", "install", "git", "--dest", str(dest)]).returncode, 0)
             self.assertEqual(hook_path.read_text(encoding="utf-8").count("KIT:PRE-COMMIT BEGIN"), 1)
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--uninstall-hook"]).returncode, 0)
+            self.assertEqual(_awkit(["hook", "uninstall", "git", "--dest", str(dest)]).returncode, 0)
             self.assertTrue(hook_path.is_file())
             self.assertIn("user-custom-hook", hook_path.read_text(encoding="utf-8"))
             self.assertNotIn("KIT:PRE-COMMIT BEGIN", hook_path.read_text(encoding="utf-8"))
@@ -535,32 +534,30 @@ class GovernanceTests(unittest.TestCase):
             cfg["targets"] = {}
             cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            # 2. lint --brief 输出活跃插件路由与任务进度；lint --tools 聚合底座与插件工具
+            # 2. awkit brief 输出活跃插件路由（含工具名）与任务进度；awkit run --list 聚合插件工具
             tasks_dir = dest / "docs" / "dev" / "tasks"
             tasks_dir.mkdir(parents=True, exist_ok=True)
             (tasks_dir / "roadmap.md").write_text(
                 "# 阶段计划\n\n- [x] 已完成\n- [ ] 待办一\n- [ ] 待办二\n",
                 encoding="utf-8",
             )
-            brief_data = json.loads(_awkit(["lint", "--dest", str(dest), "--brief", "--json"]).stdout)
+            brief_data = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(brief_data["ok"])
             self.assertEqual([p["id"] for p in brief_data["plugins"]], ["changelog", "report-cn"])
+            self.assertIn("log_tool", brief_data["plugins"][0]["tools"])
             self.assertEqual(len(brief_data["tasks"]), 1)
             self.assertEqual(brief_data["tasks"][0]["open"], 2)
             self.assertEqual(brief_data["tasks"][0]["done"], 1)
 
-            tools_json = json.loads(_awkit(["lint", "--dest", str(dest), "--tools", "--json"]).stdout)
+            tools_json = json.loads(_awkit(["run", "--list", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(tools_json["ok"])
             tool_scripts = {t["script"] for t in tools_json["tools"]}
-            self.assertIn("awkit lint", tool_scripts)
-            self.assertIn("awkit hook", tool_scripts)
             self.assertIn("awkit run changelog log_tool", tool_scripts)
             self.assertIn("awkit run report-cn docx_polish", tool_scripts)
 
-            tools_txt = _awkit(["lint", "--dest", str(dest), "--tools"])
+            tools_txt = _awkit(["run", "--dest", str(dest)])
             self.assertEqual(tools_txt.returncode, 0)
-            self.assertIn("[底座命令]", tools_txt.stdout)
-            self.assertIn("[活跃插件工具", tools_txt.stdout)
+            self.assertIn("活跃插件工具清单", tools_txt.stdout)
             self.assertIn("awkit run report-cn render_preview", tools_txt.stdout)
 
             # 3. check_governance 扫描 scripts/ 自定义脚本硬编码路径
@@ -595,7 +592,7 @@ class GovernanceTests(unittest.TestCase):
                 "import _nonexistent_container_only_pkg\nNAME = 'container_only'\ndef run(ctx):\n    return [], []\n",
                 encoding="utf-8",
             )
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--brief"]).returncode, 0)
+            self.assertEqual(_awkit(["brief", "--dest", str(dest)]).returncode, 0)
             self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "governance"]).returncode, 0)
             list_res = _awkit(["lint", "--dest", str(dest), "--list", "--json"])
             self.assertEqual(list_res.returncode, 0)
@@ -605,7 +602,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertFalse(json.loads(bad_only.stdout)["ok"])
             shutil.rmtree(broken_plug_dir)
 
-            # 5. --brief 交接提醒不受 10 条截断与空格路径影响
+            # 5. awkit brief 交接提醒不受 10 条截断与空格路径影响
             self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
             self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=dest).returncode, 0)
             self.assertEqual(_run(["git", "config", "user.name", "Test"], cwd=dest).returncode, 0)
@@ -613,10 +610,10 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(_run(["git", "commit", "-m", "chore: baseline"], cwd=dest).returncode, 0)
             for idx in range(12):
                 (dest / "src" / f"file with space {idx:02d}.py").write_text("x = 1\n", encoding="utf-8")
-            brief_warn = json.loads(_awkit(["lint", "--dest", str(dest), "--brief", "--json"]).stdout)
+            brief_warn = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(brief_warn["handoff_reminder"])
             (dest / "AGENTS.md").write_text((dest / "AGENTS.md").read_text(encoding="utf-8") + "\n", encoding="utf-8")
-            brief_ok = json.loads(_awkit(["lint", "--dest", str(dest), "--brief", "--json"]).stdout)
+            brief_ok = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
             self.assertFalse(brief_ok["handoff_reminder"])
 
             # 6. --plugins none 下 lint.py --brief 零冗余且不提及 events.jsonl
@@ -708,18 +705,18 @@ class GovernanceTests(unittest.TestCase):
             hook_path = dest / ".git" / "hooks" / "pre-commit"
             hook_path.parent.mkdir(parents=True, exist_ok=True)
             hook_path.write_text("#!/bin/sh\necho before\nexit 0\n", encoding="utf-8")
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--install-hook"]).returncode, 0)
+            self.assertEqual(_awkit(["hook", "install", "git", "--dest", str(dest)]).returncode, 0)
             hook_txt = hook_path.read_text(encoding="utf-8")
             self.assertLess(hook_txt.index("KIT:PRE-COMMIT BEGIN"), hook_txt.index("exit 0"))
             self.assertIn("|| exit 1", hook_txt)
             hook_path.write_text("\ufeff" + hook_txt, encoding="utf-8")
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--uninstall-hook"]).returncode, 0)
+            self.assertEqual(_awkit(["hook", "uninstall", "git", "--dest", str(dest)]).returncode, 0)
             self.assertNotIn("KIT:PRE-COMMIT BEGIN", hook_path.read_text(encoding="utf-8"))
 
             # [M3] 非 POSIX Shell shebang（如 #!/usr/bin/env python3）既有 pre-commit 钩子拒绝注入且原样保留
             py_hook_txt = "#!/usr/bin/env python3\nimport sys\nprint('custom python hook')\nsys.exit(0)\n"
             hook_path.write_text(py_hook_txt, encoding="utf-8", newline="\n")
-            py_hook_res = _awkit(["lint", "--dest", str(dest), "--install-hook"])
+            py_hook_res = _awkit(["hook", "install", "git", "--dest", str(dest)])
             self.assertEqual(py_hook_res.returncode, 1, msg=py_hook_res.stdout + py_hook_res.stderr)
             self.assertIn("[FAIL]", py_hook_res.stderr)
             self.assertEqual(hook_path.read_text(encoding="utf-8"), py_hook_txt)
@@ -829,7 +826,7 @@ class GovernanceTests(unittest.TestCase):
                 0,
             )
 
-            nongit_b = json.loads(_awkit(["lint", "--dest", str(proj), "--brief", "--json"]).stdout)
+            nongit_b = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
             self.assertFalse(nongit_b["git"]["is_git"])
             self.assertEqual(nongit_b["git"].get("recent_commits", []), [])
 
@@ -837,10 +834,10 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(_run(["git", "config", "user.email", "test@example.com"], cwd=proj).returncode, 0)
             self.assertEqual(_run(["git", "config", "user.name", "Tester"], cwd=proj).returncode, 0)
 
-            zero_commit_data = json.loads(_awkit(["lint", "--dest", str(proj), "--brief", "--json"]).stdout)
+            zero_commit_data = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
             self.assertTrue(zero_commit_data["git"]["is_git"])
             self.assertEqual(zero_commit_data["git"]["recent_commits"], [])
-            zero_commit_txt = _awkit(["lint", "--dest", str(proj), "--brief"])
+            zero_commit_txt = _awkit(["brief", "--dest", str(proj)])
             self.assertNotIn("最近提交:", zero_commit_txt.stdout)
 
             self.assertEqual(_run(["git", "add", "."], cwd=proj).returncode, 0)
@@ -848,7 +845,7 @@ class GovernanceTests(unittest.TestCase):
             for idx in range(2, 7):
                 self.assertEqual(_run(["git", "commit", "--allow-empty", "-m", f"chore: commit-{idx}"], cwd=proj).returncode, 0)
 
-            commits_json = json.loads(_awkit(["lint", "--dest", str(proj), "--brief", "--json"]).stdout)
+            commits_json = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
             recent = commits_json["git"]["recent_commits"]
             self.assertEqual(len(recent), 3)
             self.assertIn("commit-6", recent[0])
@@ -864,7 +861,7 @@ class GovernanceTests(unittest.TestCase):
             wip_topic.write_text("# 进行中计划\n\n- [x] 步骤一\n- [ ] 步骤二\n", encoding="utf-8")
             empty_topic.write_text("# 无勾选项计划\n\n仅记录背景。\n", encoding="utf-8")
 
-            tt_brief_json = json.loads(_awkit(["lint", "--dest", str(proj), "--brief", "--json"]).stdout)
+            tt_brief_json = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
             self.assertEqual(tt_brief_json["completed_tasks"], ["task-done.md"])
             tt_gov = json.loads(_awkit(["lint", "--dest", str(proj), "--only", "governance", "--json"]).stdout)
             self.assertTrue(tt_gov["ok"])
@@ -1009,17 +1006,17 @@ class GovernanceTests(unittest.TestCase):
                 self.assertTrue(any("# KIT:BOX-BASE-IMAGE" in e for e in sync_errs), msg=rt_sync_bad["errors"])
                 self.assertTrue(any("# KIT:BOX-VOLUMES" in e for e in sync_errs), msg=rt_sync_bad["errors"])
 
-                cli_sync_bad = _awkit(["lint", "--dest", str(rc_proj), "--sync-plugins", "--json"])
+                cli_sync_bad = _awkit(["plugin", "sync", "--dest", str(rc_proj), "--json"])
                 self.assertEqual(cli_sync_bad.returncode, 1, msg=cli_sync_bad.stdout + cli_sync_bad.stderr)
                 cli_sync_data = json.loads(cli_sync_bad.stdout)
                 self.assertFalse(cli_sync_data["ok"])
-                cli_sync_errs = cli_sync_data["errors"].get("_sync", [])
+                cli_sync_errs = cli_sync_data["errors"]
                 self.assertTrue(any("# KIT:BOX-BASE-IMAGE" in e for e in cli_sync_errs), msg=cli_sync_data["errors"])
                 self.assertTrue(any("# KIT:BOX-VOLUMES" in e for e in cli_sync_errs), msg=cli_sync_data["errors"])
             finally:
                 compose_p.write_text(saved_compose, encoding="utf-8", newline="\n")
 
-            # 3b) 多插件冲突时 lint.py --sync-plugins 必须 fail-closed 拦截且零写入（不得篡改 .docker/compose.yml/.gitignore/.agents）
+            # 3b) 多插件冲突时 awkit plugin sync 必须 fail-closed 拦截且零写入（不得篡改 .docker/compose.yml/.gitignore/.agents）
             conf_plug_dir = rc_proj / ".awkit" / "plugins" / "conflict-cuda"
             (conf_plug_dir / "checks").mkdir(parents=True)
             (conf_plug_dir / "SKILL.md").write_text("---\nname: conflict-cuda\ndescription: conflict test\n---\n# conflict\n", encoding="utf-8")
@@ -1054,21 +1051,21 @@ class GovernanceTests(unittest.TestCase):
             try:
                 compose_bytes_before = compose_p.read_bytes()
                 gi_bytes_before = (rc_proj / ".gitignore").read_bytes()
-                conf_sync_json = _awkit(["lint", "--dest", str(rc_proj), "--sync-plugins", "--json"])
+                conf_sync_json = _awkit(["plugin", "sync", "--dest", str(rc_proj), "--json"])
                 self.assertEqual(conf_sync_json.returncode, 1, msg=conf_sync_json.stdout + conf_sync_json.stderr)
                 conf_data = json.loads(conf_sync_json.stdout)
                 self.assertFalse(conf_data["ok"])
                 self.assertFalse(conf_data["compose_updated"])
                 self.assertNotIn("gitignore_updated", conf_data)
                 self.assertEqual(conf_data["skills_written"], [])
-                conf_errs = conf_data["errors"].get("_conflicts", [])
+                conf_errs = conf_data["errors"]
                 self.assertTrue(any("base_image" in e for e in conf_errs), msg=conf_data["errors"])
                 self.assertTrue(any("markdown" in e for e in conf_errs), msg=conf_data["errors"])
                 self.assertEqual(compose_p.read_bytes(), compose_bytes_before)
                 self.assertEqual((rc_proj / ".gitignore").read_bytes(), gi_bytes_before)
                 self.assertFalse((rc_proj / ".agents" / "skills" / "conflict-cuda").exists())
 
-                conf_sync_txt = _awkit(["lint", "--dest", str(rc_proj), "--sync-plugins"])
+                conf_sync_txt = _awkit(["plugin", "sync", "--dest", str(rc_proj)])
                 self.assertEqual(conf_sync_txt.returncode, 1)
                 self.assertIn("[FAIL]", conf_sync_txt.stderr)
                 self.assertEqual(compose_p.read_bytes(), compose_bytes_before)
@@ -1100,7 +1097,7 @@ class GovernanceTests(unittest.TestCase):
                 self.assertEqual((rc_proj / ".gitignore").read_bytes(), gi_bytes_h5)
                 self.assertEqual(env_p.read_bytes(), env_bytes_h5)
 
-                h5_cli = _awkit(["lint", "--dest", str(rc_proj), "--sync-plugins", "--json"])
+                h5_cli = _awkit(["plugin", "sync", "--dest", str(rc_proj), "--json"])
                 self.assertEqual(h5_cli.returncode, 1, msg=h5_cli.stdout + h5_cli.stderr)
                 self.assertFalse(json.loads(h5_cli.stdout)["ok"])
                 self.assertEqual(compose_p.read_bytes(), compose_bytes_h5)
@@ -1161,7 +1158,7 @@ class GovernanceTests(unittest.TestCase):
                 encoding="utf-8",
             )
             try:
-                dot_brief = json.loads(_awkit(["lint", "--dest", str(rc_proj), "--brief", "--json"]).stdout)
+                dot_brief = json.loads(_awkit(["brief", "--dest", str(rc_proj), "--json"]).stdout)
                 dot_entry = next(p for p in dot_brief["plugins"] if p["id"] == "dot-skill")
                 self.assertEqual(dot_entry["show_cmd"], "awkit plugin show dot-skill")
                 self.assertEqual(_awkit(["plugin", "show", "dot-skill", "--dest", str(rc_proj)]).returncode, 0)
@@ -1193,7 +1190,7 @@ class GovernanceTests(unittest.TestCase):
             shutil.rmtree(bad_pdir)
 
     def test_sync_plugins_docker_bootstrap_hints(self) -> None:
-        """lint.py --sync-plugins 末尾按当前项目底座链动态输出定制的一行启动命令，并准确区分 5 类宿主机状态。"""
+        """awkit plugin sync 末尾按当前项目底座链动态输出定制的一行启动命令，并准确区分 5 类宿主机状态。"""
         from unittest import mock
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1203,83 +1200,71 @@ class GovernanceTests(unittest.TestCase):
                 _awkit(["init", "--dest", str(proj), "--name", "boot_proj", "--plugins", "report-cn"]).returncode,
                 0,
             )
-            if True:
-                from awkit import lint as lint_mod
+            from awkit import docker_images as di_mod
 
-                def _fake_inspect(present: set[str], err_msg: str = ""):
-                    def _side_effect(cmd, **kwargs):
-                        img = cmd[-1]
-                        if err_msg:
-                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=err_msg)
-                        if img in present:
-                            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
-                        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=f"Error: No such image: {img}")
+            # 1) 双底座全缺 -> awkit docker build base report-cn --dest . && up -d --build
+            with mock.patch.object(di_mod, "is_in_container", return_value=False), mock.patch.object(
+                di_mod.shutil, "which", return_value="docker"
+            ), mock.patch.object(di_mod, "docker_image_exists", return_value=False):
+                b_miss_all = di_mod.inspect_docker_bootstrap(proj)
+            self.assertEqual(b_miss_all["status"], "missing_base_images")
+            self.assertEqual(b_miss_all["missing_images"], ["base", "report-cn"])
+            self.assertEqual(
+                b_miss_all["recommended_command"],
+                "awkit docker build base report-cn --dest . && docker compose -f .docker/compose.yml up -d --build",
+            )
 
-                    return _side_effect
+            # 2) 仅缺 report-cn -> 自动跳过 base
+            with mock.patch.object(di_mod, "is_in_container", return_value=False), mock.patch.object(
+                di_mod.shutil, "which", return_value="docker"
+            ), mock.patch.object(
+                di_mod,
+                "docker_image_exists",
+                side_effect=lambda img: img == "common-ai-base:1",
+            ):
+                b_miss_rep = di_mod.inspect_docker_bootstrap(proj)
+            self.assertEqual(b_miss_rep["status"], "missing_base_images")
+            self.assertEqual(b_miss_rep["missing_images"], ["report-cn"])
+            self.assertEqual(
+                b_miss_rep["recommended_command"],
+                "awkit docker build report-cn --dest . && docker compose -f .docker/compose.yml up -d --build",
+            )
 
-                # 1) 双底座全缺 -> awkit docker build-image base report-cn --dest . && up -d --build
-                with mock.patch.object(lint_mod, "is_in_container", return_value=False), mock.patch.object(
-                    lint_mod.shutil, "which", return_value="docker"
-                ), mock.patch.object(lint_mod, "docker_image_exists", return_value=False):
-                    b_miss_all = lint_mod._inspect_docker_bootstrap(proj)
-                self.assertEqual(b_miss_all["status"], "missing_base_images")
-                self.assertEqual(b_miss_all["missing_images"], ["base", "report-cn"])
-                self.assertEqual(
-                    b_miss_all["recommended_command"],
-                    "awkit docker build-image base report-cn --dest . && docker compose -f .docker/compose.yml up -d --build",
-                )
+            # 3) 最终底座已存在 -> 直接 up -d --build
+            with mock.patch.object(di_mod, "is_in_container", return_value=False), mock.patch.object(
+                di_mod.shutil, "which", return_value="docker"
+            ), mock.patch.object(di_mod, "docker_image_exists", return_value=True):
+                b_ready = di_mod.inspect_docker_bootstrap(proj)
+            self.assertEqual(b_ready["status"], "ready")
+            self.assertEqual(b_ready["missing_images"], [])
+            self.assertEqual(b_ready["recommended_command"], "docker compose -f .docker/compose.yml up -d --build")
 
-                # 2) 仅缺 report-cn -> 自动跳过 base
-                with mock.patch.object(lint_mod, "is_in_container", return_value=False), mock.patch.object(
-                    lint_mod.shutil, "which", return_value="docker"
-                ), mock.patch.object(
-                    lint_mod,
-                    "docker_image_exists",
-                    side_effect=lambda img: img == "common-ai-base:1",
-                ):
-                    b_miss_rep = lint_mod._inspect_docker_bootstrap(proj)
-                self.assertEqual(b_miss_rep["status"], "missing_base_images")
-                self.assertEqual(b_miss_rep["missing_images"], ["report-cn"])
-                self.assertEqual(
-                    b_miss_rep["recommended_command"],
-                    "awkit docker build-image report-cn --dest . && docker compose -f .docker/compose.yml up -d --build",
-                )
+            # 4) Docker 守护进程不可连接 -> 明确区分 docker_unavailable，不误报缺镜像
+            with mock.patch.object(di_mod, "is_in_container", return_value=False), mock.patch.object(
+                di_mod.shutil, "which", return_value="docker"
+            ), mock.patch.object(di_mod, "docker_image_exists", return_value=None):
+                b_unavail = di_mod.inspect_docker_bootstrap(proj)
+            self.assertEqual(b_unavail["status"], "docker_unavailable")
 
-                # 3) 最终底座已存在 -> 直接 up -d --build
-                with mock.patch.object(lint_mod, "is_in_container", return_value=False), mock.patch.object(
-                    lint_mod.shutil, "which", return_value="docker"
-                ), mock.patch.object(lint_mod, "docker_image_exists", return_value=True):
-                    b_ready = lint_mod._inspect_docker_bootstrap(proj)
-                self.assertEqual(b_ready["status"], "ready")
-                self.assertEqual(b_ready["missing_images"], [])
-                self.assertEqual(b_ready["recommended_command"], "docker compose -f .docker/compose.yml up -d --build")
+            # 5) 未安装 docker CLI
+            with mock.patch.object(di_mod.shutil, "which", return_value=None):
+                b_nocli = di_mod.inspect_docker_bootstrap(proj)
+            self.assertEqual(b_nocli["status"], "docker_cli_unavailable")
 
-                # 4) Docker 守护进程不可连接 -> 明确区分 docker_unavailable，不误报缺镜像
-                with mock.patch.object(lint_mod, "is_in_container", return_value=False), mock.patch.object(
-                    lint_mod.shutil, "which", return_value="docker"
-                ), mock.patch.object(lint_mod, "docker_image_exists", return_value=None):
-                    b_unavail = lint_mod._inspect_docker_bootstrap(proj)
-                self.assertEqual(b_unavail["status"], "docker_unavailable")
+            # 6) DOCKER_TARGET=remote-ssh -> 跳过本机探测
+            env_p = proj / ".docker" / ".env"
+            env_p.write_text(env_p.read_text(encoding="utf-8") + "\nDOCKER_TARGET=remote-ssh\n", encoding="utf-8")
+            b_remote = di_mod.inspect_docker_bootstrap(proj)
+            self.assertEqual(b_remote["status"], "remote")
 
-                # 5) 未安装 docker CLI
-                with mock.patch.object(lint_mod.shutil, "which", return_value=None):
-                    b_nocli = lint_mod._inspect_docker_bootstrap(proj)
-                self.assertEqual(b_nocli["status"], "docker_cli_unavailable")
-
-                # 6) DOCKER_TARGET=remote-ssh -> 跳过本机探测
-                env_p = proj / ".docker" / ".env"
-                env_p.write_text(env_p.read_text(encoding="utf-8") + "\nDOCKER_TARGET=remote-ssh\n", encoding="utf-8")
-                b_remote = lint_mod._inspect_docker_bootstrap(proj)
-                self.assertEqual(b_remote["status"], "remote")
-
-                # 7) --no-docker 项目 -> disabled
-                host_proj = tmp_dir / "host_only_boot"
-                self.assertEqual(
-                    _awkit(["init", "--dest", str(host_proj), "--name", "host_only_boot", "--no-docker"]).returncode,
-                    0,
-                )
-                b_host = lint_mod._inspect_docker_bootstrap(host_proj)
-                self.assertEqual(b_host["status"], "disabled")
+            # 7) --no-docker 项目 -> disabled
+            host_proj = tmp_dir / "host_only_boot"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(host_proj), "--name", "host_only_boot", "--no-docker"]).returncode,
+                0,
+            )
+            b_host = di_mod.inspect_docker_bootstrap(host_proj)
+            self.assertEqual(b_host["status"], "disabled")
 
 
 
@@ -1318,11 +1303,11 @@ class GovernanceTests(unittest.TestCase):
             dirty_preview = b_data["git"]["dirty_preview"]
             self.assertTrue(any("中文技术方案.md" in u for u in dirty_preview), msg=dirty_preview)
 
-            self.assertEqual(_awkit(["lint", "--dest", str(proj), "--install-hook"]).returncode, 0)
+            self.assertEqual(_awkit(["hook", "install", "git", "--dest", str(proj)]).returncode, 0)
             hook_txt = (proj / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8")
             self.assertIn(Path(sys.executable).resolve().as_posix(), hook_txt)
 
-    def test_readme_handoff_anchor_and_task_max_lines_governance(self) -> None:
+    def test_readme_handoff_anchor_issues_ledger_and_task_max_lines_governance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "pm_gov_proj"
             self.assertEqual(_awkit(["init", "--dest", str(proj), "--name", "pm_gov_proj", "--plugins", "none"]).returncode, 0)
@@ -1335,7 +1320,41 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue(any("当前进展" in w for w in res1["warnings"]), msg=res1["warnings"])
             rm_p.write_text(orig_rm, encoding="utf-8")
 
-            # 2) docs/dev/tasks/*.md 超过 150 行触发精简下沉提醒
+            # 2) docs/dev/issues.md 按需台账：支持非连续编号（允许清理普通小缺陷）、brief 自动提炼 OPEN 问题，拦截缺失状态/重复编号
+            issues_p = proj / "docs" / "dev" / "issues.md"
+            issues_p.write_text(
+                "# 问题与排障台账\n\n"
+                "## I001 算例 B 步长 1e-4 发散\n"
+                "- **状态**：OPEN（2026-12-19）\n"
+                "- **现象**：t=1.2s 发散。\n\n"
+                "## I003 数据表头对齐修复\n"
+                "- **状态**：RESOLVED（2026-12-19）\n"
+                "- **结论**：统一为 UTF-8。\n",
+                encoding="utf-8",
+            )
+            lint_iss_ok = json.loads(_awkit(["lint", "--dest", str(proj), "--json"]).stdout)
+            self.assertTrue(lint_iss_ok["ok"], msg=lint_iss_ok)
+            self.assertEqual(lint_iss_ok["warnings"], [])
+
+            brief_iss = _awkit(["brief", "--dest", str(proj)])
+            self.assertEqual(brief_iss.returncode, 0)
+            self.assertIn("[未决问题台账 (1)]", brief_iss.stdout)
+            self.assertIn("I001: 算例 B 步长 1e-4 发散", brief_iss.stdout)
+            self.assertNotIn("I003", brief_iss.stdout)
+
+            brief_iss_json = json.loads(_awkit(["brief", "--dest", str(proj), "--json"]).stdout)
+            self.assertEqual(brief_iss_json["issues_ledger"]["open_count"], 1)
+            self.assertEqual(brief_iss_json["issues_ledger"]["resolved_count"], 1)
+
+            issues_p.write_text("# 问题台账\n\n## 缺少编号标题\n- **状态**：OPEN\n\n## I002 缺状态\n仅描述现象\n", encoding="utf-8")
+            lint_iss_bad = _awkit(["lint", "--dest", str(proj), "--json"])
+            self.assertEqual(lint_iss_bad.returncode, 1)
+            bad_issues_list = json.loads(lint_iss_bad.stdout)["issues"]
+            self.assertTrue(any("## IXXX" in x for x in bad_issues_list), msg=bad_issues_list)
+            self.assertTrue(any("I002" in x and "状态" in x for x in bad_issues_list), msg=bad_issues_list)
+            issues_p.unlink()
+
+            # 3) docs/dev/tasks/*.md 超过 150 行触发精简下沉提醒
             long_task = proj / "docs" / "dev" / "tasks" / "big_stage.md"
             long_task.parent.mkdir(parents=True, exist_ok=True)
             long_task.write_text("# 大阶段\n\n- [ ] 待办\n" + ("\n".join(f"说明 {i}" for i in range(160))) + "\n", encoding="utf-8")

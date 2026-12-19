@@ -26,7 +26,7 @@ description: "远程 Linux 服务器 Docker 原位协作工作流（首选直接
 ```bash
 # 新服务器首次 git clone 后：自动生成 .docker/.env（含 HOST_UID/HOST_GID）
 awkit plugin sync
-awkit docker build-image --dest . && docker compose -f .docker/compose.yml up -d --build
+awkit docker build --dest . && docker compose -f .docker/compose.yml up -d --build
 
 # 底座已就绪后日常启动与执行
 docker compose -f .docker/compose.yml up -d --build

@@ -12,9 +12,9 @@
   "contributions": {
     "tools": [
       {
-        "scenario": "AI 运行时护栏核心规则与客户端按需接线",
+        "scenario": "AI 运行时护栏核心规则调试",
         "script": "scripts/hook_guard.py",
-        "summary": "由底座 awkit hook 调度（亦可独立调试），并提供 install-client 按需生成 claude/cursor 接线配置",
+        "summary": "由底座 awkit hook 统一调度（接线安装请用 awkit hook install git|claude|cursor|all）",
         "usage": "awkit run agent-hooks hook_guard -- --help"
       }
     ],

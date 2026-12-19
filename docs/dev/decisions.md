@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 5 行，编号 `D001` 起。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D043`**（统一 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 工程文档、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`awkit task`/`scan --upgrade` 与子 Agent 单一写口硬隔离）；`D001`–`D035` 为早期演进史。
+> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D044`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 决策/按需 `issues.md` 问题台账/`tasks/`、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`awkit hook install` 统一接线与子 Agent 单一写口硬隔离）；`D001`–`D035` 为早期演进史。
 
 ## D001
 
@@ -258,5 +258,11 @@
 ## D043
 
 - **日期**：2026-12-19
-- **决策**：补齐轻量级项目管理与多 Agent 协作治理闭环：新增 `awkit task list|new|done` 统一阶段任务单骨架与完结清理，在 `check_governance` 增加 `README.md`「当前进展」交接锚点、`docs/dev/tasks/` 行数及自举清单同步门禁；在 `agent-hooks` 落地 `AWKIT_AGENT_ROLE=subagent` 父子单一写口硬隔离、`AWKIT_WRITE_SCOPE` 并发范围锁与 `README.md` 交接章节防误删；在 `B2` 明确按需 `data/`/`results/` 持久结果目录并在 `report-cn` 增加交付文档滞后于 `results/` 的新鲜度提醒；新增 `awkit scan --upgrade [--dry-run]` 跨项目无冲突批量升级、`tests/test_template.py -j/--jobs` 原生并发回归加速及外层 `decisions.md` 生效基线速查与历史替代标注。
+- **决策**：补齐轻量级项目管理与多 Agent 协作治理闭环：新增 `awkit task list|new|done` 统一阶段任务单骨架与完结清理，在 `check_governance` 增加 `README.md`「当前进展」交接锚点、`docs/dev/tasks/` 行数及自举清单同步门禁；在 `agent-hooks` 落地 `AWKIT_AGENT_ROLE=subagent` 父子单一写口硬隔离、`AWKIT_WRITE_SCOPE` 并发范围锁与 `README.md` 交接章节防误删；在 `B2` 明确按需 `data/`/`results/` 持久结果目录并在 `report-cn` 增加交付文档滞后于 `results/` 的新鲜度提醒；新增 `awkit scan --upgrade [--dry-run]` 跨项目无冲突批量升级、`tests/test_template.py -j/--jobs` 原生并发回归加速及外层 `decisions.md` 生效基线速查与历史替代标注。（`awkit task` 子命令已被 D044 替代）
 - **原因**：在不增加底座文件与上下文开销的前提下，把状态交接、父子 Agent 并行防踩踏、科研数据与报告同步、多项目批管和模板自举防漂移从口头规范升级为可自动核验的工程抓手。
+
+## D044
+
+- **日期**：2026-12-19
+- **决策**：精简合并 `awkit` 命令面并接入按需问题台账：将顶层命令由 13 项收敛为 10 项，裁撤 `check`（统一用 `upgrade --check`）、`tools`（并入 `run --list` 与 `brief` 插件工具提示）和 `task`（回归 `docs/dev/tasks/*.md` 纯 Markdown 直写 + `brief`/`lint` 自动追踪）；清理 `lint` 内残留的 `--brief/--tools/--sync-plugins/--install-hook` 与 `init --list-plugins` 双轨参数，将 `docker` 子命令简化为 `build/list/show`，并将 Git 与 Claude/Cursor 钩子接线统一收拢至 `awkit hook install|uninstall`；在模板规范中引入按需 `docs/dev/issues.md` 问题与排障台账（`## I001` + `OPEN/RESOLVED`），联动 `brief` 未决问题快照、`check_governance` 格式/容量校验与 `subagent` 写口保护。
+- **原因**：坚守“结构化记录归 Markdown 直写、确定性校验与聚合归 CLI”的分界原则，彻底消除历史双轨入口与命令概念重叠，同时在不新增空文件和子命令的前提下补齐跨会话问题与排障留痕闭环。

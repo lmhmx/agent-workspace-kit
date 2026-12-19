@@ -725,7 +725,7 @@ def main(argv: list[str] | None = None) -> int:
             chown_status = "deferred_no_base_image"
             warnings.append(
                 f"本机尚未构建底座镜像，暂未对共享卷 {volume_name} 执行 chown -R {uid}:{gid}；"
-                "请先运行 `awkit docker build-image --dest .` 按提示建完底座镜像后，再重新执行本脚本完成权限修正。"
+                "请先运行 `awkit docker build --dest .` 按提示建完底座镜像后，再重新执行本脚本完成权限修正。"
             )
         else:
             ch_res = subprocess.run(

@@ -4,15 +4,16 @@
 
 用法示例：
     awkit init --dest ../my_proj --name my_proj --plugins sci-compute,report-cn
-    awkit upgrade --dest . --diff
-    awkit check --dest .
+    awkit upgrade --dest . --check --diff
     awkit scan .. --max-depth 4
     awkit doctor --dest .
+    awkit brief
+    awkit lint
     awkit plugin list
     awkit plugin add report-cn --dest .
-    awkit plugin new my-custom --with-check --with-hook --with-docker --install
-    awkit plugin validate ./my-plugin
-    awkit plugin sync --dest .
+    awkit docker build --dest .
+    awkit run --list
+    awkit hook install git
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import common, creator, docker_images, hook_bus, lint, plugin_runtime, tasks, upgrader
+from . import common, creator, docker_images, hook_bus, lint, plugin_runtime, upgrader
 from .common import (
     COMPOSE_REL,
     DOCKER_ENV_REL,
@@ -47,6 +48,7 @@ from .plugins import (
     format_plugins_list,
     inspect_plugins_health,
     install_plugin,
+    list_project_plugin_tools,
     remove_plugin,
     resolve_target_python,
     run_plugin_tool,
@@ -75,37 +77,6 @@ def _cmd_init(argv: list[str]) -> int:
 
 def _cmd_upgrade(argv: list[str]) -> int:
     return upgrader.main(argv, prog="awkit upgrade", default_dest=Path("."), configure_io=False)
-
-
-def _cmd_check(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(
-        prog="awkit check",
-        description="检查派生项目是否与当前模板基线同步（等价于 awkit upgrade --check）",
-    )
-    ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
-    ap.add_argument("--diff", action="store_true", help="同时输出待更新文件的 unified diff")
-    ap.add_argument("--adopt", action="store_true", help="对无受管清单的存量项目执行反推检查")
-    ap.add_argument("--bridges", default="", help="可选：检查追加工具桥接后的同步差异")
-    ap.add_argument("--docker", action="store_true", help="可选：检查为本机项目启用 Docker 容器编排后的同步差异")
-    ap.add_argument("--no-docker", action="store_true", help="可选：检查切换至纯本机无容器模式后的同步差异")
-    ap.add_argument("--devcontainer", action="store_true", help="可选：检查追加 Dev Container 后的同步差异")
-    args = ap.parse_args(argv)
-
-    eff_dest = resolve_default_dest(args.dest)
-    fwd: list[str] = ["--dest", str(eff_dest), "--check"]
-    if args.diff:
-        fwd.append("--diff")
-    if args.adopt:
-        fwd.append("--adopt")
-    if args.bridges:
-        fwd.extend(["--bridges", args.bridges])
-    if args.docker:
-        fwd.append("--docker")
-    if args.no_docker:
-        fwd.append("--no-docker")
-    if args.devcontainer:
-        fwd.append("--devcontainer")
-    return upgrader.main(fwd, prog="awkit check", default_dest=Path("."), configure_io=False)
 
 
 def _discover_derived_projects(root: Path, max_depth: int) -> list[Path]:
@@ -411,7 +382,7 @@ def _doctor_check_git(dest: Path) -> dict[str, Any]:
             "dirty_count": 0,
             "pre_commit_hook": False,
             "issues": [],
-            "warnings": ["当前目录不是 Git 仓库（建议 git init 并运行 awkit lint --install-hook）"],
+            "warnings": ["当前目录不是 Git 仓库（建议 git init 并运行 awkit hook install git）"],
             "message": "非 Git 仓库",
         }
 
@@ -438,7 +409,7 @@ def _doctor_check_git(dest: Path) -> dict[str, Any]:
 
     warnings: list[str] = []
     if not hook_installed:
-        warnings.append("未安装模板 Git pre-commit 门禁钩子（可执行 `awkit lint --install-hook`）")
+        warnings.append("未安装模板 Git pre-commit 门禁钩子（可执行 `awkit hook install git`）")
 
     status = "ok" if not warnings else "warn"
     hook_label = "pre-commit=已安装" if hook_installed else "pre-commit=未安装"
@@ -647,12 +618,12 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
                 ):
                     warnings.append(
                         f"本机基础镜像 {spec.image} 内预装的 awkit (v{img_ver}) 低于宿主机版本 (v{host_ver})"
-                        f"（建议运行 `awkit docker build-image {spec.name} --rebuild` 同步容器内 /opt/awkit）"
+                        f"（建议运行 `awkit docker build {spec.name} --rebuild` 同步容器内 /opt/awkit）"
                     )
         if missing_images:
             targets = " ".join(missing_images)
             warnings.append(
-                f"本机尚未构建项目所需共享基础镜像 ({', '.join(missing_images)})（请在宿主机执行 `awkit docker build-image {targets} --dest .`）"
+                f"本机尚未构建项目所需共享基础镜像 ({', '.join(missing_images)})（请在宿主机执行 `awkit docker build {targets} --dest .`）"
             )
 
     status = "fail" if issues else ("warn" if warnings else "ok")
@@ -995,11 +966,11 @@ def _cmd_plugin_add(argv: list[str]) -> int:
             print("[INFO] 容器生效下一步:")
             step = 1
             if missing:
-                print(f"  {step}) 构建所需基础镜像（仅本机首次需要）: awkit docker build-image {' '.join(missing)} --dest .")
+                print(f"  {step}) 构建所需基础镜像（仅本机首次需要）: awkit docker build {' '.join(missing)} --dest .")
                 step += 1
             print(f"  {step}) 重建并启动容器: {compose_cmd} up -d --build")
     elif not has_compose:
-        print(f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明或用 `awkit tools` 查看可用工具。")
+        print(f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明或用 `awkit run --list` 查看可用工具。")
     return 0
 
 
@@ -1150,6 +1121,21 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
         print(f"  - 合并日志标签: {', '.join(res['log_tags_added'])}")
     if res.get("docker_env_updated"):
         print(f"  - 同步本机环境配置: {DOCKER_ENV_REL}")
+    bootstrap = res.get("docker_bootstrap")
+    if isinstance(bootstrap, dict):
+        st = bootstrap.get("status", "")
+        rec_cmd = bootstrap.get("recommended_command", "")
+        if st == "ready" and rec_cmd:
+            print(f"[DOCKER] 本机已具备所需基础镜像，可直接启动：\n  {rec_cmd}")
+        elif st == "missing_base_images":
+            missing_str = ", ".join(bootstrap.get("missing_images") or [])
+            print(f"[DOCKER] 本机缺少基础镜像 ({missing_str})，请先在宿主机构建：\n  {rec_cmd}")
+        elif st == "docker_cli_unavailable":
+            print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 .docker/README.md 构建并启动容器。")
+        elif st == "remote":
+            print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
+        elif st == "invalid_image_chain":
+            print(f"[WARN] 基础镜像依赖链配置异常: {bootstrap.get('error', '')}", file=sys.stderr)
     return 0
 
 
@@ -1335,15 +1321,6 @@ def _cmd_brief(argv: list[str]) -> int:
     return lint.run_brief(resolve_default_dest(args.dest), agents=args.agents, as_json=args.json)
 
 
-def _cmd_tools(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="awkit tools", description="输出底座与活跃插件声明的工具总清单")
-    ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
-    ap.add_argument("--agents", default=None, type=Path, help="AGENTS.md 路径")
-    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
-    args = ap.parse_args(argv)
-    return lint.run_tools(resolve_default_dest(args.dest), agents=args.agents, as_json=args.json)
-
-
 def _cmd_lint(argv: list[str]) -> int:
     return lint.main(argv, configure_io=False)
 
@@ -1352,19 +1329,47 @@ def _cmd_hook(argv: list[str]) -> int:
     return hook_bus.main(argv, configure_io=False)
 
 
+def _print_plugin_tools_list(dest: Path, as_json: bool) -> int:
+    info = list_project_plugin_tools(dest)
+    if as_json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return 0 if info["ok"] else 1
+    tools = info["tools"]
+    print(f"=== 活跃插件工具清单 ({len(tools)}) ===")
+    if tools:
+        for t in tools:
+            print(f"  - [{t['plugin']}] {t['scenario']} | `{t['script']}` | {t['summary']} | `{t['usage']}`")
+    else:
+        print("  - （当前未启用含脚本工具的插件；可通过 `awkit plugin list` 查看可用插件）")
+    for pname, errs in sorted(info["plugin_errors"].items()):
+        print(f"  [WARN] 插件 {pname} 校验失败: {'; '.join(errs)}", file=sys.stderr)
+    return 0 if info["ok"] else 1
+
+
 def _cmd_run(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="awkit run", description="按活跃插件（含项目单文件覆盖）运行插件内脚本工具")
-    ap.add_argument("plugin_id", help="插件 ID（如 changelog / report-cn）")
-    ap.add_argument("tool", help="工具脚本名（如 log_tool / tex_to_docx，不含 .py 亦可）")
+    ap = argparse.ArgumentParser(
+        prog="awkit run",
+        description="按活跃插件（含项目单文件覆盖）运行插件内脚本工具，或列出当前可用插件工具（--list）",
+    )
+    ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 changelog / report-cn；省略或传 --list 时列出可用插件工具）")
+    ap.add_argument("tool", nargs="?", help="工具脚本名（如 log_tool / tex_to_docx，不含 .py 亦可）")
+    ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
+    ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     if "--" in argv:
         idx = argv.index("--")
         head = argv[:idx]
         extra = argv[idx + 1 :]
         args = ap.parse_args(head)
+        if args.list or not args.plugin_id:
+            return _print_plugin_tools_list(resolve_default_dest(args.dest), as_json=args.json)
+        if not args.tool:
+            ap.error("运行插件工具时必须同时提供 <plugin_id> 与 <tool>")
         return run_plugin_tool(resolve_default_dest(args.dest), args.plugin_id, args.tool, extra)
 
     dest: Path | None = None
+    list_mode = False
+    as_json = False
     pos: list[str] = []
     extra: list[str] = []
     i = 0
@@ -1373,6 +1378,14 @@ def _cmd_run(argv: list[str]) -> int:
         if len(pos) < 2 and tok in ("-h", "--help"):
             ap.parse_args(["--help"])
             return 0
+        if not extra and tok == "--list":
+            list_mode = True
+            i += 1
+            continue
+        if not extra and tok == "--json" and (list_mode or not pos):
+            as_json = True
+            i += 1
+            continue
         if not extra and tok == "--dest":
             if i + 1 >= len(argv):
                 ap.error("argument --dest: expected one argument")
@@ -1393,8 +1406,10 @@ def _cmd_run(argv: list[str]) -> int:
         extra.extend(argv[i:])
         break
 
+    if list_mode or len(pos) == 0:
+        return _print_plugin_tools_list(resolve_default_dest(dest), as_json=as_json)
     if len(pos) < 2:
-        ap.parse_args(argv)
+        ap.error("运行插件工具时必须同时提供 <plugin_id> 与 <tool>（查看列表请用 `awkit run --list`）")
         return 2
     return run_plugin_tool(resolve_default_dest(dest), pos[0], pos[1], extra)
 
@@ -1402,12 +1417,12 @@ def _cmd_run(argv: list[str]) -> int:
 def _cmd_docker(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit docker",
-        description="管理宿主机共享基础镜像（build-image / list-images / show-image）",
+        description="管理宿主机共享基础镜像（build / list / show）",
     )
     sub = ap.add_subparsers(dest="subcommand", metavar="<subcommand>")
-    sub.add_parser("build-image", add_help=False, help="在宿主机构建共享基础镜像（base / 插件镜像 / --all）")
-    sub.add_parser("list-images", add_help=False, help="列出可构建的共享基础镜像及本机状态")
-    sub.add_parser("show-image", add_help=False, help="输出基础镜像的 Dockerfile 内容")
+    sub.add_parser("build", add_help=False, help="在宿主机构建共享基础镜像（base / 插件镜像 / --all）")
+    sub.add_parser("list", add_help=False, help="列出可构建的共享基础镜像及本机状态")
+    sub.add_parser("show", add_help=False, help="输出基础镜像的 Dockerfile 内容")
 
     if not argv:
         ap.print_help()
@@ -1415,8 +1430,8 @@ def _cmd_docker(argv: list[str]) -> int:
 
     subcmd = argv[0]
     rest = argv[1:]
-    if subcmd == "build-image":
-        bap = argparse.ArgumentParser(prog="awkit docker build-image", description="在宿主机构建共享基础镜像")
+    if subcmd == "build":
+        bap = argparse.ArgumentParser(prog="awkit docker build", description="在宿主机构建共享基础镜像")
         bap.add_argument("targets", nargs="*", help="镜像名（如 base / report-cn；不传则按 --dest 自动推断）")
         bap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         bap.add_argument("--all", action="store_true", help="构建全部已知共享基础镜像")
@@ -1436,14 +1451,14 @@ def _cmd_docker(argv: list[str]) -> int:
             apt_mirror=bargs.apt_mirror,
             pip_index_url=bargs.pip_index_url,
         )
-    if subcmd == "list-images":
-        lap = argparse.ArgumentParser(prog="awkit docker list-images", description="列出共享基础镜像")
+    if subcmd == "list":
+        lap = argparse.ArgumentParser(prog="awkit docker list", description="列出共享基础镜像")
         lap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         lap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
         largs = lap.parse_args(rest)
         return docker_images.cmd_list_images(dest=resolve_default_dest(largs.dest), as_json=largs.json)
-    if subcmd == "show-image":
-        sap = argparse.ArgumentParser(prog="awkit docker show-image", description="查看基础镜像 Dockerfile")
+    if subcmd == "show":
+        sap = argparse.ArgumentParser(prog="awkit docker show", description="查看基础镜像 Dockerfile")
         sap.add_argument("name", nargs="?", default=None, help="镜像名（默认按当前项目活跃插件自动推断，无插件镜像时为 base）")
         sap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         sargs = sap.parse_args(rest)
@@ -1457,40 +1472,38 @@ def _cmd_docker(argv: list[str]) -> int:
 def build_parser() -> argparse.ArgumentParser:
     epilog = (
         "常见场景速查（人类与 AI 通用）：\n"
-        "  1. 开工快照、工具清单与治理体检：\n"
-        "       awkit brief | awkit tools | awkit lint\n"
+        "  1. 开工快照、插件工具与治理体检：\n"
+        "       awkit brief | awkit run --list | awkit lint\n"
         "  2. 新建项目（支持 --plugins / --no-docker / --archive-existing / --build-image）：\n"
         "       awkit init --dest <目录> --name <项目名> --plugins <逗号分隔ID|all|none>\n"
-        "  3. 存量目录接管、升级或同步检查：\n"
-        "       awkit upgrade --dest <目录> --adopt [--docker] | awkit check --dest <目录>\n"
-        "  4. 插件与共享基础镜像管理：\n"
+        "  3. 存量目录接管、基线升级或同步差异检查：\n"
+        "       awkit upgrade --dest <目录> --adopt [--docker] | awkit upgrade --dest <目录> --check [--diff]\n"
+        "  4. 插件、共享基础镜像与钩子接线管理：\n"
         "       awkit plugin list | awkit plugin add <id> | awkit plugin show <id>\n"
-        "       awkit docker list-images | awkit docker build-image --dest .\n"
+        "       awkit docker list | awkit docker build --dest .\n"
+        "       awkit hook install git | awkit hook install claude|cursor|all\n"
         "       awkit run <plugin_id> <tool> [args...]\n"
         "\n"
         "提示：各子命令均支持 --help。"
     )
     ap = argparse.ArgumentParser(
         prog="awkit",
-        description="Agent Workspace Kit 统一短命令 CLI（初始化、升级、开工快照、质检、插件、Docker 镜像与钩子总控）",
+        description="Agent Workspace Kit 统一短命令 CLI（10 项核心命令：初始化、升级、开工快照、质检、插件、镜像与钩子）",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("-V", "--version", action="store_true", help="显示当前模板基线版本与提交号")
     sub = ap.add_subparsers(dest="command", metavar="<command>")
     sub.add_parser("init", add_help=False, help="派生新业务项目（支持 --plugins / --no-docker / --archive-existing）")
-    sub.add_parser("upgrade", add_help=False, help="升级派生项目模板基线、接管存量目录（--adopt）或切换 Docker/本机模式（--docker/--no-docker）")
-    sub.add_parser("check", add_help=False, help="检查项目与模板基线同步状态（默认自动定位项目根）")
-    sub.add_parser("scan", add_help=False, help="递归扫描目录下的派生项目并汇总同步状态")
+    sub.add_parser("upgrade", add_help=False, help="升级派生项目模板基线、检查差异（--check）、接管存量目录（--adopt）或切换 Docker/本机模式")
+    sub.add_parser("scan", add_help=False, help="递归扫描目录下的派生项目并汇总同步状态（支持 --upgrade 批量安全升级）")
     sub.add_parser("doctor", add_help=False, help="综合项目健康检查（清单/插件/治理/Git/Docker/.docker/.env）")
-    sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（进展、插件、任务、Git、容器）")
-    sub.add_parser("lint", add_help=False, help="运行项目治理与插件质检模块")
-    sub.add_parser("tools", add_help=False, help="输出底座与活跃插件声明的工具总清单")
-    sub.add_parser("task", add_help=False, help="阶段任务清单管理（list / new / done，位于 docs/dev/tasks/，做完即删）")
+    sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（进展、聚焦、未决问题、任务、插件、Git、容器）")
+    sub.add_parser("lint", add_help=False, help="运行项目治理与插件交付物质检模块（纯只读门禁）")
     sub.add_parser("plugin", add_help=False, help="插件管理（list / add / remove / show / export / deps / new / validate / sync）")
-    sub.add_parser("docker", add_help=False, help="宿主机共享基础镜像管理（build-image / list-images / show-image）")
-    sub.add_parser("run", add_help=False, help="运行活跃插件工具脚本（awkit run <plugin> <tool> ...）")
-    sub.add_parser("hook", add_help=False, help="插件运行时钩子分发总线")
+    sub.add_parser("docker", add_help=False, help="宿主机共享基础镜像管理（build / list / show）")
+    sub.add_parser("run", add_help=False, help="运行或列出活跃插件工具脚本（awkit run <plugin> <tool> ... | awkit run --list）")
+    sub.add_parser("hook", add_help=False, help="运行时钩子分发与安装（session-start/pre-edit/pre-bash/stop | install/uninstall）")
     return ap
 
 
@@ -1505,13 +1518,10 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "init": _cmd_init,
         "upgrade": _cmd_upgrade,
-        "check": _cmd_check,
         "scan": _cmd_scan,
         "doctor": _cmd_doctor,
         "brief": _cmd_brief,
         "lint": _cmd_lint,
-        "tools": _cmd_tools,
-        "task": tasks.cmd_task,
         "plugin": _cmd_plugin,
         "docker": _cmd_docker,
         "run": _cmd_run,

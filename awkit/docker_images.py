@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import common, plugin_runtime
-from .common import DOCKER_BASE_DIR, is_in_container, read_docker_env
+from .common import COMPOSE_REL, DOCKER_BASE_DIR, is_in_container, read_docker_env
 
 
 @dataclass(frozen=True)
@@ -342,7 +342,7 @@ def cmd_build_image(
     pip_index_url: str | None = None,
 ) -> int:
     if is_in_container():
-        print("[FAIL] 检测到当前位于容器内，共享基础镜像请在宿主机执行 `awkit docker build-image`。")
+        print("[FAIL] 检测到当前位于容器内，共享基础镜像请在宿主机执行 `awkit docker build`。")
         return 1
 
     dest_res = dest.resolve()
@@ -479,3 +479,57 @@ def cmd_show_image(*, dest: Path, name: str | None = None) -> int:
     print(f"# {spec.name} -> {spec.image} ({spec.dockerfile})")
     print(spec.dockerfile.read_text(encoding="utf-8-sig"), end="")
     return 0
+
+
+def inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict[str, Any]:
+    """探测宿主机 Docker 与项目所需基础镜像状态，返回定制的一行启动指令。"""
+    if not (root / COMPOSE_REL).is_file():
+        return {"status": "disabled", "mode": "host", "missing_images": [], "recommended_command": ""}
+    if is_in_container():
+        return {"status": "in_container", "mode": "container", "missing_images": [], "recommended_command": ""}
+    docker_env = read_docker_env(root)
+    if (docker_env.get("DOCKER_TARGET") or "local").strip().lower() == "remote-ssh":
+        return {"status": "remote", "mode": "remote-ssh", "missing_images": [], "recommended_command": ""}
+
+    registry = collect_base_images(root)
+    try:
+        required = required_images_for_project(root, registry)
+    except ValueError as exc:
+        return {
+            "status": "invalid_image_chain",
+            "mode": "local",
+            "missing_images": [],
+            "error": str(exc),
+            "recommended_command": "",
+        }
+    up_cmd = f"docker compose -f {COMPOSE_REL} up -d --build"
+    if not shutil.which("docker"):
+        build_cmd = f"awkit docker build --dest {root}"
+        return {
+            "status": "docker_cli_unavailable",
+            "mode": "local",
+            "missing_images": [spec.name for spec in required],
+            "recommended_command": f"{build_cmd} && {up_cmd}" if required else up_cmd,
+        }
+
+    missing: list[str] = []
+    for spec in required:
+        exists = docker_image_exists(spec.image)
+        if exists is None:
+            return {
+                "status": "docker_unavailable",
+                "mode": "local",
+                "missing_images": [],
+                "recommended_command": f"awkit docker build --dest . && {up_cmd}",
+            }
+        if not exists:
+            missing.append(spec.name)
+    if missing:
+        targets = " ".join(missing)
+        return {
+            "status": "missing_base_images",
+            "mode": "local",
+            "missing_images": missing,
+            "recommended_command": f"awkit docker build {targets} --dest . && {up_cmd}",
+        }
+    return {"status": "ready", "mode": "local", "missing_images": [], "recommended_command": up_cmd}

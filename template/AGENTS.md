@@ -19,7 +19,7 @@
 ## A2. 运行环境与常用命令
 - **运行环境**：项目所需软件见 [README.md](README.md)；如使用容器，启停方式见 `.docker/README.md`。
 - **常用命令**：
-  - 状态快照与门禁：`awkit brief` | `awkit tools` | `awkit lint --only governance`
+  - 状态快照、插件工具与门禁：`awkit brief` | `awkit run --list` | `awkit lint --only governance`
   - 插件同步：`awkit plugin sync`
   - 业务运行与测试：`python src/<script>.py`（按项目实际补充测试与构建命令）
 
@@ -56,7 +56,7 @@
 |---|---|---|
 | 项目门面与规划 | `README.md` | 项目概况、当前进展、未来规划与当前任务（人 & AI 共读；概况与规划由人类主导） |
 | 正式代码、数据与文档 | `src/`、`docs/`（按需建 `data/`、`results/`） | 正式源码、正式文档与按需建立的持久实验数据/计算基准结果（大体积原始数据入 `.gitignore`） |
-| 工程元文档与阶段任务 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、长期开发规范、参考摘要与按需阶段任务（`docs/dev/tasks/`，完成后删除） |
+| 工程元文档、问题与任务 | `docs/dev/` | `decisions.md`（ADR，追加式每条 ≤ 5 行，`D001`…）、按需 `issues.md`（问题与排障台账，`I001`…，标注 `OPEN/RESOLVED`）、长期规范与按需阶段任务（`docs/dev/tasks/`，完成后删除） |
 | 可选扩展插件 | `.awkit/plugins/<id>/` | 内置插件由 `awkit` 提供（在 `.awkit/config.json` 启用）；自定义插件或单文件覆写按需存于此目录。通过 `awkit brief` 查看摘要，命中时运行 `awkit plugin show <id>` 按需阅读 |
 | 临时输出 / 草稿 | `.awkit/tmp/` | 运行中间产物与草稿（已 `.gitignore`，可随时清空） |
 | 容器编排与环境 | `.docker/` | 可选容器环境配置与说明，🔒 变更前须征得同意 |
@@ -80,15 +80,16 @@
 `README.md`（项目现状与规划）、本文件（AI 规范）、`docs/dev/`（决策、规范与阶段任务）与 `.awkit/`（工具配置与插件声明）共同构成跨工具共享记忆。
 
 ### 父 AI 与子 Agent 汇聚规范（对外单一出口）
-- 无论父 AI 内部派发多少子 Agent，治理写口对外唯一；子 Agent 严禁改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md` 或 `.awkit/`，仅返回改动清单、验证输出与建议决策，由父 AI 统一验收与更新。
+- 无论父 AI 内部派发多少子 Agent，治理写口对外唯一；子 Agent 严禁改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md`、`docs/dev/issues.md` 或 `.awkit/`，仅返回改动清单、验证输出与建议记录，由父 AI 统一验收与更新。
 
 ### 常规开工、收工与文档自维护
-- **开工**：新会话或切换任务阶段时先读 `README.md`（了解项目概况、当前进展与聚焦任务）与本文件，并运行 `awkit brief`；按需通过 `awkit plugin show <id>` 或 `awkit tools` 查阅插件与工具。
+- **开工**：新会话或切换任务阶段时先读 `README.md`（了解项目概况、当前进展与聚焦任务）与本文件，并运行 `awkit brief`；按需通过 `awkit plugin show <id>` 或 `awkit run --list` 查阅插件与工具。
 - **收工（按粒度触发）**：产生实质变更或阶段推进时，**覆盖更新 `README.md` 的「当前进展」**（当前阶段、最近完成与验证结论、当前有效交付件、阻塞/待决）；**微小改动**（错别字、注释、纯问答或只读排查等不改变程序行为与交付产物的操作）无需更新。
 - **`README.md` 写边界**：`README.md` 中的「项目概况」与「未来规划与当前任务」由人类主导，AI 可提建议或按明确指令勾选已完成项，不得擅自改写项目目标、优先级或删除未完成项。
-- **尊重决策与更新时机**：
+- **尊重决策、问题追踪与更新时机**：
   - 不擅自推翻 `docs/dev/decisions.md`（变更须先同意并追加新编号标注“已被 DXXX 替代”）。
-  - 约定/专名红线更新 `A1`，环境/命令变化更新 `A2`，踩坑 ≥ 2 次更新 `A3`，关键决策写入 `decisions.md`。
+  - 跨会话追踪的缺陷、数据/算例异常、待拍板疑点与关键排障结论按需记入 `docs/dev/issues.md`（`## I001 标题` + `- **状态**：OPEN | RESOLVED`，并在 `A4` 索引；`README.md` 阻塞项指向对应编号，普通小缺陷解决后可精简或清理）。
+  - 约定/专名红线更新 `A1`，环境/命令变化更新 `A2`，AI 高频操作坑（≥ 2 次）更新 `A3`（根治即删），已拍板决策写入 `decisions.md`。
 - **容量与格式**：
   - 改写优先于追加；`A1`/`A3` 单条 `- 内容（YYYY-MM-DD）` ≤ 120 字；`[U]` 条目 AI 不得删改；仅改 `✏️` 区块。
   - `AGENTS.md` 全文 ≤ 240 行（Part A ≤ 120 行）；已根治的坑与已完结待办收工时主动移除；子目录局部 `**/AGENTS.md` 须 ≤ 80 行且不得重复 `# Part B` / 全局根目录章节。

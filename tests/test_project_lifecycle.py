@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v0.2.0 项目初始化、Plan-Apply 升级/回滚、--adopt、--docker、scan、doctor 与 docker build-image 回归测试。"""
+"""v0.2.0 项目初始化、Plan-Apply 升级/回滚、--adopt、--docker、scan、doctor 与 docker build 回归测试。"""
 from __future__ import annotations
 
 import json
@@ -97,7 +97,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(manifest["enabled_plugins"], [])
             self.assertTrue(manifest["part_b"]["sha256"])
 
-            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
             self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
 
             # 2) --no-docker 本机模式 + changelog
@@ -112,7 +112,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue((host_dest / "docs" / "dev" / "changelog.md").is_file())
             h_manifest = json.loads((host_dest / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
             self.assertFalse(h_manifest["docker"])
-            self.assertEqual(_awkit(["check", "--dest", str(host_dest)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(host_dest), "--check"]).returncode, 0)
             self.assertEqual(_awkit(["doctor", "--dest", str(host_dest)]).returncode, 0)
 
     def test_create_project_archive_existing_and_tags_guard(self) -> None:
@@ -160,7 +160,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             ).replace("小步修改", "本地篡改PartB")
             agents_p.write_text(tampered, encoding="utf-8")
 
-            chk = _awkit(["check", "--dest", str(dest)])
+            chk = _awkit(["upgrade", "--dest", str(dest), "--check"])
             self.assertEqual(chk.returncode, 1)
             self.assertIn("AGENTS.md.part-b.new", chk.stdout)
 
@@ -175,7 +175,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(res_ok.returncode, 0, msg=res_ok.stdout + res_ok.stderr)
             self.assertFalse((dest / "AGENTS.md.part-b.new").exists())
             self.assertIn("- [U] 升级必须保留的用户规则", agents_p.read_text(encoding="utf-8"))
-            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
 
             # --force 强制覆盖 Part B 但仍保留 Part A
             agents_p.write_text(agents_p.read_text(encoding="utf-8").replace("本地篡改PartB", "再次篡改"), encoding="utf-8")
@@ -184,7 +184,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             after_frc = agents_p.read_text(encoding="utf-8")
             self.assertIn("小步修改", after_frc)
             self.assertIn("- [U] 升级必须保留的用户规则", after_frc)
-            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
 
     def test_upgrade_adopt_and_enable_docker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,12 +194,12 @@ class ProjectLifecycleTests(unittest.TestCase):
                 0,
             )
             (dest / ".awkit" / "manifest.json").unlink()
-            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 1)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 1)
 
             adopt_res = _awkit(["upgrade", "--dest", str(dest), "--adopt"])
             self.assertEqual(adopt_res.returncode, 0, msg=adopt_res.stdout + adopt_res.stderr)
             self.assertTrue((dest / ".awkit" / "manifest.json").is_file())
-            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
 
             # 为本机项目启用 Docker 与 Dev Container
             en_res = _awkit(["upgrade", "--dest", str(dest), "--docker", "--devcontainer"])
@@ -207,7 +207,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue((dest / ".docker" / "compose.yml").is_file())
             self.assertTrue((dest / ".docker" / ".env").is_file())
             self.assertTrue((dest / ".devcontainer" / "devcontainer.json").is_file())
-            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
 
     def test_awkit_cli_scan_doctor_docker_images_and_pyproject(self) -> None:
         pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
@@ -233,13 +233,13 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(doc_res.returncode, 0, msg=doc_res.stdout + doc_res.stderr)
             self.assertTrue(json.loads(doc_res.stdout)["ok"])
 
-            imgs_res = _awkit(["docker", "list-images", "--dest", str(p2), "--json"])
+            imgs_res = _awkit(["docker", "list", "--dest", str(p2), "--json"])
             self.assertEqual(imgs_res.returncode, 0, msg=imgs_res.stdout + imgs_res.stderr)
             imgs_data = json.loads(imgs_res.stdout)
             names = {item["name"] for item in imgs_data["images"]}
             self.assertEqual(names, {"base", "report-cn"})
 
-            dry_build = _awkit(["docker", "build-image", "--dest", str(p2), "--dry-run"])
+            dry_build = _awkit(["docker", "build", "--dest", str(p2), "--dry-run"])
             self.assertEqual(dry_build.returncode, 0, msg=dry_build.stdout + dry_build.stderr)
             self.assertIn("docker build", dry_build.stdout)
 
@@ -344,21 +344,21 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(sub_brief.returncode, 0, msg=sub_brief.stdout + sub_brief.stderr)
             self.assertEqual(Path(json.loads(sub_brief.stdout)["root"]).resolve(), proj.resolve())
             self.assertEqual(_awkit(["lint"], cwd=nested_dir).returncode, 0)
-            self.assertEqual(_awkit(["check"], cwd=nested_dir).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--check"], cwd=nested_dir).returncode, 0)
 
             # 3) 对称切换：Docker -> upgrade --no-docker -> upgrade --docker
-            chk_nd = _awkit(["check", "--dest", str(proj), "--no-docker"])
+            chk_nd = _awkit(["upgrade", "--dest", str(proj), "--no-docker", "--check"])
             self.assertEqual(chk_nd.returncode, 1)
             upg_nd = _awkit(["upgrade", "--dest", str(proj), "--no-docker"])
             self.assertEqual(upg_nd.returncode, 0, msg=upg_nd.stdout + upg_nd.stderr)
             self.assertFalse((proj / ".docker").exists())
-            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj), "--check"]).returncode, 0)
             self.assertEqual(_awkit(["lint", "--dest", str(proj)]).returncode, 0)
 
             upg_dk = _awkit(["upgrade", "--dest", str(proj), "--docker"])
             self.assertEqual(upg_dk.returncode, 0, msg=upg_dk.stdout + upg_dk.stderr)
             self.assertTrue((proj / ".docker" / "compose.yml").is_file())
-            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj), "--check"]).returncode, 0)
 
             # 4) upgrader 对损坏的已启用本地插件 fail-closed
             bad_plug = proj / ".awkit" / "plugins" / "broken-local"
@@ -368,7 +368,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             cfg_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
             cfg_obj["enabled_plugins"] = ["report-cn", "broken-local"]
             cfg_p.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            self.assertNotEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+            self.assertNotEqual(_awkit(["upgrade", "--dest", str(proj), "--check"]).returncode, 0)
             cfg_obj["enabled_plugins"] = ["report-cn"]
             cfg_p.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             import shutil
@@ -442,13 +442,13 @@ class ProjectLifecycleTests(unittest.TestCase):
             d_before = m_before["plugins"]["loc-plug"]["digest"]
             chk_fp = proj / ".awkit" / "plugins" / "loc-plug" / "checks" / "check_loc_plug.py"
             chk_fp.write_text(chk_fp.read_text(encoding="utf-8") + "\n# local edit\n", encoding="utf-8")
-            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 1)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj), "--check"]).returncode, 1)
             self.assertEqual(_awkit(["upgrade", "--dest", str(proj)]).returncode, 0)
             m_after = json.loads((proj / ".awkit" / "manifest.json").read_text(encoding="utf-8"))
             self.assertNotEqual(m_after["plugins"]["loc-plug"]["digest"], d_before)
-            self.assertEqual(_awkit(["check", "--dest", str(proj)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(proj), "--check"]).returncode, 0)
 
-            # 3) 断裂的 base_from 在 resolve_docker_bootstrap_plan 显式报错，且 docker list-images / doctor 不抛未捕获异常
+            # 3) 断裂的 base_from 在 resolve_docker_bootstrap_plan 显式报错，且 docker list / doctor 不抛未捕获异常
             self.assertEqual(_awkit(["upgrade", "--dest", str(proj), "--docker"]).returncode, 0)
             bad_img_dir = proj / ".awkit" / "plugins" / "bad-chain"
             (bad_img_dir / "docker").mkdir(parents=True, exist_ok=True)
@@ -478,16 +478,16 @@ class ProjectLifecycleTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 rt.resolve_docker_bootstrap_plan(proj)
-            li_bad = _awkit(["docker", "list-images", "--dest", str(proj), "--json"])
+            li_bad = _awkit(["docker", "list", "--dest", str(proj), "--json"])
             self.assertEqual(li_bad.returncode, 1)
             self.assertIn("missing-parent", json.loads(li_bad.stdout)["error"])
-            sh_bad = _awkit(["docker", "show-image", "--dest", str(proj)])
+            sh_bad = _awkit(["docker", "show", "--dest", str(proj)])
             self.assertEqual(sh_bad.returncode, 1)
             doc_bad = _awkit(["doctor", "--dest", str(proj), "--json"])
             self.assertNotIn("Traceback", doc_bad.stderr)
             self.assertTrue(json.loads(doc_bad.stdout)["checks"]["docker"])
 
-    def test_awkit_task_lifecycle_and_scan_batch_upgrade(self) -> None:
+    def test_cli_consolidation_and_scan_batch_upgrade(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             p_ok = root / "batch_clean"
@@ -495,24 +495,12 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(_awkit(["init", "--dest", str(p_ok), "--name", "batch_clean", "--no-docker"]).returncode, 0)
             self.assertEqual(_awkit(["init", "--dest", str(p_conf), "--name", "batch_conflict", "--no-docker"]).returncode, 0)
 
-            # 1) awkit task new -> list -> done（未勾选完阻断，全勾选后删除并清理空 tasks 目录）
-            t_new = _awkit(["task", "new", "stage1-calib", "--dest", str(p_ok), "--title", "阶段1参数标定", "--json"])
-            self.assertEqual(t_new.returncode, 0, msg=t_new.stdout + t_new.stderr)
-            tfp = p_ok / "docs" / "dev" / "tasks" / "stage1-calib.md"
-            self.assertTrue(tfp.is_file())
-
-            t_list = json.loads(_awkit(["task", "list", "--dest", str(p_ok), "--json"]).stdout)
-            self.assertEqual(t_list["count"], 1)
-            self.assertGreater(t_list["tasks"][0]["open"], 0)
-
-            # 未完成待办时默认拒绝删除
-            self.assertEqual(_awkit(["task", "done", "stage1-calib", "--dest", str(p_ok)]).returncode, 1)
-
-            # 全部勾选为 [x] 后正常完结并清理空目录
-            tfp.write_text(tfp.read_text(encoding="utf-8").replace("- [ ]", "- [x]"), encoding="utf-8")
-            self.assertEqual(_awkit(["task", "done", "stage1-calib", "--dest", str(p_ok)]).returncode, 0)
-            self.assertFalse(tfp.exists())
-            self.assertFalse((p_ok / "docs" / "dev" / "tasks").exists())
+            # 1) 已裁撤的冗余顶层命令（check / tools / task）必须拒绝，无参/带 --list 的 awkit run 输出插件工具清单
+            for dropped in ("check", "tools", "task"):
+                self.assertNotEqual(_awkit([dropped]).returncode, 0, msg=f"{dropped} 应已从顶层命令移除")
+            r_list = _awkit(["run", "--list", "--dest", str(p_ok), "--json"])
+            self.assertEqual(r_list.returncode, 0, msg=r_list.stdout + r_list.stderr)
+            self.assertEqual(json.loads(r_list.stdout)["tools"], [])
 
             # 2) awkit scan --upgrade：自动升级无冲突项目，安全跳过有本地 Part B 冲突的项目
             for p in (p_ok, p_conf):
@@ -532,7 +520,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(apply_scan["batch_summary"]["upgraded"], 1)
             self.assertEqual(apply_scan["batch_summary"]["skipped_conflict"], 1)
             self.assertFalse((p_conf / "AGENTS.md.part-b.new").exists(), "批量升级跳过冲突项目时不得遗留半成品 .new")
-            self.assertEqual(_awkit(["check", "--dest", str(p_ok)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(p_ok), "--check"]).returncode, 0)
 
 
 if __name__ == "__main__":

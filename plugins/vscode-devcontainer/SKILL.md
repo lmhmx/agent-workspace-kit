@@ -55,5 +55,5 @@ awkit run vscode-devcontainer setup_devcontainer -- --check
     "dev.containers.mountWaylandSocket": false
     ```
 - **远程 Linux 服务器（VS Code Remote-SSH + Dev Containers）**：
-  1. 先在远程服务器项目目录依次执行 `awkit plugin sync`、`awkit docker build-image --dest .` 与 `awkit run vscode-devcontainer setup_devcontainer`；
+  1. 先在远程服务器项目目录依次执行 `awkit plugin sync`、`awkit docker build --dest .` 与 `awkit run vscode-devcontainer setup_devcontainer`；
   2. 本机 VS Code 通过 Remote-SSH 打开远程目录后，点击左下角 `><` → **Reopen in Container**。

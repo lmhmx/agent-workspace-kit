@@ -362,7 +362,7 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(rm1.returncode, 0, msg=rm1.stdout + rm1.stderr)
             self.assertTrue(ov_req.is_file(), "默认卸载内置插件应保留用户单文件覆写")
             self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
-            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["upgrade", "--dest", str(dest), "--check"]).returncode, 0)
             rm_force = _awkit(["plugin", "remove", "sci-compute", "--dest", str(dest), "--force"])
             self.assertEqual(rm_force.returncode, 0, msg=rm_force.stdout + rm_force.stderr)
             self.assertFalse(ov_req.exists())
@@ -472,8 +472,14 @@ class PluginsTests(unittest.TestCase):
             r_new = _awkit(["init", "--dest", str(dest), "--name", "test-proj", "--no-docker", "--plugins", "agent-hooks"])
             self.assertEqual(r_new.returncode, 0, msg=r_new.stdout + r_new.stderr)
 
+            # 统一钩子接线：awkit hook install / uninstall claude|cursor
+            self.assertEqual(_awkit(["hook", "install", "claude", "--dest", str(dest)]).returncode, 0)
+            self.assertTrue((dest / ".claude" / "settings.json").is_file())
+            self.assertEqual(_awkit(["hook", "uninstall", "claude", "--dest", str(dest)]).returncode, 0)
+            self.assertFalse((dest / ".claude" / "settings.json").exists())
+
             sub_env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "AWKIT_AGENT_ROLE": "subagent"}
-            for gov_rel in ("README.md", "AGENTS.md", "docs/dev/decisions.md", ".awkit/config.json"):
+            for gov_rel in ("README.md", "AGENTS.md", "docs/dev/decisions.md", "docs/dev/issues.md", ".awkit/config.json"):
                 r_sub = subprocess.run(
                     [sys.executable, "-m", "awkit", "hook", "--root", str(dest), "pre-edit", "--path", gov_rel],
                     cwd=str(REPO_ROOT),

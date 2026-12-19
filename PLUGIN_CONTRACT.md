@@ -104,7 +104,7 @@
    - `awkit lint` 自动扫描活跃插件 `checks/check_*.py`（优先加载 `.awkit/plugins/<id>/` 中的单文件覆写）。
 2. **`tools`**（动态工具索引）
    - 对象数组，每项包含 `scenario`、`script`（插件内存在的文件相对路径）、`summary`、`usage`。
-   - 运行 `awkit tools [--json]` 时与底座工具表动态聚合展示，并通过 `awkit run <plugin> <tool> -- [args...]` 统一调度（注入 `AWKIT_PROJECT_ROOT` 与 `PYTHONPATH`，优先解析单文件覆写）。
+   - 运行 `awkit run --list [--json]`（或 `awkit brief`）时动态聚合展示，并通过 `awkit run <plugin> <tool> -- [args...]` 统一调度（注入 `AWKIT_PROJECT_ROOT` 与 `PYTHONPATH`，优先解析单文件覆写）。
 3. **`hooks`**（底座运行时钩子事件总线）
    - 键取自 `session-start`、`pre-edit`、`pre-bash`、`stop`，值为插件内 Python 脚本相对路径。
    - **独立于 `agent-hooks` 与防自锁设计**：
@@ -124,7 +124,7 @@
      - 若声明 `apt_packages_file`，其规范化相对路径**必须严格为 `"apt-packages.txt"`**（且位于插件根目录）；
      - `awkit plugin sync` 自动汇总写入 `.docker/requirements.txt` 与 `.docker/apt-packages.txt` 的 `# KIT:PLUGINS BEGIN/END` 区块（支持单文件覆写）；`--no-docker` 宿主机项目可通过 `awkit plugin deps [-o requirements.txt | --install]` 汇总或安装已启用插件的 Python 依赖。
    - **声明式共享基础镜像与字体挂载**：
-     - 若插件需要专用重型系统工具链（如 `report-cn` 的 TeX Live / LibreOffice / Pandoc），可声明 `base_image`（如 `"common-ai-report:1"`）、`base_from`（默认 `"base"`）、`base_dockerfile` 与 `base_context`，由宿主机 `awkit docker build-image` 按拓扑顺序统一构建。
+     - 若插件需要专用重型系统工具链（如 `report-cn` 的 TeX Live / LibreOffice / Pandoc），可声明 `base_image`（如 `"common-ai-report:1"`）、`base_from`（默认 `"base"`）、`base_dockerfile` 与 `base_context`，由宿主机 `awkit docker build` 按拓扑顺序统一构建。
      - `awkit plugin sync` 自动更新 `.docker/compose.yml` 中的 `# KIT:BOX-BASE-IMAGE` 与 `# KIT:BOX-VOLUMES` 区块（在 `needs_host_fonts: true` 时挂载宿主机字体，卸载插件时自动回退）。
 5. **`workspace_seeds`**（项目工作区种子文件）
    - 映射 `{"<插件内相对源路径>": "<项目根相对目标路径>"}`。初始化或执行同步时**仅在目标文件不存在时复制**，绝不覆盖用户已定制的文件（例如 `changelog` 将人类视图渲染至 `docs/dev/changelog.md`）。
@@ -247,8 +247,8 @@ cp -r ./secret-guard /path/to/my_proj/.awkit/plugins/secret-guard
 cd /path/to/my_proj
 awkit plugin sync
 
-# 验证懒激活快照、动态工具表、质检与钩子总线
+# 验证懒激活快照、插件工具表、质检与钩子总线
 awkit brief
-awkit tools
+awkit run --list
 awkit lint --only governance,secret_guard
 ```

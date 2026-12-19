@@ -288,7 +288,10 @@ def sync_project_plugins(
                 flat_errs.append(f"{k}: {v}")
     res["errors"] = flat_errs
     if not flat_errs:
+        from . import docker_images
+
         _update_manifest_plugins(dest.resolve())
+        res["docker_bootstrap"] = docker_images.inspect_docker_bootstrap(dest.resolve(), kit_version=eff_ver)
     return res
 
 
@@ -499,6 +502,38 @@ def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool
     dst_fp.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_fp, dst_fp)
     return dst_fp
+
+
+def list_project_plugin_tools(dest: Path) -> dict[str, Any]:
+    """汇总当前项目活跃插件声明的可运行脚本工具清单（供 awkit run --list 使用）。"""
+    dest_res = dest.resolve()
+    kit_ver = _resolve_project_kit_version(dest_res)
+    valid_plugins, plugin_errors = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
+    tools: list[dict[str, Any]] = []
+    for pid, (_, pdata, source) in sorted(valid_plugins.items()):
+        for item in (pdata.get("contributions") or {}).get("tools") or []:
+            rel_script = str(item["script"]).strip().replace("\\", "/")
+            while rel_script.startswith("./"):
+                rel_script = rel_script[2:]
+            tname = Path(rel_script).stem
+            tools.append(
+                {
+                    "plugin": pid,
+                    "source": source,
+                    "tool": tname,
+                    "scenario": str(item["scenario"]),
+                    "script": f"awkit run {pid} {tname}",
+                    "raw_script": rel_script,
+                    "summary": str(item["summary"]),
+                    "usage": str(item["usage"]),
+                }
+            )
+    return {
+        "ok": not plugin_errors,
+        "plugins": sorted(valid_plugins.keys()),
+        "plugin_errors": plugin_errors,
+        "tools": tools,
+    }
 
 
 def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list[str]) -> int:

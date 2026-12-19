@@ -22,7 +22,7 @@ jobs:
       - name: Sanity-check awkit CLI and management-project sync
         run: |
           python -m awkit plugin list
-          python -m awkit check --dest .
+          python -m awkit upgrade --dest . --check
       - name: Lint management and template baselines
         run: |
           python -m awkit lint
@@ -95,26 +95,26 @@ jobs:
                   ".docker/README.md",
               ):
                   assert (demo_docker / rel).is_file(), f"missing bundled file: {rel}"
-              subprocess.run([str(awkit), "check", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_docker), "--check"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "lint", "--dest", str(demo_docker), "--only", "governance"], cwd=demo_docker, check=True)
 
               imgs = json.loads(
                   subprocess.run(
-                      [str(awkit), "docker", "list-images", "--dest", str(demo_docker), "--json"],
+                      [str(awkit), "docker", "list", "--dest", str(demo_docker), "--json"],
                       cwd=tmp, capture_output=True, text=True, encoding="utf-8", check=True,
                   ).stdout
               )
               img_names = {x["name"] for x in imgs["images"]}
               assert {"base", "report-cn"}.issubset(img_names), img_names
-              subprocess.run([str(awkit), "docker", "show-image", "base", "--dest", str(demo_docker)], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "docker", "build-image", "--dest", str(demo_docker), "--dry-run"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "docker", "show", "base", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "docker", "build", "--dest", str(demo_docker), "--dry-run"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "brief", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "tools", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "run", "--list", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "show", "changelog", "--dest", str(demo_docker)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "run", "changelog", "log_tool", "--dest", str(demo_docker), "--", "validate"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "export", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
 
-              # 本机无容器模式：验证 doctor、plugin deps、子目录向上寻根与 Docker 对称切换
+              # 本机无容器模式：验证 doctor、plugin deps、hook install、子目录向上寻根与 Docker 对称切换
               demo_host = tmp_path / "demo_host"
               subprocess.run(
                   [str(awkit), "init", "--dest", str(demo_host), "--name", "demo_host", "--no-docker", "--plugins", "sci-compute,changelog,agent-hooks"],
@@ -122,13 +122,13 @@ jobs:
                   check=True,
               )
               subprocess.run([str(awkit), "plugin", "deps", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "task", "new", "stage1", "--dest", str(demo_host), "--title", "阶段1"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "task", "list", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "task", "done", "stage1", "--dest", str(demo_host), "--force"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "hook", "install", "claude", "--dest", str(demo_host)], cwd=tmp, check=True)
+              assert (demo_host / ".claude" / "settings.json").is_file()
+              subprocess.run([str(awkit), "hook", "uninstall", "claude", "--dest", str(demo_host)], cwd=tmp, check=True)
               (demo_host / "src").mkdir(exist_ok=True)
               subprocess.run([str(awkit), "brief", "--json"], cwd=demo_host / "src", check=True)
               subprocess.run([str(awkit), "doctor", "--dest", str(demo_host)], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "check", "--dest", str(demo_host)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--check"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--docker"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--no-docker"], cwd=tmp, check=True)
 

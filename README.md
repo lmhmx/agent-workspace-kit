@@ -46,7 +46,7 @@ my_proj/
 ├── .gitignore          # 人类维护的 git 规则
 ├── .docker/            # Docker 模式编排（--no-docker 模式不生成；扁平结构）
 ├── .awkit/             # config.json、manifest.json 与 .gitignore 忽略的 tmp/（plugins/ 按需生成）
-├── docs/dev/           # decisions.md、长期开发规范、可选 changelog.md 与按需阶段任务 tasks/
+├── docs/dev/           # decisions.md、按需问题与排障台账 issues.md、长期规范、可选 changelog.md 与按需 tasks/
 └── src/ docs/
 ```
 
@@ -69,7 +69,7 @@ my_proj/
 - **`sci-compute`**：声明式科研 Python 依赖（Docker 模式自动汇总入 `.docker/requirements.txt`，本机模式可通过 `awkit plugin deps --install` 或 `-o requirements.txt` 一键安装/导出）与绘图规范。
 - **`report-cn`**：中文技术报告 / 论文 / Word / PPT / LaTeX 交付与去 AI 化自检插件，内置 `markdown`/`tex`/`docx`/`pptx` 四个按需触发检查器与 6 个排版精修脚本；Docker 模式下自动将统一容器 `box` 切至 `common-ai-report:1` 并挂载宿主机字体。支持 `awkit plugin export report-cn checks/terms/general.json` 进行单文件定制覆写。
 - **`changelog`**：结构化分级变更日志套件（`log_tool.py` + `.awkit/events.jsonl` / `.awkit/log_schema.json` / `.awkit/.gitattributes` 与人类可读视图 `docs/dev/changelog.md`）。
-- **`agent-hooks`**：AI 核心运行时护栏插件（`hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `awkit hook`（共享 `awkit/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `awkit run agent-hooks hook_guard -- install-client claude|cursor|all` 按需生成对应客户端接线配置：
+- **`agent-hooks`**：AI 核心运行时护栏插件（`hook_guard.py`），通过 `contributions.hooks` 挂载至底座通用事件总线 `awkit hook`（共享 `awkit/hook_utils.py` 并注入归一化 `_awkit` 负载）；默认不往项目根目录自动创建 `.claude/` 或 `.cursor/`，仅在需要时通过 `awkit hook install git|claude|cursor|all` 按需安装钩子接线配置：
   - `session-start`：自动注入开工快照；
   - `pre-edit`：阻断改写清单、Part B 🔒、`[U]` 人类规则、`.docker/.env`、受管 🔒 文件与误删 `README.md`「当前进展」，并支持 `AWKIT_AGENT_ROLE=subagent` 父子单一写口与 `AWKIT_WRITE_SCOPE` 并发范围硬隔离；
   - `pre-bash`：阻断高危命令（`git push -f`、`git reset --hard`、`git checkout/restore` 受保护文件、`rm -rf`、受保护写入重定向及经 `docker exec`/`ssh` 透传片段），并在 Docker 模式下阻断宿主机直跑业务 `src/` Python（`--no-docker` 自动放行，其余护栏照常生效）；
@@ -80,28 +80,33 @@ my_proj/
 ### 2. 统一 `awkit` CLI + 单源插件运行时与懒加载路由
 
 - **单源运行时**：插件契约校验、冲突检测、目录摘要与宿主同步逻辑统一收敛至 `awkit/plugin_runtime.py`，由 `awkit lint`、`awkit plugin` 与 `awkit upgrade` 共同复用，零重复实现；严格校验 `contributions.docker.requirements_file == "requirements.txt"` 与 `apt_packages_file == "apt-packages.txt"`。
-- **一键宿主同步与按需阅读**：`awkit plugin sync` 自动同步 `.docker/` 依赖与 compose 受管区块、缺失 `workspace_seeds`、`log_tags` 及 `.docker/.env`，并按本机镜像探测结果输出构建与启动指引（可选 `--skills` 导出 `.agents/skills/<id>/SKILL.md`）。默认通过 `awkit brief` 展示 `[已启用插件 (N)]` 单行路由，命中时执行 `awkit plugin show <id>` 按需阅读。
-- **统一入口与动态工具表**：`awkit brief` 自动识别 `host` / `local` / `remote-ssh` 模式；`awkit tools [--json]` 动态聚合底座与活跃插件工具入口；`awkit run <plugin> <tool>` 统一调度插件脚本（支持项目单文件覆写）；`awkit lint` 自动发现 `awkit/lint_checks/` 与活跃插件 `checks/check_*.py`。
+- **一键宿主同步与按需阅读**：`awkit plugin sync` 自动同步 `.docker/` 依赖与 compose 受管区块、缺失 `workspace_seeds`、`log_tags` 及 `.docker/.env`，并按本机镜像探测结果输出构建与启动指引（可选 `--skills` 导出 `.agents/skills/<id>/SKILL.md`）。默认通过 `awkit brief` 展示 `[已启用插件 (N)]`（含插件提供的脚本工具名），命中时执行 `awkit plugin show <id>` 按需阅读。
+- **10 项正交命令与纯文本协作闭环**：遵循“结构化记录归 Markdown 直写、确定性校验与聚合归 `awkit`”原则，`awkit brief` 自动汇总项目进展、未决问题台账（`docs/dev/issues.md`）、活跃阶段任务（`docs/dev/tasks/*.md`）、插件路由、Git 与容器状态；`awkit run [--list]` 统一查询并调度活跃插件脚本（支持单文件覆写）；`awkit lint` 保持纯只读质量与治理门禁；`awkit hook install/uninstall` 统一收拢 Git `pre-commit` 与 Claude/Cursor 客户端接线。
 
-### 3. 可选 Docker 模式 + 共享基础镜像离线预装 + 四层独立版本
+### 3. 人机协作记录与问题追踪分层（零空文件膨胀）
+
+派生项目通过 4 类职责互不重叠的 Markdown 文档实现跨会话、跨工具清晰留痕：
+- **`README.md`（项目门面与阶段交接）**：「项目概况」与「未来规划与当前任务」由人类主导；「当前进展」由 AI 在阶段收工时覆盖更新（存在未决阻塞时指向 `issues.md` 编号）。
+- **`docs/dev/issues.md`（按需问题与排障台账）**：首次遇到需跨会话追踪的缺陷、数据/算例异常、待人类拍板疑点或关键排障结论时按需创建，采用 `## I001 简短标题` + `- **状态**：OPEN | RESOLVED` 格式；`awkit brief` 自动在开工快照中提示未决 `OPEN` 项，`awkit lint` 自动校验编号唯一性、状态字段、断链与容量（普通小缺陷解决后可精简或清理）。
+- **`docs/dev/decisions.md`（架构与路线决策）**：追加式记录已拍板的长期技术/架构选择（`## D001`…，每条 ≤ 5 行）。
+- **`AGENTS.md` `A3` 与 `docs/dev/tasks/*.md`**：`A3` 仅记 AI 踩坑 ≥ 2 次的高频操作防呆（≤ 8 条，根治即删）；复杂多步拆解按需写入 `docs/dev/tasks/<slug>.md`（做完即删）。
+
+### 4. 可选 Docker 模式 + 共享基础镜像离线预装 + 四层独立版本
 
 - **双模对称切换**：`awkit init` 默认生成扁平 `.docker/` 容器沙箱；追加 `--no-docker` 可派生纯本机独立虚拟环境项目（仅 `--no-docker` 与 `--devcontainer` 互斥）；日后可随时通过 `awkit upgrade --docker` 与 `awkit upgrade --no-docker` 对称切换。
-- **统一单容器 `box` 与宿主机共享基础镜像**：所有 Docker 项目仅运行一个工作容器 `box`，通过顶层 `name:` 隔离容器与镜像名，默认启用 `init: true`、`no-new-privileges:true`、`pids_limit: 2048` 安全基线与可选 `reference/` `:ro` 只读挂载。共享基础镜像（支持多级 `base_from` 链式继承）在宿主机通过 `awkit docker build-image` 统一拓扑构建，构建 `base` 时注入 `awkit.version` 标签并将当前宿主机 `awkit` 自动打包离线安装至 `/opt/awkit`（`awkit doctor` 与 `docker list-images` 自动提示过期镜像）。
+- **统一单容器 `box` 与宿主机共享基础镜像**：所有 Docker 项目仅运行一个工作容器 `box`，通过顶层 `name:` 隔离容器与镜像名，默认启用 `init: true`、`no-new-privileges:true`、`pids_limit: 2048` 安全基线与可选 `reference/` `:ro` 只读挂载。共享基础镜像（支持多级 `base_from` 链式继承）在宿主机通过 `awkit docker build` 统一拓扑构建，构建 `base` 时注入 `awkit.version` 标签并将当前宿主机 `awkit` 自动打包离线安装至 `/opt/awkit`（`awkit doctor` 与 `awkit docker list` 自动提示过期镜像）。
 - **Plan-Apply 纯内存升级引擎**：`.awkit/manifest.json`（`schema_version: 3`）完整记录受管文件哈希、运行模式与活跃插件摘要（`plugins.<id>`）；`awkit/upgrader.py` 通过纯内存模板渲染与 `UpgradePlan` 一次规划（对损坏插件 fail-closed），`--dry-run` / `--diff` / `--check` / `apply_upgrade` 共享消费，内置异常自动回滚、冲突退出码 `2` 与 `--resolve`/`--adopt`。
 - **四层独立版本（单一真源）**：模板整体版本号唯一定义于 [pyproject.toml](pyproject.toml)（`awkit --version` 查询）；各插件独立版本在 `plugins/<id>/plugin.json`；契约/清单使用独立 `schema_version`；Docker 基础镜像采用独立大版本标签 **`:1`**。
 
 ---
 
-## 常用 `awkit` 命令速查
+## 常用 `awkit` 命令速查（10 项核心命令）
 
 ```bash
-# 1. 开工快照、工具清单、阶段任务与治理体检（省略 --dest 时自动从子目录向上定位 .awkit 项目根）
-awkit brief
-awkit tools
-awkit task new stage1-calib --title "阶段1参数标定"             # 按标准验收骨架创建 docs/dev/tasks/ 任务单
-awkit task list                                                # 查看活跃阶段任务进度
-awkit task done stage1-calib                                   # 全部勾选完成后一键完结清理
-awkit lint
+# 1. 项目内日常高频协作三件套（省略 --dest 时自动从子目录向上定位 .awkit 项目根）
+awkit brief                                                    # 开工快照（进展、未决问题、阶段任务、插件路由、Git、容器）
+awkit run --list                                               # 列出当前活跃插件提供的脚本工具（或 awkit run <plugin> <tool>）
+awkit lint                                                     # 收工/提交前纯只读治理与交付物质检
 
 # 2. 插件生命周期、宿主机依赖与单文件覆写管理（支持内置 ID 或本地第三方插件目录）
 awkit plugin list                                              # 查看内置与当前项目已启用插件
@@ -110,26 +115,29 @@ awkit plugin show report-cn                                    # 查看插件完
 awkit plugin export report-cn checks/terms/general.json        # 导出单文件至 .awkit/plugins/ 进行覆写
 awkit plugin deps --dest ./my_host_proj --install              # 汇总/安装已启用插件的 Python 依赖（支持 -o requirements.txt）
 awkit plugin new my-custom-plugin --with-check --with-hook --with-docker
-awkit plugin new my-custom-plugin --dest ./my_proj --with-check --install
 awkit plugin validate ./my-custom-plugin
 awkit plugin sync --dest ./my_proj
 awkit plugin remove report-cn --dest ./my_proj
 awkit run changelog log_tool -- validate                       # 调度插件内置或已覆写工具脚本
 
-# 3. 宿主机共享基础镜像管理
-awkit docker list-images
-awkit docker show-image base
-awkit docker build-image --dest ./my_proj                      # 按项目启用插件自动拓扑构建所需基础镜像
+# 3. 钩子一键安装/卸载（Git pre-commit 与 Claude Code / Cursor 客户端接线）
+awkit hook install git                                         # 安装 Git pre-commit 治理门禁钩子
+awkit hook install claude                                      # 按需生成 .claude/settings.json（亦支持 cursor / all）
+awkit hook uninstall git                                       # 卸载对应钩子配置
 
-# 4. 同步检查、差异预览、安全升级、Docker 双模切换与接管存量项目
-awkit check --dest ./my_proj
-awkit upgrade --dest ./my_proj --diff
+# 4. 宿主机共享基础镜像管理
+awkit docker list
+awkit docker show base
+awkit docker build --dest ./my_proj                            # 按项目启用插件自动拓扑构建所需基础镜像
+
+# 5. 同步差异检查、安全升级、Docker 双模切换与接管存量项目
+awkit upgrade --dest ./my_proj --check --diff                  # 检查与上游模板基线的同步状态并预览差异
 awkit upgrade --dest ./my_proj --resolve
 awkit upgrade --dest ./my_host_proj --docker
 awkit upgrade --dest ./my_proj --no-docker
 awkit upgrade --dest ./legacy_proj --adopt
 
-# 5. 跨目录批量扫描/批量安全升级派生项目与综合健康诊断
+# 6. 跨目录批量扫描/批量安全升级派生项目与综合健康诊断
 awkit scan ./projects --max-depth 4
 awkit scan ./projects --upgrade --dry-run                      # 批量预演/升级所有无本地冲突的 out_of_sync 派生项目
 awkit doctor --dest ./my_proj
@@ -202,7 +210,7 @@ python tests/test_docker_smoke.py -v
 # 2. 检查管理项目与模板项目双基线、自举同步状态及插件列表
 python -m awkit lint
 python -m awkit lint --dest template
-python -m awkit check --dest .
+python -m awkit upgrade --dest . --check
 python -m awkit plugin list
 
 # 若修改了 template/ 或内置插件，一键同步管理项目自举副本
@@ -219,15 +227,15 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 架构重构、全量评估加固与项目管理增强收口（`D036`–`D043`）
-- **最近完成与验证结论**：完成项目管理与多 Agent 协作闭环增强（`D043`：`awkit task list|new|done` 阶段任务骨架与清理、`README.md`「当前进展」锚点与自举清单同步门禁、`AWKIT_AGENT_ROLE=subagent` 父子单一写口与 `AWKIT_WRITE_SCOPE` 硬隔离、`report-cn` 交付文档相对 `results/` 新鲜度提醒、`awkit scan --upgrade` 批量无冲突升级、`test_template.py -j auto` 原生并发加速及 `decisions.md` 生效基线速查），全套标准库回归测试与管理/模板双基线 `lint` / `check` / `doctor` 零问题零告警通过。
-- **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
+- **当前阶段**：`v0.2.0` 架构重构、CLI 精简合并与问题追踪闭环收口（`D036`–`D044`）
+- **最近完成与验证结论**：完成 `awkit` 命令面精简合并与问题追踪台账接入（`D044`：顶层命令由 13 项收敛为 10 项，裁撤 `check`/`tools`/`task` 并入 `upgrade --check`、`run --list` 与纯 Markdown `tasks/*.md` 约定；清理 `lint` 历史双轨参数并将钩子接线统一收拢至 `awkit hook install/uninstall`，`docker` 子命令简化为 `build/list/show`；新增按需 `docs/dev/issues.md` 问题与排障台账约定并联动 `brief` 未决快照、`lint` 格式校验与子 Agent 写口保护），全套标准库回归测试与双基线 `lint` / `upgrade --check` / `doctor` 零问题零告警通过。
+- **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与精简后的 10 命令 `awkit` CLI。
 - **阻塞 / 待决**：无阻塞，待发布 `v0.2.0`。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固与项目管理增强（`D036`–`D043`）
+- [x] 完成 `v0.2.0` 核心架构重构、全面评估加固、CLI 精简与问题台账闭环（`D036`–`D044`）
 - [ ] 提交代码并打标签发布 `v0.2.0`
 
 ### 后续规划

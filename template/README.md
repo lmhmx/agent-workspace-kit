@@ -31,10 +31,10 @@
 
 ## 目录结构
 - `src/`：正式源码（按需可建 `data/`、`results/` 存放持久实验数据与计算基准结果）
-- `docs/`：正式文档（报告、开发文档、说明文档；`docs/dev/` 存放关键决策、长期开发规范与按需阶段任务）
+- `docs/`：正式文档（报告、开发文档、说明文档；`docs/dev/` 存放关键决策 `decisions.md`、按需问题与排障台账 `issues.md`、长期开发规范及按需阶段任务 `tasks/`）
 - `AGENTS.md`：AI 协作规范与本项目操作约定
 - `.awkit/`：工作区工具配置（`config.json`、`manifest.json`，及不入库的 `tmp/`；自定义插件或单文件覆写按需存于 `.awkit/plugins/`，内置插件由 `awkit` 提供）
 - `.docker/`：可选的容器环境配置
 
 ---
-> **AI 协作与工具**：AI 执行规范见 [AGENTS.md](AGENTS.md)；常用命令与插件管理运行 `awkit --help` 或 `awkit tools`。
+> **AI 协作与工具**：AI 执行规范见 [AGENTS.md](AGENTS.md)；常用命令与插件工具运行 `awkit --help` 或 `awkit run --list`。

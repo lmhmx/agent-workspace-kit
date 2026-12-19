@@ -5,7 +5,7 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 
 # 中文技术报告与演示文稿交付工作流（report-cn）
 
-撰写、润色、转换或核验任何对外技术报告、学术论文、图表文案及汇报 PPT 前，按以下流程执行；全部可用脚本与命令可通过 `awkit tools` 动态查询。
+撰写、润色、转换或核验任何对外技术报告、学术论文、图表文案及汇报 PPT 前，按以下流程执行；全部可用脚本与命令可通过 `awkit run --list` 动态查询。
 
 ## 1. 先读写作与去 AI 化规范
 - 必读插件内置规范 [技术报告写作与自检规范](./specs/specification-技术报告写作与自检规范.md)（或项目种子副本 `docs/dev/技术报告写作与自检规范.md`）；第 7 章专有口径以项目副本与 `.awkit/config.json` 为准。
@@ -16,7 +16,7 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 - **Docker 模式（默认）**：
   - 启用本插件后，`awkit plugin sync` 会自动将项目唯一主容器 `box` 切换至排版基础镜像（`common-ai-report:1`，内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖），同时挂载宿主机字体：
     ```bash
-    awkit docker build-image report-cn --dest .
+    awkit docker build report-cn --dest .
     docker compose -f .docker/compose.yml up -d --build
     ```
 - **本机无容器模式（`--no-docker`）**：

@@ -850,7 +850,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
     elif plan.enable_docker_now:
         print(
             f"[INFO] 已启用 Docker 容器编排（{COMPOSE_REL}）；后续可执行：\n"
-            f"  awkit docker build-image --dest . && docker compose -f {COMPOSE_REL} up -d --build"
+            f"  awkit docker build --dest . && docker compose -f {COMPOSE_REL} up -d --build"
         )
     elif plan.use_docker and not is_in_container():
         updated_rels = {rel for rel, mode in plan.file_plans if mode in ("copy", "overwrite")}
@@ -858,7 +858,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             print(
                 f"[INFO] 模板版本已更新 (v{plan.old_kit_version} -> v{plan.tpl_version})；"
                 "如需更新容器内底座环境，请在宿主机执行：\n"
-                f"  awkit docker build-image --dest . --rebuild && docker compose -f {COMPOSE_REL} up -d --build"
+                f"  awkit docker build --dest . --rebuild && docker compose -f {COMPOSE_REL} up -d --build"
             )
         elif COMPOSE_REL in updated_rels:
             print(

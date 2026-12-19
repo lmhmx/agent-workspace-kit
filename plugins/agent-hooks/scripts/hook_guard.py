@@ -74,10 +74,6 @@ CORE_MANAGED_PROTECTED: frozenset[str] = frozenset({
     ".docker/README.md",
 })
 ALWAYS_PROTECTED_PLUGINS: frozenset[str] = frozenset({"agent-hooks", "remote-docker"})
-CLIENT_HOOK_TEMPLATES: dict[str, tuple[str, str]] = {
-    "claude": ("claude-settings.json", ".claude/settings.json"),
-    "cursor": ("cursor-hooks.json", ".cursor/hooks.json"),
-}
 
 PYTHON_BIN_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$")
 PY_LAUNCHER_VER_RE = re.compile(r"^-\d+(?:\.\d+)?(?:-\d+)?$")
@@ -251,7 +247,7 @@ def _check_protected_edit_path(root: Path, rel: str) -> str | None:
         path_eq(rel, hp)
         for hp in (".claude/settings.json", ".claude/settings.local.json", ".cursor/hooks.json", ".vscode/tasks.json")
     ):
-        return f"安全护栏自保护阻断直接修改客户端钩子或自动任务配置 {rel}（需由人类维护或通过 install-client 显式管理）。"
+        return f"安全护栏自保护阻断直接修改客户端钩子或自动任务配置 {rel}（需由人类维护或通过 `awkit hook install` 显式管理）。"
     if any(path_eq(rel, bp) for bp in ("CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md")):
         return f"安全护栏阻断直接修改工具桥接入口文件 {rel}（桥接文件由 awkit 生成并仅指向 AGENTS.md，禁止注入额外指令）。"
 
@@ -263,6 +259,7 @@ def _check_protected_edit_path(root: Path, rel: str) -> str | None:
             or _is_agents_root_path(rel)
             or norm_rel.endswith("/agents.md")
             or path_eq(rel, "docs/dev/decisions.md")
+            or path_eq(rel, "docs/dev/issues.md")
             or path_eq(rel, "docs/dev/changelog.md")
             or (not is_tmp and (norm_rel == ".awkit" or norm_rel.startswith(".awkit/")))
         )
@@ -1205,28 +1202,6 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     return EXIT_ALLOW
 
 
-def _cmd_install_client(args: argparse.Namespace) -> int:
-    root = resolve_project_root(args.root, None, Path(__file__))
-    seed_dir = Path(__file__).resolve().parent.parent / "seed"
-    targets = list(CLIENT_HOOK_TEMPLATES.keys()) if args.client == "all" else [args.client]
-
-    for client_name in targets:
-        src_name, dst_rel = CLIENT_HOOK_TEMPLATES[client_name]
-        src_fp = seed_dir / src_name
-        if not src_fp.is_file():
-            print(f"[FAIL] 缺少内置客户端接线模板: {src_fp}", file=sys.stderr)
-            return 1
-        dst_fp = root / Path(*dst_rel.split("/"))
-        if dst_fp.exists() and not args.force:
-            print(f"[SKIP] {dst_rel} 已存在，保留既有配置（如需覆盖请追加 --force）。")
-            continue
-        dst_fp.parent.mkdir(parents=True, exist_ok=True)
-        content = src_fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-        dst_fp.write_text(content, encoding="utf-8", newline="\n")
-        print(f"[OK] 已生成 {client_name} 客户端钩子接线配置: {dst_rel}")
-    return EXIT_ALLOW
-
-
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
@@ -1260,12 +1235,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_stop.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
     p_stop.add_argument("--format", choices=fmt_choices, default="auto", help="输出格式（默认 auto 自动识别）")
     p_stop.set_defaults(func=_cmd_stop)
-
-    p_inst = sub.add_parser("install-client", help="按需为指定 AI 客户端（claude / cursor / all）生成本地钩子接线配置")
-    p_inst.add_argument("client", choices=("claude", "cursor", "all"), help="目标客户端名称")
-    p_inst.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
-    p_inst.add_argument("--force", action="store_true", help="目标配置文件已存在时强制覆盖")
-    p_inst.set_defaults(func=_cmd_install_client)
 
     return ap
 

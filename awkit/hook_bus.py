@@ -326,6 +326,249 @@ def _dispatch_advisory(event: str, args: argparse.Namespace) -> int:
     return EXIT_ALLOW
 
 
+HOOK_BEGIN = "# >>> KIT:PRE-COMMIT BEGIN >>>"
+HOOK_END = "# <<< KIT:PRE-COMMIT END <<<"
+CLIENT_HOOK_TEMPLATES: dict[str, tuple[str, str]] = {
+    "claude": ("claude-settings.json", ".claude/settings.json"),
+    "cursor": ("cursor-hooks.json", ".cursor/hooks.json"),
+}
+
+
+def _build_hook_snippet() -> str:
+    cur_py = Path(sys.executable).resolve().as_posix().replace('"', '')
+    py_cands = f'"{cur_py}" python3 python py' if cur_py else "python3 python py"
+    return f"""{HOOK_BEGIN}
+if command -v awkit >/dev/null 2>&1; then
+  awkit lint --only governance --dest . || exit 1
+else
+  PY_BIN=""
+  for _kit_cand in {py_cands}; do
+    if ( [ -x "$_kit_cand" ] || command -v "$_kit_cand" >/dev/null 2>&1 ) && "$_kit_cand" -c "import awkit" >/dev/null 2>&1; then
+      PY_BIN="$_kit_cand"
+      break
+    fi
+  done
+  if [ -z "$PY_BIN" ]; then
+    echo "[FAIL] pre-commit 门禁未找到 awkit CLI 或可用 Python 环境" >&2
+    exit 1
+  fi
+  "$PY_BIN" -m awkit lint --only governance --dest . || exit 1
+fi
+{HOOK_END}"""
+
+
+def _resolve_hooks_dir(root: Path) -> Path | None:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--git-path", "hooks"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    p = Path(res.stdout.strip())
+    return p if p.is_absolute() else (root / p).resolve()
+
+
+def _is_posix_shell_shebang(first_line: str) -> bool:
+    import re as _re
+
+    posix_shells = {"sh", "bash", "dash", "zsh", "ash", "ksh"}
+    body = first_line[2:].strip()
+    if not body:
+        return False
+    parts = body.split()
+    interp = Path(parts[0]).name.lower()
+    if interp in posix_shells:
+        return True
+    if interp == "env":
+        idx = 1
+        while idx < len(parts):
+            tok = parts[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            if "=" in tok and not tok.startswith("="):
+                idx += 1
+                continue
+            break
+        if idx < len(parts):
+            return Path(parts[idx]).name.lower() in posix_shells
+    return False
+
+
+def install_git_pre_commit_hook(root: Path) -> int:
+    import re as _re
+
+    hooks_dir = _resolve_hooks_dir(root)
+    if hooks_dir is None:
+        print("[FAIL] 当前目录不是 Git 仓库，无法安装 pre-commit 钩子", file=sys.stderr)
+        return 1
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_path = hooks_dir / "pre-commit"
+    snippet = _build_hook_snippet()
+    if hook_path.is_file():
+        old = hook_path.read_text(encoding="utf-8-sig")
+        if HOOK_BEGIN in old and HOOK_END in old:
+            new_txt = _re.sub(
+                rf"{_re.escape(HOOK_BEGIN)}.*?{_re.escape(HOOK_END)}",
+                lambda _m: snippet,
+                old,
+                flags=_re.DOTALL,
+            )
+        else:
+            lines = old.splitlines(keepends=True)
+            insert_idx = 0
+            if lines and lines[0].startswith("#!"):
+                if not _is_posix_shell_shebang(lines[0]):
+                    print(
+                        f"[FAIL] 既有 pre-commit 钩子不是 POSIX Shell 脚本（shebang={lines[0].strip()!r}），"
+                        "已拒绝注入以免破坏原钩子；请手动在其内调用 `awkit lint --only governance`。",
+                        file=sys.stderr,
+                    )
+                    return 1
+                insert_idx = 1
+                if len(lines) > 1 and _re.match(r"^\s*set\s+-[A-Za-z]+", lines[1]):
+                    insert_idx = 2
+            head = "".join(lines[:insert_idx])
+            tail = "".join(lines[insert_idx:])
+            if head and not head.endswith("\n"):
+                head += "\n"
+            new_txt = head + snippet + "\n" + ("\n" + tail if tail and not tail.startswith("\n") else tail)
+    else:
+        new_txt = "#!/bin/sh\nset -e\n\n" + snippet + "\n"
+    try:
+        hook_path.write_text(new_txt, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        print(f"[FAIL] 无法写入 pre-commit 钩子 ({hook_path})，请在宿主机终端执行: {exc}", file=sys.stderr)
+        return 1
+    try:
+        os.chmod(hook_path, 0o755)
+    except OSError:
+        pass
+    print(f"[OK] 已安装 pre-commit 治理门禁钩子: {hook_path}")
+    return 0
+
+
+def uninstall_git_pre_commit_hook(root: Path) -> int:
+    import re as _re
+
+    hooks_dir = _resolve_hooks_dir(root)
+    if hooks_dir is None:
+        print("[FAIL] 当前目录不是 Git 仓库", file=sys.stderr)
+        return 1
+    hook_path = hooks_dir / "pre-commit"
+    if not hook_path.is_file():
+        print("[INFO] 未找到 pre-commit 钩子，无需卸载。")
+        return 0
+    old = hook_path.read_text(encoding="utf-8-sig")
+    if HOOK_BEGIN not in old:
+        print("[INFO] pre-commit 钩子不包含模板门禁区块，未做改动。")
+        return 0
+    cleaned = _re.sub(
+        rf"\n?{_re.escape(HOOK_BEGIN)}.*?{_re.escape(HOOK_END)}\n?",
+        "\n",
+        old,
+        flags=_re.DOTALL,
+    )
+    meaningful = [l for l in cleaned.splitlines() if l.strip() and not l.strip().startswith("#!") and l.strip() != "set -e"]
+    try:
+        if not meaningful:
+            hook_path.unlink()
+            print(f"[OK] 已移除 pre-commit 钩子: {hook_path}")
+        else:
+            hook_path.write_text(cleaned.rstrip() + "\n", encoding="utf-8", newline="\n")
+            print(f"[OK] 已从 pre-commit 钩子移除模板门禁区块（保留原有自定义脚本）: {hook_path}")
+    except OSError as exc:
+        print(f"[FAIL] 无法修改 pre-commit 钩子 ({hook_path})，请在宿主机终端执行: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def install_client_hooks(root: Path, client: str, *, force: bool = False) -> int:
+    seed_dir = common.PLUGINS_DIR / "agent-hooks" / "seed"
+    targets = list(CLIENT_HOOK_TEMPLATES.keys()) if client == "all" else [client]
+    for client_name in targets:
+        src_name, dst_rel = CLIENT_HOOK_TEMPLATES[client_name]
+        src_fp = seed_dir / src_name
+        if not src_fp.is_file():
+            print(f"[FAIL] 缺少内置客户端接线模板: {src_fp}", file=sys.stderr)
+            return 1
+        dst_fp = root / Path(*dst_rel.split("/"))
+        if dst_fp.exists() and not force:
+            print(f"[SKIP] {dst_rel} 已存在，保留既有配置（如需覆盖请追加 --force）。")
+            continue
+        dst_fp.parent.mkdir(parents=True, exist_ok=True)
+        content = src_fp.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        dst_fp.write_text(content, encoding="utf-8", newline="\n")
+        print(f"[OK] 已生成 {client_name} 客户端钩子接线配置: {dst_rel}")
+    return 0
+
+
+def uninstall_client_hooks(root: Path, client: str, *, force: bool = False) -> int:
+    targets = list(CLIENT_HOOK_TEMPLATES.keys()) if client == "all" else [client]
+    for client_name in targets:
+        _, dst_rel = CLIENT_HOOK_TEMPLATES[client_name]
+        dst_fp = root / Path(*dst_rel.split("/"))
+        if not dst_fp.is_file():
+            print(f"[INFO] 未找到 {dst_rel}，无需卸载。")
+            continue
+        txt = dst_fp.read_text(encoding="utf-8-sig", errors="replace")
+        if "awkit hook" not in txt and not force:
+            print(f"[SKIP] {dst_rel} 不包含 awkit hook 接线配置，已保留（如需强制删除请追加 --force）。")
+            continue
+        dst_fp.unlink()
+        parent = dst_fp.parent
+        try:
+            if parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+        except OSError:
+            pass
+        print(f"[OK] 已移除 {client_name} 客户端钩子接线配置: {dst_rel}")
+    return 0
+
+
+def _handle_install(args: argparse.Namespace) -> int:
+    root = common.resolve_default_dest(getattr(args, "root", None))
+    target = args.target
+    if target == "git":
+        return install_git_pre_commit_hook(root)
+    if target in ("claude", "cursor"):
+        return install_client_hooks(root, target, force=args.force)
+    # target == "all"
+    rc = install_client_hooks(root, "all", force=args.force)
+    if rc != 0:
+        return rc
+    if (root / ".git").exists():
+        return install_git_pre_commit_hook(root)
+    print("[SKIP] 当前目录不是 Git 仓库，跳过 Git pre-commit 钩子安装。")
+    return 0
+
+
+def _handle_uninstall(args: argparse.Namespace) -> int:
+    root = common.resolve_default_dest(getattr(args, "root", None))
+    target = args.target
+    if target == "git":
+        return uninstall_git_pre_commit_hook(root)
+    if target in ("claude", "cursor"):
+        return uninstall_client_hooks(root, target, force=args.force)
+    rc = uninstall_client_hooks(root, "all", force=args.force)
+    if rc != 0:
+        return rc
+    if (root / ".git").exists():
+        return uninstall_git_pre_commit_hook(root)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dest", "--root", dest="root", type=Path, default=None, help="项目根目录（默认按 .awkit/ 或当前工作目录推断）")
@@ -340,6 +583,16 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--path", default=None, help="目标文件路径（省略时从 stdin hook JSON 解析）")
         elif ev == "pre-bash":
             p.add_argument("--cmd", default=None, help="待执行命令文本（省略时从 stdin hook JSON 解析）")
+
+    p_inst = sub.add_parser("install", help="安装 Git pre-commit 门禁或 AI 客户端（claude / cursor / all）钩子接线")
+    p_inst.add_argument("target", nargs="?", choices=("git", "claude", "cursor", "all"), default="git", help="安装目标（默认 git）")
+    p_inst.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
+    p_inst.add_argument("--force", action="store_true", help="客户端配置文件已存在时强制覆盖")
+
+    p_uninst = sub.add_parser("uninstall", help="卸载 Git pre-commit 门禁或 AI 客户端（claude / cursor / all）钩子接线")
+    p_uninst.add_argument("target", nargs="?", choices=("git", "claude", "cursor", "all"), default="git", help="卸载目标（默认 git）")
+    p_uninst.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
+    p_uninst.add_argument("--force", action="store_true", help="强制删除非模板生成的客户端钩子文件")
     return ap
 
 
@@ -347,6 +600,10 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     if configure_io:
         configure_stdio()
     args = build_parser().parse_args(argv)
+    if args.event == "install":
+        return _handle_install(args)
+    if args.event == "uninstall":
+        return _handle_uninstall(args)
     if args.event == "pre-edit":
         return _dispatch_blocking("pre-edit", args, args.path, "--path", "file_path")
     if args.event == "pre-bash":

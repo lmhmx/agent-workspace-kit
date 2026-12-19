@@ -16,7 +16,7 @@
   - 派生项目根目录保持极简 3 文件（`AGENTS.md`、`README.md`、`.gitignore`），工具配置与受管状态记录在 `.awkit/`（`config.json`、`manifest.json`、`schema_version: 3`），工程元文档归于 `docs/dev/`。
 - **不污染载荷与低耦合**
   - 任何面向模板自身的架构说明、决策记录、演进日志与测试脚本，一律放在外层目录，禁止写入 `template/` 或 `plugins/`。
-  - `awkit/` 与 `plugins/*/scripts/` 坚持单职责低耦合拆分；AI 默认不预读插件内容，按 `awkit brief` 与 `awkit tools` 索引按需执行 `awkit plugin show <id>` 阅读对应 `SKILL.md`。
+  - `awkit/` 与 `plugins/*/scripts/` 坚持单职责低耦合拆分；AI 默认不预读插件内容，按 `awkit brief` 与 `awkit run --list` 索引按需执行 `awkit plugin show <id>` 阅读对应 `SKILL.md`。
 - **默认闭合（fail-closed）与编码一致**
   - 受管门禁在关键文件缺失、插件契约违背、配置损坏、非法 hook JSON 或 Git 异常时必须显式阻断或告警，严禁静默放行。
   - 子进程与 JSON/IO 统一显式使用 `utf-8` / `utf-8-sig`。
@@ -50,7 +50,7 @@
 1. 同步自举副本（若改动了 `template/` 或内置插件）：
    ```powershell
    python -m awkit upgrade --dest . --allow-dirty
-   python -m awkit check --dest .
+   python -m awkit upgrade --dest . --check
    ```
 2. 运行全套纯标准库回归测试与双基线体检：
    ```powershell

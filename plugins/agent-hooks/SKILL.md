@@ -7,21 +7,22 @@ description: "AI 运行时护栏规则配置、按需客户端接线（claude/cu
 
 本插件通过 `contributions.hooks` 向底座事件总线 `awkit hook` 注册核心护栏脚本 `scripts/hook_guard.py`；全局治理基线见 [AGENTS.md](../../AGENTS.md)。
 
-> **洁净根目录约定**：启用本插件**默认不会**往项目根目录写入 `.claude/` 或 `.cursor/` 目录；跨所有 AI 工具的通用硬底线由容器沙箱与 Git `pre-commit`（`awkit lint --install-hook`）保障，仅在使用对应客户端时按下方命令按需生成接线壳文件。
+> **洁净根目录约定**：启用本插件**默认不会**往项目根目录写入 `.claude/` 或 `.cursor/` 目录；跨所有 AI 工具的通用硬底线由容器沙箱与 Git `pre-commit`（`awkit hook install git`）保障，仅在使用对应客户端时通过统一的 `awkit hook install` 按需生成接线壳文件。
 
-## 1. 按需生成客户端接线配置
+## 1. 按需安装/卸载钩子接线配置
 
-仅在当前项目实际使用 **Claude Code** 或 **Cursor** 时执行对应命令（已存在时不覆盖，加 `--force` 强制覆写；不需要时可直接删除对应目录，`awkit plugin sync` 与 `awkit upgrade` 不会自动重建）：
+通过底座统一入口 `awkit hook install | uninstall` 管理 Git `pre-commit` 与 **Claude Code** / **Cursor** 客户端接线（已存在时不覆盖，加 `--force` 强制覆写；卸载用 `awkit hook uninstall <target>`）：
 
 ```bash
-# 仅生成 Claude Code 接线配置 -> .claude/settings.json
-awkit run agent-hooks hook_guard -- install-client claude
+# 安装 Git pre-commit 治理门禁钩子
+awkit hook install git
 
-# 仅生成 Cursor 接线配置 -> .cursor/hooks.json
-awkit run agent-hooks hook_guard -- install-client cursor
+# 生成 Claude Code / Cursor 接线配置 -> .claude/settings.json / .cursor/hooks.json
+awkit hook install claude
+awkit hook install cursor
 
-# 同时生成上述两者
-awkit run agent-hooks hook_guard -- install-client all
+# 一键安装全部可用钩子（claude + cursor + git pre-commit）
+awkit hook install all
 ```
 
 ## 2. 底座事件总线与安全卸载架构
@@ -43,7 +44,7 @@ awkit run agent-hooks hook_guard -- install-client all
 
 ### 多 Agent 并行硬隔离环境变量（按需启用）
 
-- `AWKIT_AGENT_ROLE=subagent`：执行 B4“父子 Agent 单一写口”机器护栏，在 `pre-edit` 与 `pre-bash` 硬阻断子 Agent 改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md`、`docs/dev/changelog.md` 与 `.awkit/`（放行 `.awkit/tmp/` 草稿目录）。
+- `AWKIT_AGENT_ROLE=subagent`：执行 B4“父子 Agent 单一写口”机器护栏，在 `pre-edit` 与 `pre-bash` 硬阻断子 Agent 改写 `README.md`、`AGENTS.md`、`docs/dev/decisions.md`、`docs/dev/issues.md`、`docs/dev/changelog.md` 与 `.awkit/`（放行 `.awkit/tmp/` 草稿目录）。
 - `AWKIT_WRITE_SCOPE=src/sim,docs/ch3.md`：按逗号分隔前缀锁定当前会话允许写入的目录/文件范围（`.awkit/tmp/` 始终放行），防止并行会话相互踩踏。
 
 ## 4. 本地自检与人工定制

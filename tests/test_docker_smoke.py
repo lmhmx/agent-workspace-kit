@@ -103,7 +103,7 @@ class DockerSmokeTests(unittest.TestCase):
             self.assertEqual(_awkit_cmd(["plugin", "sync", "--dest", str(dest)], cwd=dest).returncode, 0)
 
             try:
-                base_res = _awkit_cmd(["docker", "build-image", "base", "--dest", str(dest)], cwd=dest)
+                base_res = _awkit_cmd(["docker", "build", "base", "--dest", str(dest)], cwd=dest)
                 self.assertEqual(base_res.returncode, 0, msg=base_res.stdout + base_res.stderr)
 
                 up_res = _run_cmd([*COMPOSE_CMD, "up", "-d", "--build"], cwd=dest)
@@ -174,7 +174,7 @@ class DockerSmokeTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
             try:
-                base_res = _awkit_cmd(["docker", "build-image", "base", "--dest", str(dir_a)], cwd=dir_a)
+                base_res = _awkit_cmd(["docker", "build", "base", "--dest", str(dir_a)], cwd=dir_a)
                 self.assertEqual(base_res.returncode, 0, msg=base_res.stdout + base_res.stderr)
 
                 up_a = _run_cmd([*COMPOSE_CMD, "up", "-d", "--build"], cwd=dir_a)
@@ -257,7 +257,7 @@ class DockerSmokeTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
             try:
-                rep_res = _awkit_cmd(["docker", "build-image", "--dest", str(dest)], cwd=dest)
+                rep_res = _awkit_cmd(["docker", "build", "--dest", str(dest)], cwd=dest)
                 self.assertEqual(rep_res.returncode, 0, msg=rep_res.stdout + rep_res.stderr)
 
                 up_res = _run_cmd([*COMPOSE_CMD, "up", "-d", "--build"], cwd=dest)

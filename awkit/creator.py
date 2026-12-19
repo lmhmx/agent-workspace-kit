@@ -3,7 +3,6 @@
 """从 template/ 与可选 plugins/ 一键派生新业务项目的生成器（零第三方依赖）。
 
 用法示例：
-    awkit init --list-plugins
     awkit init --dest ../my_proj --name my_proj
     awkit init --dest ../my_proj --name my_proj --plugins none
     awkit init --dest ../my_proj --name my_proj --plugins sci-compute,report-cn --title "科研报告项目"
@@ -85,7 +84,6 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--list-plugins", action="store_true", help="列出所有内置可用插件并退出")
     ap.add_argument("--dest", type=Path, help="新项目目标目录路径（若已存在，可交互确认或传 --archive-existing 存档后初始化）")
     ap.add_argument("--name", help="新项目名称 / Compose 栈名（小写字母/数字/_/-）")
     ap.add_argument("--title", help="项目展示标题（默认同 --name）")
@@ -141,12 +139,9 @@ def main(
     args = ap.parse_args(argv)
 
     builtin_plugins = plugins.discover_builtin_plugins()
-    if args.list_plugins:
-        print(format_plugins_list(builtin_plugins))
-        return 0
 
     if not args.dest or not args.name:
-        print("[FAIL] 必须提供 --dest 与 --name（或使用 --list-plugins）", file=sys.stderr)
+        print("[FAIL] 必须提供 --dest 与 --name（查看可用插件请运行 `awkit plugin list`）", file=sys.stderr)
         return 1
     if not NAME_RE.match(args.name):
         print(f"[FAIL] 非法 --name {args.name!r}（须以小写字母或数字开头，仅含 a-z/0-9/_/-）", file=sys.stderr)
@@ -626,7 +621,7 @@ def main(
         targets = " ".join(missing_imgs)
         print(
             "\n后续步骤：\n"
-            f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {dest_resolved} && awkit docker build-image {targets} --dest .\n"
+            f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {dest_resolved} && awkit docker build {targets} --dest .\n"
             f"  2) 启动统一工作容器 box：{compose_cmd} up -d --build\n"
             f"  3) 运行基线体检：awkit brief && {compose_cmd} exec box awkit lint"
         )

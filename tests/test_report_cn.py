@@ -93,7 +93,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertNotIn("common-ai-", dest_agents)
             self.assertTrue((dest / "docs" / "dev" / "技术报告写作与自检规范.md").is_file())
 
-            tools_txt = _awkit(["tools", "--dest", str(dest)]).stdout
+            tools_txt = _awkit(["run", "--list", "--dest", str(dest)]).stdout
             for tool_name in ("docx_template", "docx_polish", "docx_ooxml", "render_preview"):
                 self.assertIn(tool_name, tools_txt)
 
