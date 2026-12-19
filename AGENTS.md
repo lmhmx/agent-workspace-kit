@@ -35,7 +35,7 @@
 |---|---|
 | 查看项目总览、当前进展与未来规划 | [README.md](README.md) |
 | 修改模板核心组件前核查架构联动矩阵与三层解耦细则 | [specification-模板维护与联动矩阵.md](docs/dev/specification-模板维护与联动矩阵.md) |
-| 理解 `awkit/` 核心引擎架构、模块分层与二次开发流程 | [architecture-核心引擎架构与开发指南.md](docs/dev/architecture-核心引擎架构与开发指南.md) |
+| 理解 `awkit/` 核心引擎架构、模块分层与二次开发流程 | [architecture.md](docs/architecture.md) |
 | 查看或追加模板演进关键决策 | [decisions.md](docs/dev/decisions.md) |
 | 调整本仓库质检开关与 `nested_agents_skip_dirs` | [config.json](.awkit/config.json) |
 | 开发或审计 Plugin Contract v1 插件契约 | [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md) |

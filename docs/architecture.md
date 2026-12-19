@@ -2,7 +2,7 @@
 
 本文仅记录**跨文件、长期稳定**的架构边界、数据契约与改动入口；单模块内部流程与局部不变量直接维护在各 `awkit/*.py` 模块顶部 docstring 与行内注释中，避免文档与代码脱节。
 
-> 关联文档：[specification-模板维护与联动矩阵.md](specification-模板维护与联动矩阵.md)（模板变更联动）｜[PLUGIN_CONTRACT.md](../../PLUGIN_CONTRACT.md)（插件契约）｜[decisions.md](decisions.md)（ADR 台账）
+> 关联文档：[specification-模板维护与联动矩阵.md](dev/specification-模板维护与联动矩阵.md)（模板变更联动）｜[PLUGIN_CONTRACT.md](../PLUGIN_CONTRACT.md)（插件契约）｜[decisions.md](dev/decisions.md)（ADR 台账）
 
 ---
 
@@ -66,7 +66,7 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 | **调整核心治理规则/阈值** | `awkit/lint_checks/check_governance.py`（`AgentsThresholds`） | `tests/test_governance.py`；领域专属检查优先做进插件 `checks/check_*.py` |
 | **扩展 Plugin Contract v1 字段** | `awkit/plugin_runtime.py`（校验 + `sync_plugins`） | `PLUGIN_CONTRACT.md`；`tests/test_plugins.py`（含负面 fail-closed 用例） |
 | **新增一次性版本迁移** | `awkit/migrations.py` | `upgrader.plan_upgrade()` 自动对账 `manifest.applied_migrations` |
-| **修改 `template/` 或内置插件** | `template/` 或 `plugins/<id>/` | 先核查 [specification-模板维护与联动矩阵.md](specification-模板维护与联动矩阵.md)；改完运行 `python -m awkit upgrade --dest . --allow-dirty` 自举同步 |
+| **修改 `template/` 或内置插件** | `template/` 或 `plugins/<id>/` | 先核查 [specification-模板维护与联动矩阵.md](dev/specification-模板维护与联动矩阵.md)；改完运行 `python -m awkit upgrade --dest . --allow-dirty` 自举同步 |
 | **新增随 wheel 分发的顶层资源** | `pyproject.toml`（`force-include`） | `awkit/common.py:_resolve_kit_roots`；`tests/test_project_lifecycle.py`（wheel 用例） |
 
 ---

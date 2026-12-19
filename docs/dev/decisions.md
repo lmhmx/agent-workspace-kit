@@ -282,5 +282,5 @@
 ## D047
 
 - **日期**：2026-12-19
-- **决策**：在不改变对外 CLI/API 行为的前提下完成 `awkit/` 可读性重构与开发文档补齐：拆分 `creator.main`、`upgrader.plan_upgrade` 与 `plugin_runtime._validate_contributions` 三个超大函数，将 `scan`/`doctor` 领域逻辑从 `cli.py` 抽离至独立模块 `awkit/diagnostics.py`，以 `AgentsThresholds` 收拢 `check_governance._lint_agents` 的 12 个参数并修复动态加载质检模块的 `sys.modules` 注册，新增 `docs/dev/architecture-核心引擎架构与开发指南.md` 并在 `AGENTS.md` `A4` 索引。
+- **决策**：在不改变对外 CLI/API 行为的前提下完成 `awkit/` 可读性重构与开发文档补齐：拆分 `creator.main`、`upgrader.plan_upgrade` 与 `plugin_runtime._validate_contributions` 三个超大函数，将 `scan`/`doctor` 领域逻辑从 `cli.py` 抽离至独立模块 `awkit/diagnostics.py`，以 `AgentsThresholds` 收拢 `check_governance._lint_agents` 的 12 个参数并修复动态加载质检模块的 `sys.modules` 注册，新增 `docs/architecture.md` 并在 `AGENTS.md` `A4` 索引。
 - **原因**：降低核心引擎单函数圈复杂度与 `cli.py` 职责耦合，为后续维护与二次开发提供清晰的分层边界与架构文档。
