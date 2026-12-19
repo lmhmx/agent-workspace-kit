@@ -11,7 +11,7 @@
   - 与派生后的业务项目不同，在本仓库中 **AI 被允许**按用户指令修改 `template/`（含 `template/AGENTS.md`）与 `plugins/` 下的全部文件。
   - 根 `AGENTS.md` Part B 🔒 与 `.awkit/manifest.json` 为本仓库自举（`--no-docker` 本机模式）的受管状态，修改 `template/` 或 `plugins/` 后应通过 `python -m awkit upgrade --dest . --allow-dirty` 同步，不手工修改受管区。
 - **职责隔离与底座边界**
-  - 外层维护工作与业务项目运行容器完全解耦；不存放具体业务代码或业务数据，也不在仓库根目录创建空的 `src/`、`docs/`、`reference/`、`deliverables/`。
+  - 外层维护工作与业务项目运行容器完全解耦；不存放具体业务代码或业务数据，也不在仓库根目录创建空的 `src/`、`docs/`、`reference/`、`releases/`。
   - 纯标准库回归测试拆分为 `tests/test_governance.py`、`tests/test_plugins.py`、`tests/test_report_cn.py`、`tests/test_project_lifecycle.py`（由 `tests/test_template.py` 聚合运行，不耦合 Docker），另提供可选真实容器冒烟 `tests/test_docker_smoke.py`。
   - 派生项目根目录保持极简 3 文件（`AGENTS.md`、`README.md`、`.gitignore`），工具配置与受管状态记录在 `.awkit/`（`config.json`、`manifest.json`、`schema_version: 3`），工程元文档归于 `docs/dev/`。
 - **不污染载荷与低耦合**

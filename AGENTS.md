@@ -25,7 +25,7 @@
   - 状态快照与双基线体检：`python -m awkit brief` | `python -m awkit lint` | `python -m awkit lint --dest template`
   - 回归测试与插件列表：`python tests/test_template.py -v` | `python -m awkit plugin list`
   - 自举同步与健康诊断：`python -m awkit upgrade --dest . --check` | `python -m awkit upgrade --dest . --allow-dirty` | `python -m awkit doctor --dest .`
-  - 外层日志记账与校验：`python -m awkit run changelog log_tool -- add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"` | `python -m awkit run changelog log_tool validate`
+  - 外层日志记账与校验：`python -m awkit run changelog log_tool -- add --tool <工具名> -l <M|C> -a <action> -t <tag1,tag2> -m "<摘要>"` | `python -m awkit run changelog log_tool -- validate`
 
 ## A3. 注意事项与已知坑（≤ 8 条，根治了即删）
 <!-- 踩坑 ≥ 2 次再记录，根治即删；格式：- 问题描述与规避方式（YYYY-MM-DD） -->

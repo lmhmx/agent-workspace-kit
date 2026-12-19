@@ -28,7 +28,7 @@ jobs:
           python -m awkit lint
           python -m awkit lint --dest template
       - name: Validate management changelog
-        run: python -m awkit run changelog log_tool validate
+        run: python -m awkit run changelog log_tool -- validate
 
   package-smoke:
     strategy:
