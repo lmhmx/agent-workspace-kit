@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shlex
 import shutil
@@ -61,14 +62,18 @@ def _configure_stdio() -> None:
 
 
 def _default_root() -> Path:
+    env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+    if env_root and Path(env_root).is_dir():
+        return Path(env_root).resolve()
     script_path = Path(__file__).resolve()
     script_dir = script_path.parent
     if (
-        len(script_path.parents) >= 4
+        len(script_path.parents) >= 5
         and script_dir.name == "scripts"
-        and script_path.parents[2].name == "ai_plugins"
+        and script_path.parents[2].name == "plugins"
+        and script_path.parents[3].name == ".awkit"
     ):
-        return script_path.parents[3]
+        return script_path.parents[4]
     return Path.cwd().resolve()
 
 
@@ -373,9 +378,9 @@ def _cmd_run_bg(args: argparse.Namespace) -> int:
     remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} sh -c {shlex.quote(inner_sh)}"
     hints = [
         f"[INFO] 后台任务文件（远程）: .ai-tmp/remote-jobs/{job}.{{log,pid,exit}}",
-        f"[INFO] 查看任务状态: python ai_plugins/remote-docker/scripts/remote_docker.py ps",
-        f"[INFO] 查看日志命令: python ai_plugins/remote-docker/scripts/remote_docker.py logs --job {job}",
-        f"[INFO] 终止任务命令: python ai_plugins/remote-docker/scripts/remote_docker.py kill --name {job}",
+        f"[INFO] 查看任务状态: awkit run remote-docker remote_docker -- ps",
+        f"[INFO] 查看日志命令: awkit run remote-docker remote_docker -- logs --job {job}",
+        f"[INFO] 终止任务命令: awkit run remote-docker remote_docker -- kill --name {job}",
     ]
     return _execute_remote(cfg, remote_cmd, args.dry_run, extra_hints=hints)
 
@@ -532,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--root",
         type=Path,
         default=None,
-        help="项目根目录（默认按 ai_plugins/<id>/scripts/ 或当前工作目录推断）",
+        help="项目根目录（默认按 .awkit/plugins/<id>/scripts/ 或当前工作目录推断）",
     )
     sub = ap.add_subparsers(dest="subcmd", required=True)
 

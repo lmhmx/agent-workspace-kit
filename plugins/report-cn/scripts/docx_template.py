@@ -33,7 +33,7 @@ from docx_ooxml import (  # noqa: E402
 )
 
 DEFAULT_OUT = Path("docs/templates/样式模板.docx")
-_ROOT_MARKERS = ("ai_src", "ai_docs", ".docker", "ai_plugins")
+_ROOT_MARKERS = (".awkit", ".docker", "docs")
 
 
 def _is_project_root(cand: Path) -> bool:
@@ -51,9 +51,9 @@ def _resolve_project_root(hint_path: Path | None = None) -> Path:
             if (cand / "AGENTS.md").is_file() and fallback_agents is None:
                 fallback_agents = cand
     resolved = Path(__file__).resolve()
-    if len(resolved.parents) >= 4 and resolved.parents[2].name == "ai_plugins":
-        cand = resolved.parents[3]
-        if (cand / "AGENTS.md").is_file() or (cand / "ai_plugins").is_dir():
+    if len(resolved.parents) >= 5 and resolved.parents[2].name == "plugins" and resolved.parents[3].name == ".awkit":
+        cand = resolved.parents[4]
+        if (cand / "AGENTS.md").is_file() or (cand / ".awkit").is_dir():
             return cand
     cwd = Path.cwd().resolve()
     for cand in (cwd, *cwd.parents):

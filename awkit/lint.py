@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""通用模块化项目质检总调度器（支持 ai_src/lint_checks/ 与 ai_plugins/ 自包含插件自动发现、--brief/--tools/--sync-plugins/--json）。
+"""通用模块化项目质检与状态快照调度器。
 
-用法示例：
-    python ai_src/lint.py
-    python ai_src/lint.py --brief
-    python ai_src/lint.py --tools
-    python ai_src/lint.py --sync-plugins
-    python ai_src/lint.py --list
-    python ai_src/lint.py --json
-    python ai_src/lint.py --only governance
+支持：
+- awkit/lint_checks/ 内置治理检查
+- .awkit/scripts/ 项目自定义 check_*.py
+- 内置插件与 .awkit/plugins/ 混合模式插件的 check_*.py 自动发现
+- --dest / --brief / --tools / --list / --json / --only / --skip / --install-hook
 """
 from __future__ import annotations
 
@@ -26,57 +23,75 @@ import sys
 from pathlib import Path
 from typing import Any
 
-AI_SRC_DIR = Path(__file__).resolve().parent
-ROOT = AI_SRC_DIR.parent
-if str(AI_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(AI_SRC_DIR))
-
-from lint_checks import (  # noqa: E402
+from awkit import lint_checks as awkit_lint_checks
+from awkit.common import (
+    CONFIG_REL,
+    PROJECT_SCRIPTS_REL,
+    PROJECT_TASKS_REL,
+    check_cli_version_against_project,
+    is_in_container,
+)
+from awkit.docker_images import (
+    collect_base_images,
+    docker_image_exists,
+    required_images_for_project,
+)
+from awkit.lint_checks import LintContext, resolve_path
+from awkit.plugin_runtime import (
     COMPOSE_REL,
-    LintContext,
-    discover_installed_plugins,
+    discover_active_plugins,
     parse_kit_version_from_agents,
     read_docker_env,
-    resolve_docker_bootstrap_plan,
-    resolve_path,
     sync_plugins,
 )
+
+# 兼容外部插件使用 `from lint_checks import LintContext`
+sys.modules.setdefault("lint_checks", awkit_lint_checks)
+
+BUILTIN_CHECKS_DIR = Path(__file__).resolve().parent / "lint_checks"
 
 BASE_TOOLS: tuple[dict[str, Any], ...] = (
     {
         "plugin": None,
         "scenario": "开工一键状态快照",
-        "script": "ai_src/lint.py",
-        "summary": "聚合 README.md 进展与聚焦任务、已安装插件路由、专题计划、Git 与容器状态",
-        "usage": "python ai_src/lint.py --brief",
+        "script": "awkit brief",
+        "summary": "聚合 README.md 进展与聚焦任务、活跃插件路由、任务清单、Git 与容器状态",
+        "usage": "awkit brief",
     },
     {
         "plugin": None,
         "scenario": "项目交付与治理体检",
-        "script": "ai_src/lint.py",
-        "summary": "自动加载 ai_src/lint_checks/ 与 ai_plugins/ 质检模块，支持 --json 与 --install-hook",
-        "usage": "python ai_src/lint.py --only governance",
+        "script": "awkit lint",
+        "summary": "自动加载 awkit 内置检查、.awkit/scripts/ 与活跃插件质检模块",
+        "usage": "awkit lint --only governance",
     },
     {
         "plugin": None,
         "scenario": "动态工具总清单",
-        "script": "ai_src/lint.py",
-        "summary": "聚合底座与全部已安装插件声明的工具入口（支持 --json）",
-        "usage": "python ai_src/lint.py --tools",
+        "script": "awkit tools",
+        "summary": "聚合底座与全部活跃插件声明的工具入口（支持 --json）",
+        "usage": "awkit tools",
     },
     {
         "plugin": None,
         "scenario": "宿主机插件同步",
-        "script": "ai_src/lint.py",
-        "summary": "刷新 .agents/skills/ 薄存根、.docker/compose.yml 插件编排区块、工作区种子与日志标签",
-        "usage": "python ai_src/lint.py --sync-plugins",
+        "script": "awkit plugin sync",
+        "summary": "同步 .docker/ 依赖与 compose 编排、工作区种子与日志标签（可选 --skills 导出存根）",
+        "usage": "awkit plugin sync",
+    },
+    {
+        "plugin": None,
+        "scenario": "宿主机共享基础镜像构建",
+        "script": "awkit docker build-image",
+        "summary": "按项目启用的插件在宿主机构建共享基础 Docker 镜像",
+        "usage": "awkit docker build-image --dest .",
     },
     {
         "plugin": None,
         "scenario": "插件运行时钩子总线",
-        "script": "ai_src/hook_bus.py",
-        "summary": "按插件 id 顺序分发 session-start/pre-edit/pre-bash/stop 至已安装插件 hooks（零插件安全放行）",
-        "usage": "python ai_src/hook_bus.py --help",
+        "script": "awkit hook",
+        "summary": "按插件 id 顺序分发 session-start/pre-edit/pre-bash/stop 至活跃插件 hooks",
+        "usage": "awkit hook --help",
     },
 )
 
@@ -130,7 +145,8 @@ def _load_check_file(
 
 def discover_checks(
     checks_dir: Path,
-    plugins: dict[str, tuple[Path, dict[str, Any]]] | None = None,
+    root: Path | None = None,
+    plugins: dict[str, tuple[Path, dict[str, Any], str]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
     modules: dict[str, Any] = {}
     load_errors: dict[str, str] = {}
@@ -141,7 +157,7 @@ def discover_checks(
         for fp in sorted(checks_dir.glob("check_*.py")):
             _load_check_file(
                 fp=fp,
-                mod_name=f"lint_checks.{fp.stem}",
+                mod_name=f"awkit.lint_checks.{fp.stem}",
                 source_label=fp.name,
                 modules=modules,
                 load_errors=load_errors,
@@ -150,7 +166,31 @@ def discover_checks(
                 plugin_id=None,
             )
 
-    for pid, (pdir, pdata) in sorted((plugins or {}).items()):
+    if root is not None:
+        proj_scripts = root / PROJECT_SCRIPTS_REL
+        if proj_scripts.is_dir():
+            proj_str = str(proj_scripts.resolve())
+            added = False
+            if proj_str not in sys.path:
+                sys.path.insert(0, proj_str)
+                added = True
+            try:
+                for fp in sorted(proj_scripts.glob("check_*.py")):
+                    _load_check_file(
+                        fp=fp,
+                        mod_name=f"awkit_proj_script_{fp.stem}",
+                        source_label=f"{PROJECT_SCRIPTS_REL}/{fp.name}",
+                        modules=modules,
+                        load_errors=load_errors,
+                        name_sources=name_sources,
+                        check_plugins=check_plugins,
+                        plugin_id=None,
+                    )
+            finally:
+                if added and proj_str in sys.path:
+                    sys.path.remove(proj_str)
+
+    for pid, (pdir, pdata, source) in sorted((plugins or {}).items()):
         checks_cfg = (pdata.get("contributions") or {}).get("checks") or {}
         rel_dir = checks_cfg.get("dir")
         if not isinstance(rel_dir, str) or not rel_dir.strip():
@@ -172,7 +212,7 @@ def discover_checks(
                 _load_check_file(
                     fp=fp,
                     mod_name=f"kit_plugin_{safe_pid}_{fp.stem}",
-                    source_label=f"ai_plugins/{pid}/{rel_dir}/{fp.name}",
+                    source_label=f"{source}:{pid}/{rel_dir}/{fp.name}",
                     modules=modules,
                     load_errors=load_errors,
                     name_sources=name_sources,
@@ -199,7 +239,7 @@ def _configure_stdio() -> None:
 
 def load_config(config_path: Path) -> dict[str, Any]:
     if not config_path.is_file():
-        return {"enabled": ["governance"], "disabled": [], "targets": {}, "options": {}, "plugins": {}}
+        return {"enabled": ["governance"], "disabled": [], "targets": {}, "options": {}, "enabled_plugins": []}
     return json.loads(config_path.read_text(encoding="utf-8-sig"))
 
 
@@ -215,19 +255,21 @@ def _cli_triggered(mod: Any, args: argparse.Namespace) -> bool:
 HOOK_BEGIN = "# >>> KIT:PRE-COMMIT BEGIN >>>"
 HOOK_END = "# <<< KIT:PRE-COMMIT END <<<"
 HOOK_SNIPPET = f"""{HOOK_BEGIN}
-PY_BIN=""
-for _kit_cand in python3 python py; do
-  if command -v "$_kit_cand" >/dev/null 2>&1 && "$_kit_cand" -c "import sys" >/dev/null 2>&1; then
-    PY_BIN="$_kit_cand"
-    break
-  fi
-done
-if [ -f "ai_src/lint.py" ]; then
+if command -v awkit >/dev/null 2>&1; then
+  awkit lint --only governance --dest . || exit 1
+else
+  PY_BIN=""
+  for _kit_cand in python3 python py; do
+    if command -v "$_kit_cand" >/dev/null 2>&1 && "$_kit_cand" -c "import awkit" >/dev/null 2>&1; then
+      PY_BIN="$_kit_cand"
+      break
+    fi
+  done
   if [ -z "$PY_BIN" ]; then
-    echo "[FAIL] pre-commit 门禁未找到可用 Python 解释器（python3/python/py）" >&2
+    echo "[FAIL] pre-commit 门禁未找到 awkit CLI 或可用 Python 环境" >&2
     exit 1
   fi
-  "$PY_BIN" ai_src/lint.py --only governance || exit 1
+  "$PY_BIN" -m awkit lint --only governance --dest . || exit 1
 fi
 {HOOK_END}"""
 
@@ -252,7 +294,6 @@ def _resolve_hooks_dir(root: Path) -> Path | None:
 
 
 def _is_posix_shell_shebang(first_line: str) -> bool:
-    """判断 shebang 行是否指向 POSIX 兼容 shell（sh/bash/dash/zsh/ash/ksh 或 env <shell>）。"""
     posix_shells = {"sh", "bash", "dash", "zsh", "ash", "ksh"}
     body = first_line[2:].strip()
     if not body:
@@ -303,7 +344,7 @@ def _install_pre_commit_hook(root: Path) -> int:
                 if not _is_posix_shell_shebang(lines[0]):
                     print(
                         f"[FAIL] 既有 pre-commit 钩子不是 POSIX Shell 脚本（shebang={lines[0].strip()!r}），"
-                        "已拒绝注入以免破坏原钩子；请手动在其内调用 `python ai_src/lint.py --only governance`。",
+                        "已拒绝注入以免破坏原钩子；请手动在其内调用 `awkit lint --only governance`。",
                         file=sys.stderr,
                     )
                     return 1
@@ -404,25 +445,6 @@ def _extract_readme_status(readme_path: Path) -> dict[str, list[str]]:
     return {"progress": progress, "focus": focus}
 
 
-def _extract_b1_items(agents_path: Path) -> list[str]:
-    if not agents_path.is_file():
-        return []
-    lines = agents_path.read_text(encoding="utf-8-sig").splitlines()
-    start: int | None = None
-    items: list[str] = []
-    for idx, line in enumerate(lines):
-        if line.startswith("## ") and "B1." in line and ("交接" in line or "项目概览" in line):
-            start = idx + 1
-            continue
-        if start is not None:
-            if line.startswith("## ") or line.startswith("# "):
-                break
-            stripped = line.strip()
-            if stripped.startswith("- "):
-                items.append(stripped[2:])
-    return items
-
-
 def _parse_porcelain_path(line: str) -> str:
     raw = line[3:].strip()
     if " -> " in raw:
@@ -433,29 +455,9 @@ def _parse_porcelain_path(line: str) -> str:
 
 
 def _collect_brief_git(root: Path) -> dict[str, Any]:
-    if not (root / ".git").exists():
-        return {"is_git": False, "recent_commits": []}
     try:
-        br = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        st = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        lg = subprocess.run(
-            ["git", "log", "--oneline", "-5"],
+        inside = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -464,30 +466,59 @@ def _collect_brief_git(root: Path) -> dict[str, Any]:
             check=False,
         )
     except OSError:
-        return {
-            "is_git": True,
-            "branch": "unknown",
-            "dirty_count": 0,
-            "dirty_preview": [],
-            "dirty_paths": [],
-            "recent_commits": [],
-        }
-    raw_lines = [l for l in st.stdout.splitlines() if len(l) >= 4] if st.returncode == 0 else []
-    dirty = [l.strip() for l in raw_lines]
-    dirty_paths = [_parse_porcelain_path(l) for l in raw_lines]
-    recent_commits = [l.strip() for l in lg.stdout.splitlines() if l.strip()] if lg.returncode == 0 else []
+        return {"is_git": False}
+    if inside.returncode != 0 or inside.stdout.strip().lower() != "true":
+        return {"is_git": False}
+
+    branch_res = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    branch = branch_res.stdout.strip() if branch_res.returncode == 0 else "unknown"
+
+    st_res = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    dirty_lines = [line.rstrip("\r\n") for line in st_res.stdout.splitlines() if line.strip()]
+    dirty_paths = [_parse_porcelain_path(line) for line in dirty_lines]
+
+    log_res = subprocess.run(
+        ["git", "log", "-n", "3", "--oneline"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    recent_commits = (
+        [line.strip() for line in log_res.stdout.splitlines() if line.strip()]
+        if log_res.returncode == 0
+        else []
+    )
     return {
         "is_git": True,
-        "branch": br.stdout.strip() if br.returncode == 0 else "unknown",
-        "dirty_count": len(dirty),
-        "dirty_preview": dirty[:10],
+        "branch": branch,
+        "dirty_count": len(dirty_lines),
+        "dirty_preview": dirty_lines[:10],
         "dirty_paths": dirty_paths,
         "recent_commits": recent_commits,
     }
 
 
 def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
-    ev_path = root / "ai_docs" / "events.jsonl"
+    ev_path = root / ".awkit" / "events.jsonl"
     if not ev_path.is_file():
         return []
     indexed_events: list[tuple[str, int, dict[str, Any]]] = []
@@ -507,6 +538,14 @@ def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
 
 def _collect_brief_container(root: Path) -> dict[str, Any]:
     configured = (root / COMPOSE_REL).is_file()
+    if is_in_container():
+        return {
+            "configured": configured,
+            "mode": "container",
+            "in_container": True,
+            "container": os.environ.get("HOSTNAME", "box"),
+            "status": "running_inside",
+        }
     docker_env = read_docker_env(root)
     target = (docker_env.get("DOCKER_TARGET") or "local").strip().lower()
     if target == "remote-ssh":
@@ -515,15 +554,16 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
         return {
             "configured": configured,
             "mode": "remote-ssh",
+            "in_container": False,
             "container": "box",
             "remote_host": host,
             "remote_dir": rdir,
             "status": "remote_configured" if (host and rdir) else "remote_incomplete",
         }
     if not configured:
-        return {"configured": False, "mode": "host", "container": None, "status": "none"}
+        return {"configured": False, "mode": "host", "in_container": False, "container": None, "status": "none"}
     if not shutil.which("docker"):
-        return {"configured": True, "mode": "local", "container": "box", "status": "docker_cli_unavailable"}
+        return {"configured": True, "mode": "local", "in_container": False, "container": "box", "status": "docker_cli_unavailable"}
     try:
         ps_res = subprocess.run(
             ["docker", "compose", "-f", COMPOSE_REL, "ps", "-a", "-q", "box"],
@@ -536,12 +576,12 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
             check=False,
         )
     except Exception:
-        return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
+        return {"configured": True, "mode": "local", "in_container": False, "container": "box", "status": "unavailable"}
     if ps_res.returncode != 0:
-        return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
+        return {"configured": True, "mode": "local", "in_container": False, "container": "box", "status": "unavailable"}
     cid = next((line.strip() for line in ps_res.stdout.splitlines() if line.strip()), "")
     if not cid:
-        return {"configured": True, "mode": "local", "container": "box", "status": "not_running"}
+        return {"configured": True, "mode": "local", "in_container": False, "container": "box", "status": "not_running"}
     try:
         insp = subprocess.run(
             ["docker", "inspect", "-f", "{{.Name}}|{{.State.Status}}", cid],
@@ -554,21 +594,21 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
             check=False,
         )
         if insp.returncode != 0 or not insp.stdout.strip():
-            return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
+            return {"configured": True, "mode": "local", "in_container": False, "container": "box", "status": "unavailable"}
         raw_name, _, raw_status = insp.stdout.strip().partition("|")
         cname = raw_name.lstrip("/") or "box"
         status = raw_status.strip() or "unknown"
-        return {"configured": True, "mode": "local", "container": cname, "status": status}
+        return {"configured": True, "mode": "local", "in_container": False, "container": cname, "status": status}
     except Exception:
-        return {"configured": True, "mode": "local", "container": "box", "status": "unavailable"}
+        return {"configured": True, "mode": "local", "in_container": False, "container": "box", "status": "unavailable"}
 
 
-def _collect_brief_topic_tasks(root: Path) -> list[dict[str, Any]]:
-    topics_dir = root / "ai_docs" / "topics"
-    if not topics_dir.is_dir():
+def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
+    tasks_dir = root / PROJECT_TASKS_REL
+    if not tasks_dir.is_dir():
         return []
     items: list[dict[str, Any]] = []
-    for fp in sorted(topics_dir.glob("task-*.md")):
+    for fp in sorted(tasks_dir.glob("*.md")):
         txt = fp.read_text(encoding="utf-8", errors="ignore")
         title = fp.stem
         for line in txt.splitlines():
@@ -582,52 +622,63 @@ def _collect_brief_topic_tasks(root: Path) -> list[dict[str, Any]]:
     return items
 
 
+def _collect_optional_skills(root: Path) -> list[str]:
+    skills_dir = root / ".agents" / "skills"
+    if not skills_dir.is_dir():
+        return []
+    found: list[str] = []
+    for sub in sorted(skills_dir.iterdir()):
+        if sub.is_dir() and (sub / "SKILL.md").is_file():
+            found.append(f".agents/skills/{sub.name}/SKILL.md")
+    return found
+
+
 def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     if not dirty_paths:
         return False
     has_work = any(p.startswith(("src/", "docs/")) for p in dirty_paths)
-    has_handoff = any(p in ("README.md", "AGENTS.md", "ai_docs/events.jsonl") for p in dirty_paths)
+    has_handoff = any(p in ("README.md", "AGENTS.md", ".awkit/events.jsonl") for p in dirty_paths)
     return has_work and not has_handoff
 
 
 def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
+    ver_warn = check_cli_version_against_project(root)
+    if ver_warn and not as_json:
+        print(ver_warn, file=sys.stderr)
+
     kit_ver = _read_local_kit_version(root, agents_path)
-    valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_ver)
+    valid_plugins, plugin_errors = discover_active_plugins(root, kit_version=kit_ver)
     plugins_summary: list[dict[str, str]] = []
-    for pid, (_, pdata) in sorted(valid_plugins.items()):
-        rel_skill = str((pdata.get("activation") or {}).get("skill", "SKILL.md")).strip().replace("\\", "/")
-        while rel_skill.startswith("./"):
-            rel_skill = rel_skill[2:]
+    for pid, (_, pdata, source) in sorted(valid_plugins.items()):
         plugins_summary.append(
             {
                 "id": pid,
                 "name": str(pdata.get("name", pid)),
                 "version": str(pdata.get("version", "")),
+                "source": source,
                 "when": str((pdata.get("activation") or {}).get("when", "")),
-                "skill": f"ai_plugins/{pid}/{rel_skill}",
+                "show_cmd": f"awkit plugin show {pid}",
             }
         )
 
     git_info = _collect_brief_git(root)
-    topic_tasks = _collect_brief_topic_tasks(root)
-    completed_topic_tasks = [tt["file"] for tt in topic_tasks if tt["open"] == 0 and tt["done"] > 0]
+    tasks = _collect_brief_tasks(root)
+    completed_tasks = [tt["file"] for tt in tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
-    has_changelog = (
-        (root / "ai_plugins" / "changelog" / "scripts" / "log_tool.py").is_file()
-        or (root / "ai_docs" / "events.jsonl").is_file()
-    )
+    has_changelog = "changelog" in valid_plugins or (root / ".awkit" / "events.jsonl").is_file()
     readme_status = _extract_readme_status(root / "README.md")
-    legacy_b1 = [] if (readme_status["progress"] or readme_status["focus"]) else _extract_b1_items(agents_path)
+    optional_skills = _collect_optional_skills(root)
     payload = {
         "ok": not plugin_errors,
         "root": str(root),
+        "version_warning": ver_warn,
         "readme_status": readme_status,
-        "b1": readme_status["progress"] or legacy_b1,
         "plugins": plugins_summary,
         "plugin_errors": plugin_errors,
-        "topic_tasks": topic_tasks,
-        "completed_topic_tasks": completed_topic_tasks,
+        "skills": optional_skills,
+        "tasks": tasks,
+        "completed_tasks": completed_tasks,
         "git": git_info,
         "recent_events": _collect_brief_events(root, limit=3),
         "container": _collect_brief_container(root),
@@ -637,38 +688,36 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
-    print("=== 开工状态快照 (lint --brief) ===")
-    if readme_status["progress"] or readme_status["focus"]:
-        print("[项目进展与交接]")
-        if readme_status["progress"]:
-            for item in readme_status["progress"]:
-                print(f"  - {item}")
-        else:
-            print("  - （未找到 README.md「当前进展」条目）")
-        if readme_status["focus"]:
-            print("[当前聚焦]")
-            for item in readme_status["focus"]:
-                print(f"  - {item}")
+    print("=== 开工状态快照 (awkit brief) ===")
+    print("[项目进展与交接]")
+    if readme_status["progress"]:
+        for item in readme_status["progress"]:
+            print(f"  - {item}")
     else:
-        print("[B1 交接]")
-        if legacy_b1:
-            for item in legacy_b1:
-                print(f"  - {item}")
-        else:
-            print("  - （未找到 README.md「当前进展」或 B1 交接条目）")
+        print("  - （未找到 README.md「当前进展」条目）")
+    if readme_status["focus"]:
+        print("[当前聚焦]")
+        for item in readme_status["focus"]:
+            print(f"  - {item}")
 
-    print(f"[已安装插件 ({len(plugins_summary)})]")
+    print(f"[已启用插件 ({len(plugins_summary)})]")
     if plugins_summary:
         for p in plugins_summary:
-            print(f"  - {p['id']}: {p['when']} -> {p['skill']}")
+            src_tag = f"[{p['source']}] " if p["source"] == "local" else ""
+            print(f"  - {src_tag}{p['id']}: {p['when']} -> {p['show_cmd']}")
     elif not plugin_errors:
-        print("  - （无；可按需运行 awkit plugin add 或放入 ai_plugins/<id>/）")
+        print("  - （无；可按需运行 awkit plugin add <id> 或放入 .awkit/plugins/<id>/）")
     for pname, errs in sorted(plugin_errors.items()):
-        print(f"  [WARN] 插件 ai_plugins/{pname} 校验失败: {'; '.join(errs)}")
+        print(f"  [WARN] 插件 {pname} 校验失败: {'; '.join(errs)}")
 
-    if topic_tasks:
-        print(f"[专题计划 ({len(topic_tasks)})]")
-        for tt in topic_tasks:
+    if optional_skills:
+        print(f"[已导出本地技能存根 ({len(optional_skills)})]")
+        for sp in optional_skills:
+            print(f"  - {sp}")
+
+    if tasks:
+        print(f"[项目任务清单 ({len(tasks)})]")
+        for tt in tasks:
             print(f"  - {tt['file']}: {tt['title']}（待办={tt['open']}, 已完成={tt['done']}）")
 
     g = payload["git"]
@@ -685,16 +734,18 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         print("[Git] 非 Git 仓库")
 
     c = payload["container"]
-    if c.get("mode") == "remote-ssh":
+    if c.get("in_container"):
+        print(f"[容器] 当前运行在容器内 ({c['container']}) — 直接执行项目命令即可")
+    elif c.get("mode") == "remote-ssh":
         if c.get("status") == "remote_configured":
             print(
                 f"[容器] 模式=remote-ssh (host={c.get('remote_host', '')}, dir={c.get('remote_dir', '')}) — "
-                "本地为控制桩，业务代码与容器命令须在远程服务器原位执行（如已安装远程插件请按下方插件路由执行）"
+                "本地为控制桩，业务代码与容器命令须在远程服务器原位执行（详见 awkit plugin show remote-docker）"
             )
         else:
             print(
                 "[容器] 模式=remote-ssh (配置不完整：请人类在 .docker/.env 补全 "
-                "REMOTE_SSH_HOST=<SSH别名> 与 REMOTE_PROJECT_DIR=<远程绝对路径>，文件顶部附有格式说明)"
+                "REMOTE_SSH_HOST=<SSH别名> 与 REMOTE_PROJECT_DIR=<远程绝对路径>)"
             )
     elif c.get("configured"):
         print(f"[容器] {c['container']} -> {c['status']} (模式=local)")
@@ -711,28 +762,32 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
             print("  - （暂无事件）")
     if handoff_hint:
         if has_changelog:
-            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md 与 events.jsonl 尚未更新（阶段收工时请记得同步）。")
+            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md 与 .awkit/events.jsonl 尚未更新（阶段收工时请记得同步）。")
         else:
             print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")
-    if completed_topic_tasks:
-        print(f"[提醒] 以下专题计划已全部完成，建议归档至 ai_docs/topics/archive/: {', '.join(completed_topic_tasks)}")
+    if completed_tasks:
+        print(f"[提醒] 以下任务清单已全部完成，建议归档至 .awkit/tasks/archive/: {', '.join(completed_tasks)}")
     return 0
 
 
 def _run_tools(root: Path, agents_path: Path, as_json: bool) -> int:
     kit_ver = _read_local_kit_version(root, agents_path)
-    valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_ver)
+    valid_plugins, plugin_errors = discover_active_plugins(root, kit_version=kit_ver)
     tools: list[dict[str, Any]] = [dict(t) for t in BASE_TOOLS]
-    for pid, (_, pdata) in sorted(valid_plugins.items()):
+    for pid, (_, pdata, source) in sorted(valid_plugins.items()):
         for item in (pdata.get("contributions") or {}).get("tools") or []:
             rel_script = str(item["script"]).strip().replace("\\", "/")
             while rel_script.startswith("./"):
                 rel_script = rel_script[2:]
+            tool_name = Path(rel_script).stem
             tools.append(
                 {
                     "plugin": pid,
+                    "source": source,
+                    "tool": tool_name,
                     "scenario": str(item["scenario"]),
-                    "script": f"ai_plugins/{pid}/{rel_script}",
+                    "script": f"awkit run {pid} {tool_name}",
+                    "raw_script": rel_script,
                     "summary": str(item["summary"]),
                     "usage": str(item["usage"]),
                 }
@@ -747,168 +802,70 @@ def _run_tools(root: Path, agents_path: Path, as_json: bool) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
-    print("=== 可用工具总清单 (lint --tools) ===")
-    print("[底座工具]")
+    print("=== 可用工具总清单 (awkit tools) ===")
+    print("[底座命令]")
     for t in tools:
         if t["plugin"] is None:
             print(f"  - {t['scenario']} | `{t['script']}` | {t['summary']} | `{t['usage']}`")
     plugin_tools = [t for t in tools if t["plugin"] is not None]
     if plugin_tools:
-        print(f"[已安装插件工具 ({len(plugin_tools)})]")
+        print(f"[活跃插件工具 ({len(plugin_tools)})]")
         for t in plugin_tools:
             print(f"  - [{t['plugin']}] {t['scenario']} | `{t['script']}` | {t['summary']} | `{t['usage']}`")
     else:
-        print("[已安装插件工具 (0)] （当前无插件声明工具）")
+        print("[活跃插件工具 (0)] （当前无插件声明工具）")
     for pname, errs in sorted(plugin_errors.items()):
-        print(f"[WARN] 插件 ai_plugins/{pname} 校验失败: {'; '.join(errs)}")
+        print(f"[WARN] 插件 {pname} 校验失败: {'; '.join(errs)}")
     return 0
 
 
-_DOCKER_DAEMON_ERR_HINTS = (
-    "permission denied",
-    "cannot connect to the docker daemon",
-    "is the docker daemon running",
-    "error during connect",
-    "pipe/docker_engine",
-    "failed to connect to the docker api",
-    "docker desktop",
-)
-
-
-def _probe_local_docker_image(docker_bin: str, image: str) -> tuple[str, str]:
-    """探测本机单个 Docker 镜像状态，返回 ('present'|'missing'|'unavailable', detail)。"""
-    try:
-        res = subprocess.run(
-            [docker_bin, "image", "inspect", image],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=2,
-            check=False,
-        )
-    except Exception as exc:
-        return "unavailable", str(exc)
-    if res.returncode == 0:
-        return "present", ""
-    err_txt = (res.stderr or res.stdout or "").strip()
-    low = err_txt.lower()
-    if any(hint in low for hint in _DOCKER_DAEMON_ERR_HINTS):
-        return "unavailable", err_txt.splitlines()[0] if err_txt else "Docker 守护进程不可用或权限不足"
-    return "missing", ""
-
-
 def _inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict[str, Any]:
-    """在 --sync-plugins 末尾按当前项目配置探测本机基础镜像并生成定制一行启动命令。"""
-    valid_plugins, _ = discover_installed_plugins(root, kit_version=kit_version)
-    plan = resolve_docker_bootstrap_plan(root, valid_plugins)
-    compose_cmd = f"docker compose -f {COMPOSE_REL}"
-    up_cmd = f"{compose_cmd} up -d --build"
-    if not plan["enabled"]:
-        return {
-            "status": "disabled",
-            "mode": "host",
-            "box_base_image": "",
-            "missing_images": [],
-            "recommended_command": "",
-            "detail": "",
-        }
-    if plan["mode"] == "remote-ssh":
-        return {
-            "status": "remote",
-            "mode": "remote-ssh",
-            "box_base_image": plan["box_base_image"],
-            "missing_images": [],
-            "recommended_command": "",
-            "detail": "",
-        }
+    if not (root / COMPOSE_REL).is_file():
+        return {"status": "disabled", "mode": "host", "missing_images": [], "recommended_command": ""}
+    if is_in_container():
+        return {"status": "in_container", "mode": "container", "missing_images": [], "recommended_command": ""}
+    docker_env = read_docker_env(root)
+    if (docker_env.get("DOCKER_TARGET") or "local").strip().lower() == "remote-ssh":
+        return {"status": "remote", "mode": "remote-ssh", "missing_images": [], "recommended_command": ""}
 
-    base_chain: list[dict[str, str]] = list(plan["base_chain"])
-    box_base = str(plan["box_base_image"])
-    full_build_parts = [f"{compose_cmd} --profile base build {item['service']}" for item in base_chain if item.get("service")]
-    full_cmd = " && ".join([*full_build_parts, up_cmd]) if full_build_parts else up_cmd
-
-    docker_bin = shutil.which("docker")
-    if not docker_bin:
+    registry = collect_base_images(root)
+    required = required_images_for_project(root, registry)
+    up_cmd = f"docker compose -f {COMPOSE_REL} up -d --build"
+    if not shutil.which("docker"):
+        build_cmd = f"awkit docker build-image --dest {root}"
         return {
             "status": "docker_cli_unavailable",
             "mode": "local",
-            "box_base_image": box_base,
-            "missing_images": [],
-            "recommended_command": full_cmd,
-            "detail": "未检测到 docker 命令",
+            "missing_images": [spec.name for spec in required],
+            "recommended_command": f"{build_cmd} && {up_cmd}" if required else up_cmd,
         }
 
-    # 先查最终 box_base_image：若已存在，则本机无需构建任何底层共享镜像
-    if box_base:
-        top_state, top_detail = _probe_local_docker_image(docker_bin, box_base)
-        if top_state == "present":
-            return {
-                "status": "ready",
-                "mode": "local",
-                "box_base_image": box_base,
-                "missing_images": [],
-                "recommended_command": up_cmd,
-                "detail": "",
-            }
-        if top_state == "unavailable":
+    missing: list[str] = []
+    for spec in required:
+        exists = docker_image_exists(spec.image)
+        if exists is None:
             return {
                 "status": "docker_unavailable",
                 "mode": "local",
-                "box_base_image": box_base,
                 "missing_images": [],
-                "recommended_command": full_cmd,
-                "detail": top_detail,
+                "recommended_command": f"awkit docker build-image --dest . && {up_cmd}",
             }
-
-    missing_images: list[str] = []
-    build_parts: list[str] = []
-    unbuildable_missing: list[str] = []
-    for item in base_chain:
-        img = item.get("image", "")
-        svc = item.get("service", "")
-        if not img:
-            continue
-        if img == box_base:
-            state, detail = "missing", ""
-        else:
-            state, detail = _probe_local_docker_image(docker_bin, img)
-        if state == "unavailable":
-            return {
-                "status": "docker_unavailable",
-                "mode": "local",
-                "box_base_image": box_base,
-                "missing_images": [],
-                "recommended_command": full_cmd,
-                "detail": detail,
-            }
-        if state == "missing":
-            missing_images.append(img)
-            if svc:
-                build_parts.append(f"{compose_cmd} --profile base build {svc}")
-            else:
-                unbuildable_missing.append(img)
-
-    if unbuildable_missing:
-        rec_cmd = up_cmd
-    else:
-        rec_cmd = " && ".join([*build_parts, up_cmd]) if build_parts else up_cmd
-
-    return {
-        "status": "missing_base_images" if missing_images else "ready",
-        "mode": "local",
-        "box_base_image": box_base,
-        "missing_images": missing_images,
-        "recommended_command": rec_cmd,
-        "detail": (
-            f"需先拉取或构建外部镜像: {', '.join(unbuildable_missing)}" if unbuildable_missing else ""
-        ),
-    }
+        if not exists:
+            missing.append(spec.name)
+    if missing:
+        targets = " ".join(missing)
+        return {
+            "status": "missing_base_images",
+            "mode": "local",
+            "missing_images": missing,
+            "recommended_command": f"awkit docker build-image {targets} --dest . && {up_cmd}",
+        }
+    return {"status": "ready", "mode": "local", "missing_images": [], "recommended_command": up_cmd}
 
 
-def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
+def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool, sync_skills: bool = False) -> int:
     kit_ver = _read_local_kit_version(root, agents_path)
-    result = sync_plugins(root, kit_version=kit_ver)
+    result = sync_plugins(root, kit_version=kit_ver, sync_skills=sync_skills)
     bootstrap: dict[str, Any] | None = None
     if result["ok"]:
         bootstrap = _inspect_docker_bootstrap(root, kit_version=kit_ver)
@@ -924,12 +881,14 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
     if result["compose_updated"]:
         print(
             f"[SYNC] 已更新 {COMPOSE_REL} 插件编排区块 "
-            f"(box_base_image={result.get('box_base_image', '')}, include={result['compose_includes']})"
+            f"(box_base_image={result.get('box_base_image', '')})"
         )
+    if result.get("deps_updated"):
+        print(f"[SYNC] 已更新依赖文件插件区块: {result['deps_updated']}")
     if result["seeds_copied"]:
         print(f"[SYNC] 已补齐缺失工作区种子: {result['seeds_copied']}")
     if result["log_tags_added"]:
-        print(f"[SYNC] 已合并日志标签至 ai_docs/log_schema.json: {result['log_tags_added']}")
+        print(f"[SYNC] 已合并日志标签至 .awkit/log_schema.json: {result['log_tags_added']}")
     if result.get("docker_env_updated"):
         print("[SYNC] 已创建/更新 .docker/.env（保留全部人类注释与自定义键）")
     if result["errors"]:
@@ -937,66 +896,84 @@ def _run_sync_plugins(root: Path, agents_path: Path, as_json: bool) -> int:
             for err in errs:
                 print(f"[FAIL] 插件同步错误 ({pname}): {err}", file=sys.stderr)
         return 1
-    print(f"[OK] 插件同步完成（已安装插件={len(result['plugins'])}）。")
+    print(f"[OK] 插件同步完成（活跃插件={len(result['plugins'])}）。")
     if bootstrap:
         st = bootstrap.get("status", "")
         rec_cmd = bootstrap.get("recommended_command", "")
         if st == "ready" and rec_cmd:
-            print(f"[DOCKER] 本机已具备基础镜像 ({bootstrap.get('box_base_image', '')})，可直接启动：\n  {rec_cmd}")
+            print(f"[DOCKER] 本机已具备所需基础镜像，可直接启动：\n  {rec_cmd}")
         elif st == "missing_base_images":
             missing_str = ", ".join(bootstrap.get("missing_images") or [])
-            if bootstrap.get("detail"):
-                print(f"[DOCKER] 本机缺少基础镜像 ({missing_str})；{bootstrap['detail']}，就绪后执行：\n  {rec_cmd}")
-            else:
-                print(f"[DOCKER] 本机缺少共享基础镜像 ({missing_str})，首次一键构建并启动：\n  {rec_cmd}")
-        elif st == "docker_unavailable":
-            detail = bootstrap.get("detail") or "守护进程未运行或权限不足"
-            print(
-                f"[DOCKER] 暂无法连接本机 Docker（{detail}）；确认 Docker 已启动（Linux 可加 sudo 或加入 docker 组）后执行：\n"
-                f"  {rec_cmd}"
-            )
+            print(f"[DOCKER] 本机缺少基础镜像 ({missing_str})，请先在宿主机构建：\n  {rec_cmd}")
         elif st == "docker_cli_unavailable":
-            print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 ai_docs/WORKSPACE.md 构建并启动容器。")
+            print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 .docker/README.md 构建并启动容器。")
         elif st == "remote":
-            print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器（见已安装远程插件文档）。")
+            print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
     return 0
 
 
-def main() -> int:
-    _configure_stdio()
+def run_brief(dest: Path, agents: Path | None = None, as_json: bool = False) -> int:
+    root = Path(dest).resolve()
+    ap = resolve_path(root, agents) if agents is not None else (root / "AGENTS.md")
+    return _run_brief(root, ap, as_json)
+
+
+def run_tools(dest: Path, agents: Path | None = None, as_json: bool = False) -> int:
+    root = Path(dest).resolve()
+    ap = resolve_path(root, agents) if agents is not None else (root / "AGENTS.md")
+    return _run_tools(root, ap, as_json)
+
+
+def run_sync_plugins(dest: Path, agents: Path | None = None, as_json: bool = False, sync_skills: bool = False) -> int:
+    root = Path(dest).resolve()
+    ap = resolve_path(root, agents) if agents is not None else (root / "AGENTS.md")
+    return _run_sync_plugins(root, ap, as_json, sync_skills=sync_skills)
+
+
+def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
+    if configure_io:
+        _configure_stdio()
     fast_ap = argparse.ArgumentParser(add_help=False)
+    fast_ap.add_argument("--dest", type=Path, default=Path("."))
     fast_ap.add_argument("--brief", action="store_true")
     fast_ap.add_argument("--tools", action="store_true")
     fast_ap.add_argument("--sync-plugins", action="store_true")
-    fast_ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md")
+    fast_ap.add_argument("--skills", action="store_true")
+    fast_ap.add_argument("--agents", type=Path, default=None)
     fast_ap.add_argument("--json", action="store_true")
     fast_ap.add_argument("--install-hook", action="store_true")
     fast_ap.add_argument("--uninstall-hook", action="store_true")
-    fast_args, _ = fast_ap.parse_known_args()
+    fast_args, _ = fast_ap.parse_known_args(argv)
+
+    root = fast_args.dest.resolve()
+    agents_path = resolve_path(root, fast_args.agents) if fast_args.agents is not None else (root / "AGENTS.md")
+
     if fast_args.install_hook:
-        return _install_pre_commit_hook(ROOT)
+        return _install_pre_commit_hook(root)
     if fast_args.uninstall_hook:
-        return _uninstall_pre_commit_hook(ROOT)
+        return _uninstall_pre_commit_hook(root)
     if fast_args.brief:
-        return _run_brief(ROOT, resolve_path(ROOT, fast_args.agents), fast_args.json)
+        return _run_brief(root, agents_path, fast_args.json)
     if fast_args.tools:
-        return _run_tools(ROOT, resolve_path(ROOT, fast_args.agents), fast_args.json)
+        return _run_tools(root, agents_path, fast_args.json)
     if fast_args.sync_plugins:
-        return _run_sync_plugins(ROOT, resolve_path(ROOT, fast_args.agents), fast_args.json)
+        return _run_sync_plugins(root, agents_path, fast_args.json, sync_skills=fast_args.skills)
 
-    kit_ver = _read_local_kit_version(ROOT, resolve_path(ROOT, fast_args.agents))
-    valid_plugins, _plugin_errors = discover_installed_plugins(ROOT, kit_version=kit_ver)
-    checks, load_errors, check_plugins = discover_checks(AI_SRC_DIR / "lint_checks", plugins=valid_plugins)
+    kit_ver = _read_local_kit_version(root, agents_path)
+    valid_plugins, _plugin_errors = discover_active_plugins(root, kit_version=kit_ver)
+    checks, load_errors, check_plugins = discover_checks(BUILTIN_CHECKS_DIR, root=root, plugins=valid_plugins)
 
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--config", type=Path, default=ROOT / "ai_docs" / "lint_config.json", help="质检配置文件路径")
+    ap = argparse.ArgumentParser(prog="awkit lint", description=__doc__)
+    ap.add_argument("--dest", type=Path, default=Path("."), help="目标项目根目录（默认当前目录）")
+    ap.add_argument("--config", type=Path, default=None, help="质检配置文件路径（默认 <dest>/.awkit/config.json）")
     ap.add_argument("--list", action="store_true", help="列出已安装的检查模块及启用状态")
-    ap.add_argument("--brief", action="store_true", help="输出开工状态快照（B1/已安装插件/专题计划/Git/容器/最近日志）")
-    ap.add_argument("--tools", action="store_true", help="汇总输出底座与已安装插件声明的工具清单")
-    ap.add_argument("--sync-plugins", action="store_true", help="宿主机同步插件技能存根、.docker/compose.yml 插件编排区块、工作区种子与日志标签")
+    ap.add_argument("--brief", action="store_true", help="输出开工状态快照")
+    ap.add_argument("--tools", action="store_true", help="汇总输出底座与活跃插件声明的工具清单")
+    ap.add_argument("--sync-plugins", action="store_true", help="同步插件声明文件至工作区")
+    ap.add_argument("--skills", action="store_true", help="配合 --sync-plugins 导出 .agents/skills/ 存根")
     ap.add_argument("--only", action="append", default=[], help="仅运行指定模块（可重复或逗号分隔）")
     ap.add_argument("--skip", action="append", default=[], help="跳过指定模块（可重复或逗号分隔）")
-    ap.add_argument("--agents", type=Path, default=ROOT / "AGENTS.md", help="AGENTS.md 路径")
+    ap.add_argument("--agents", type=Path, default=None, help="AGENTS.md 路径")
     ap.add_argument("--json", action="store_true", help="以结构化 JSON 输出检查结果")
     ap.add_argument("--install-hook", action="store_true", help="安装 Git pre-commit 治理门禁钩子")
     ap.add_argument("--uninstall-hook", action="store_true", help="卸载 Git pre-commit 治理门禁钩子")
@@ -1006,23 +983,23 @@ def main() -> int:
         if callable(reg):
             reg(ap)
 
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    cfg_path = resolve_path(root, args.config) if args.config is not None else (root / CONFIG_REL)
     try:
-        raw_config = load_config(resolve_path(ROOT, args.config))
+        raw_config = load_config(cfg_path)
     except Exception as exc:
-        msg = f"[FAIL] 质检配置文件加载失败 ({args.config}): {exc}"
+        msg = f"[FAIL] 质检配置文件加载失败 ({cfg_path}): {exc}"
         if args.json:
             print(json.dumps({"ok": False, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
         else:
             print(msg, file=sys.stderr)
         return 1
 
-    # 按 plugin_id 隔离保存插件 default_options（杜绝跨插件或污染 governance 命名空间）
     disabled_set = {x for x in (raw_config.get("disabled") or []) if isinstance(x, str)}
     plugin_default_options: dict[str, dict[str, Any]] = {}
     plugin_enabled: list[str] = []
     plugin_on_demand: set[str] = set()
-    for pid, (_, pdata) in sorted(valid_plugins.items()):
+    for pid, (_, pdata, _) in sorted(valid_plugins.items()):
         checks_cfg = (pdata.get("contributions") or {}).get("checks") or {}
         d_opts = checks_cfg.get("default_options") or {}
         if isinstance(d_opts, dict) and d_opts:
@@ -1133,10 +1110,10 @@ def main() -> int:
                 to_run.append(name)
 
     ctx = LintContext(
-        root=ROOT,
+        root=root,
         config=config,
         args=args,
-        agents_path=resolve_path(ROOT, args.agents),
+        agents_path=agents_path,
         check_plugins=check_plugins,
         plugin_default_options=plugin_default_options,
     )

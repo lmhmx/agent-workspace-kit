@@ -17,11 +17,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-AI_SRC_DIR = Path(__file__).resolve().parent
-if str(AI_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(AI_SRC_DIR))
+PKG_DIR = Path(__file__).resolve().parent
+PKG_PARENT = PKG_DIR.parent
 
-from hook_utils import (  # noqa: E402
+from . import common  # noqa: E402
+from .hook_utils import (  # noqa: E402
     EXIT_ALLOW,
     HOOK_BUS_ENV,
     configure_stdio,
@@ -35,32 +35,26 @@ from hook_utils import (  # noqa: E402
     resolve_format,
     resolve_project_root,
 )
-from lint_checks._plugin_runtime import HOOK_EVENTS, resolve_within_dir  # noqa: E402
+from .plugin_runtime import (  # noqa: E402
+    HOOK_EVENTS,
+    discover_active_plugins,
+    resolve_plugin_file,
+    resolve_within_dir,
+)
 
 
-def _discover_plugin_hooks(root: Path, event: str) -> list[tuple[str, str, Path | None, str | None]]:
-    """扫描 ai_plugins/*/plugin.json，按插件 id 排序返回 (plugin_id, dir_name, script_path, error)。"""
-    plugins_dir = root / "ai_plugins"
-    if not plugins_dir.is_dir():
-        return []
-    entries: list[tuple[str, str, Path | None, str | None]] = []
-    for entry in sorted(plugins_dir.iterdir(), key=lambda p: p.name):
-        if entry.name.startswith(".") or entry.name == "__pycache__" or entry.name.endswith(".new") or not entry.is_dir():
+def _discover_plugin_hooks(root: Path, event: str) -> list[tuple[str, str, Path | None, str | None, str]]:
+    """按插件 id 排序返回 (plugin_id, dir_name, script_path, error, source)。"""
+    active, plugin_errors = discover_active_plugins(root, common.PLUGINS_DIR)
+    entries: list[tuple[str, str, Path | None, str | None, str]] = []
+
+    for err_name, errs in sorted(plugin_errors.items()):
+        if err_name.startswith("_"):
             continue
-        manifest_path = entry / "plugin.json"
-        if not manifest_path.is_file():
-            entries.append((entry.name, entry.name, None, "缺少 plugin.json"))
-            continue
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError) as exc:
-            entries.append((entry.name, entry.name, None, f"plugin.json 解析失败: {exc}"))
-            continue
-        if not isinstance(data, dict):
-            entries.append((entry.name, entry.name, None, "plugin.json 根节点必须为对象"))
-            continue
-        pid = str(data.get("id") or entry.name).strip()
-        contribs = data.get("contributions")
+        entries.append((err_name, err_name, None, "; ".join(errs), "local"))
+
+    for pid, (pdir, pdata, source) in sorted(active.items()):
+        contribs = pdata.get("contributions")
         if not isinstance(contribs, dict):
             continue
         hooks = contribs.get("hooks")
@@ -68,31 +62,16 @@ def _discover_plugin_hooks(root: Path, event: str) -> list[tuple[str, str, Path 
             continue
         rel_script = hooks.get(event)
         if not isinstance(rel_script, str) or not rel_script.strip():
-            entries.append((pid, entry.name, None, f"contributions.hooks.{event} 必须为非空相对路径"))
+            entries.append((pid, pid, None, f"contributions.hooks.{event} 必须为非空相对路径", source))
             continue
-        target, err = resolve_within_dir(entry, rel_script, f"contributions.hooks.{event}")
-        if err:
-            entries.append((pid, entry.name, None, err))
-        elif target is None or not target.is_file():
-            entries.append((pid, entry.name, None, f"钩子脚本不存在: {rel_script}"))
+        target = resolve_plugin_file(root, pid, pdir, rel_script)
+        if target is None or not target.is_file():
+            entries.append((pid, pid, None, f"钩子脚本不存在: {rel_script}", source))
         else:
-            entries.append((pid, entry.name, target, None))
+            entries.append((pid, pid, target, None, source))
 
     entries.sort(key=lambda item: (item[0], item[1]))
     return entries
-
-
-def _is_builtin_plugin_in_manifest(root: Path, dir_name: str) -> bool:
-    """判断 ai_plugins/<dir_name> 在清单中是否为受保护的内置插件（防止借破坏内置护栏 plugin.json 绕过门禁）。"""
-    manifest_path = root / "ai_docs" / ".kit-manifest.json"
-    if not manifest_path.is_file():
-        return True
-    try:
-        m_obj = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-    except Exception:
-        return True
-    p_meta = (m_obj.get("plugins") or {}).get(dir_name) if isinstance(m_obj, dict) else None
-    return isinstance(p_meta, dict) and p_meta.get("source") == "builtin"
 
 
 def _extract_hook_text(raw_stdout: str) -> str:
@@ -168,12 +147,14 @@ def _run_hook_script(
     env[HOOK_BUS_ENV] = "1"
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    # 注入 ai_src 到 PYTHONPATH，便于插件钩子按需复用底座 hook_utils
-    ai_src_str = str(AI_SRC_DIR)
+    env["AWKIT_PROJECT_ROOT"] = str(root)
+    # 注入 awkit 所在路径到 PYTHONPATH，便于插件钩子复用 awkit.hook_utils
     old_pp = env.get("PYTHONPATH", "")
     pp_entries = [p for p in old_pp.split(os.pathsep) if p]
-    if ai_src_str not in pp_entries:
-        env["PYTHONPATH"] = os.pathsep.join([ai_src_str, *pp_entries]) if pp_entries else ai_src_str
+    for inject in (str(PKG_DIR), str(PKG_PARENT)):
+        if inject not in pp_entries:
+            pp_entries.insert(0, inject)
+    env["PYTHONPATH"] = os.pathsep.join(pp_entries)
     cmd = [sys.executable, str(script_path), event, "--root", str(root), "--format", fmt, *extra_args]
     return subprocess.run(
         cmd,
@@ -242,14 +223,14 @@ def _dispatch_blocking(
     if override_val is not None:
         extra_args = [f"{override_flag}={override_val}"] if override_val.startswith("-") else [override_flag, override_val]
 
-    for pid, dir_name, script_path, err in hooks:
+    for pid, dir_name, script_path, err, source in hooks:
         if err is not None or script_path is None:
-            # 解除自锁：当本地第三方插件的 plugin.json 写坏时，允许编辑该 plugin.json 本身以修复语法（受保护内置插件除外）
+            # 解除自锁：当本地自定义插件的 plugin.json 写坏时，允许编辑该 plugin.json 本身以修复语法
             if (
                 event == "pre-edit"
+                and source == "local"
                 and target_rel
-                and path_eq(target_rel, f"ai_plugins/{dir_name}/plugin.json")
-                and not _is_builtin_plugin_in_manifest(root, dir_name)
+                and path_eq(target_rel, f".awkit/plugins/{dir_name}/plugin.json")
             ):
                 continue
             return emit_block(f"插件 {pid} {event} 钩子异常（fail-closed）: {err or '未知错误'}")
@@ -290,7 +271,7 @@ def _dispatch_advisory(event: str, args: argparse.Namespace) -> int:
     )
 
     chunks: list[str] = []
-    for pid, _dir_name, script_path, err in hooks:
+    for pid, _dir_name, script_path, err, _source in hooks:
         if err is not None or script_path is None:
             if event == "session-start":
                 chunks.append(f"[WARN] 插件 {pid} {event} 钩子不可用: {err or '未知错误'}")
@@ -333,7 +314,7 @@ def _dispatch_advisory(event: str, args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", type=Path, default=None, help="项目根目录（默认按 ai_src/ 或当前工作目录推断）")
+    ap.add_argument("--root", type=Path, default=None, help="项目根目录（默认按 .awkit/ 或当前工作目录推断）")
     sub = ap.add_subparsers(dest="event", required=True)
     fmt_choices = ("auto", "claude", "cursor", "text")
 
@@ -348,9 +329,10 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def main() -> int:
-    configure_stdio()
-    args = build_parser().parse_args()
+def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
+    if configure_io:
+        configure_stdio()
+    args = build_parser().parse_args(argv)
     if args.event == "pre-edit":
         return _dispatch_blocking("pre-edit", args, args.path, "--path", "file_path")
     if args.event == "pre-bash":

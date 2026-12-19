@@ -9,7 +9,7 @@ description: "科学计算、数值仿真、数据分析与 300 DPI 科研绘图
 
 ## 1. 依赖装配与执行环境
 
-本插件通过 `ai_plugins/sci-compute/requirements.txt` 声明 NumPy / SciPy / Pandas / Matplotlib / Seaborn / Plotly / SymPy / OpenPyXL / Jupyter 基础包。
+本插件通过 `requirements.txt` 声明 NumPy / SciPy / Pandas / Matplotlib / Seaborn / Plotly / SymPy / OpenPyXL / Jupyter 基础包，`awkit plugin sync` 会自动将其合并到 `.docker/requirements.txt` 插件区块。
 
 - **Docker 模式（默认，存在 `.docker/compose.yml`）**：
   - `.docker/Dockerfile` 自动收集并装入 `box` 服务镜像；首次添加本插件后重建并启动容器，所有数值计算与绘图脚本一律在容器内执行（遵循 A5，严禁在宿主机直跑 `src/` 业务 Python）：
@@ -18,13 +18,13 @@ description: "科学计算、数值仿真、数据分析与 300 DPI 科研绘图
     docker compose -f .docker/compose.yml exec box python src/simulate.py
     ```
 - **本机无容器模式（`--no-docker`）**：
-  - 在项目独立虚拟环境（`.venv` / `conda`）中运行 `pip install -r ai_plugins/sci-compute/requirements.txt` 安装依赖，然后直接执行 `python src/simulate.py`（禁止污染全局 Python 环境）。
+  - 在项目独立虚拟环境（`.venv` / `conda`）中安装 `.docker/requirements.txt` 或插件依赖，然后直接执行 `python src/simulate.py`（禁止污染全局 Python 环境）。
 
 ## 2. 基线数据同源原则
 
 - 所有关键数值计算结果、消融指标与实验基线必须固化至结构化数据文件（如 `results/*.json` 或 `results/*.csv`），记录参数配置与随机种子。
 - 科研插图脚本与下游报告/表格必须读取同一份结构化数据源，禁止在绘图脚本或文档中硬编码手工抄录数字。
-- 过程缓存（`*.npy`、`*.npz`、`*.h5`、`*.mat`、`*.parquet`、`*.pkl`）已由项目根目录 `.gitignore` 统一忽略，中间草稿统一输出至 `.ai-tmp/`。
+- 过程缓存（`*.npy`、`*.npz`、`*.h5`、`*.mat`、`*.parquet`、`*.pkl`）已由项目根目录 `.gitignore` 统一忽略，中间草稿统一输出至 `.awkit/tmp/`。
 
 ## 3. 300 DPI 科研绘图与无头后端规范
 

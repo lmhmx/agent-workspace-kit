@@ -46,10 +46,12 @@ def _configure_stdio() -> None:
 
 
 def _infer_project_root() -> Path:
+    env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+    if env_root and Path(env_root).is_dir():
+        return Path(env_root).resolve()
     here = Path(__file__).resolve()
-    # ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py -> parents[3]
-    if len(here.parents) >= 4:
-        cand = here.parents[3]
+    if len(here.parents) >= 5 and here.parents[2].name == "plugins" and here.parents[3].name == ".awkit":
+        cand = here.parents[4]
         if (cand / COMPOSE_REL).is_file() or (cand / "AGENTS.md").is_file():
             return cand
     return Path.cwd().resolve()
@@ -294,7 +296,7 @@ def merge_compose_override_text(
 
 
 def _detect_project_title(root: Path) -> str:
-    mp = root / "ai_docs" / ".kit-manifest.json"
+    mp = root / ".awkit" / "manifest.json"
     if mp.is_file():
         try:
             m = json.loads(mp.read_text(encoding="utf-8-sig"))
@@ -392,19 +394,14 @@ def _validate_compose_override(root: Path, docker_bin: str | None, candidate_tex
 def _discover_local_helper_images(root: Path) -> list[str]:
     """从当前项目配置按优先级返回可用作 chown 的本机底座镜像候选列表（零外网拉取）。"""
     candidates: list[str] = []
-    ai_src = root / "ai_src"
-    if (ai_src / "lint_checks" / "_plugin_runtime.py").is_file():
-        if str(ai_src) not in sys.path:
-            sys.path.insert(0, str(ai_src))
-        try:
-            from lint_checks import resolve_docker_bootstrap_plan  # type: ignore
-
-            plan = resolve_docker_bootstrap_plan(root)
-            for img in (plan.get("box_base_image"), plan.get("default_base_image")):
-                if isinstance(img, str) and img.strip() and img.strip() not in candidates:
-                    candidates.append(img.strip())
-        except Exception:
-            pass
+    try:
+        from awkit import plugin_runtime
+        plan = plugin_runtime.resolve_docker_bootstrap_plan(root)
+        for img in (plan.get("box_base_image"), plan.get("default_base_image")):
+            if isinstance(img, str) and img.strip() and img.strip() not in candidates:
+                candidates.append(img.strip())
+    except Exception:
+        pass
     if "common-ai-base:1" not in candidates:
         candidates.append("common-ai-base:1")
     return candidates
@@ -538,7 +535,7 @@ def _run_check(
     print(f"[WARN] VS Code Dev Containers 本机环境未就绪（volume={volume_name}）：")
     for iss in issues:
         print(f"  - {iss}")
-    print("请运行：python ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py")
+    print("请运行：awkit run vscode-devcontainer setup_devcontainer")
     return 1
 
 
@@ -723,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
             chown_status = "deferred_no_base_image"
             warnings.append(
                 f"本机尚未构建底座镜像，暂未对共享卷 {volume_name} 执行 chown -R {uid}:{gid}；"
-                "请先运行 `python3 ai_src/lint.py --sync-plugins` 按提示建完底座镜像后，再重新执行本脚本完成权限修正。"
+                "请先运行 `awkit docker build-image --dest .` 按提示建完底座镜像后，再重新执行本脚本完成权限修正。"
             )
         else:
             ch_res = subprocess.run(

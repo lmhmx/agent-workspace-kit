@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import common
-from .common import BRIDGE_SPECS, COMPOSE_REL, DEVCONTAINER_REL, NAME_RE, splice_agents_managed
+from .common import BRIDGE_SPECS, COMPOSE_REL, DEVCONTAINER_REL, NAME_RE, read_project_config, splice_agents_managed
 from .plugins import PROJECT_PLUGINS_REL
 
 
@@ -30,21 +30,6 @@ class EnvPlan:
     fonts_dir: str | None = None
     remove_fonts_dir: bool = False
     uid_gid: tuple[int, int] | None = None
-
-
-@dataclass
-class PluginPlan:
-    """单个已安装插件目录的升级/保留计划。"""
-
-    plugin_id: str
-    mode: str  # "noop" | "synced" | "update" | "resolved" | "resolved_noop" | "conflict" | "preserve_local"
-    source: str  # "builtin" | "local"
-    current_version: str
-    target_version: str
-    upstream_dir: Path | None
-    current_digest: str
-    upstream_digest: str
-    expected_digest: str
 
 
 @dataclass
@@ -67,6 +52,7 @@ class UpgradePlan:
     enable_docker_now: bool
     staged_docker_seeds: dict[str, bytes]
     needs_host_fonts: bool
+    enabled_plugins: list[str]
     extra_bridges: list[str]
     all_bridges: list[str]
     pending_bridges: list[str]
@@ -76,19 +62,15 @@ class UpgradePlan:
     cur_agents: str
     new_agents: str
     planned_agents: str
-    planned_part_a_new: str | None
-    cur_pa: tuple[str, int, int] | None
-    new_pa: tuple[str, int, int]
-    part_a_mode: str
-    expected_pa_hash: str
+    planned_part_b_new: str | None
+    cur_pb: tuple[str, int, int] | None
+    new_pb: tuple[str, int, int]
+    part_b_mode: str
+    expected_pb_hash: str
     expected_sec0_hash: str
-    new_pa_hash: str
+    new_pb_hash: str
     new_sec0_hash: str
     override_note: str | None
-    tools_mode: str
-    cur_tools: str
-    planned_tools: str | None
-    planned_tools_new: str | None
     update_dockerfile_from: bool
     cur_dockerfile: str
     planned_dockerfile: str
@@ -96,9 +78,7 @@ class UpgradePlan:
     staged_managed_bytes: dict[str, bytes]
     staged_managed_hashes: dict[str, str]
     remove_plans: list[tuple[str, str]]
-    plugin_plans: list[PluginPlan]
     plugin_sync_needed: bool
-    expected_compose_includes: list[str]
     pending_migrations: list[tuple[str, dict, Callable[..., str]]]
     final_applied_migrations: list[str]
     env_plan: EnvPlan
@@ -153,7 +133,10 @@ def _infer_legacy_project(dest: Path, builtin_plugins: dict[str, tuple[Path, dic
     m_ver = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", agents_txt)
     inferred_ver = m_ver.group(1) if m_ver else "adopted"
 
-    inferred_plugins: dict[str, dict[str, str]] = {}
+    cfg = read_project_config(dest)
+    enabled_plugins: list[str] = [
+        str(p).strip() for p in (cfg.get("enabled_plugins") or []) if isinstance(p, str) and p.strip()
+    ]
     plugins_root = dest / PROJECT_PLUGINS_REL
     if plugins_root.is_dir():
         for entry in sorted(plugins_root.iterdir(), key=lambda p: p.name.lower()):
@@ -165,20 +148,14 @@ def _infer_legacy_project(dest: Path, builtin_plugins: dict[str, tuple[Path, dic
             try:
                 pdata = json.loads(pj.read_text(encoding="utf-8-sig"))
                 pid = str(pdata.get("id") or entry.name)
-                ver = str(pdata.get("version", "1.0.0"))
             except Exception:
                 pid = entry.name
-                ver = "1.0.0"
-            src_kind = "builtin" if pid in builtin_plugins else "local"
-            inferred_plugins[pid] = {
-                "version": ver,
-                "source": src_kind,
-                "digest": "",
-            }
+            if pid not in enabled_plugins:
+                enabled_plugins.append(pid)
 
     has_docker = (dest / COMPOSE_REL).is_file()
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "kit_version": inferred_ver,
         "kit_commit": "adopted",
         "docker": has_docker,
@@ -188,11 +165,11 @@ def _infer_legacy_project(dest: Path, builtin_plugins: dict[str, tuple[Path, dic
             "desc": desc,
             "base_image": common.parse_base_image() if has_docker else "",
         },
-        "plugins": inferred_plugins,
+        "enabled_plugins": enabled_plugins,
         "bridges": [],
         "devcontainer": (dest / DEVCONTAINER_REL).is_file(),
         "applied_migrations": [],
-        "part_a": {"sha256": "", "sec0_sha256": "", "override": None},
+        "part_b": {"sha256": "", "sec0_sha256": "", "override": None},
         "managed": {},
         "resolved_conflicts": {},
     }
@@ -240,55 +217,26 @@ def format_upgrade_diffs(plan: UpgradePlan) -> list[str]:
     """基于 UpgradePlan 生成与 apply_upgrade 完全一致的 unified diff 列表。"""
     chunks: list[str] = []
 
-    if plan.part_a_mode == "conflict":
+    if plan.part_b_mode == "conflict":
         d_direct = _format_unified_diff(plan.cur_agents, plan.planned_agents, "a/AGENTS.md", "b/AGENTS.md")
         if d_direct:
             chunks.append(d_direct)
-        to_note = "[conflict -> AGENTS.md.part-a.new]"
-        if plan.cur_pa is not None:
-            target_agents = splice_agents_managed(plan.cur_agents, plan.new_agents, plan.new_pa, plan.cur_pa)
+        to_note = "[conflict -> AGENTS.md.part-b.new]"
+        if plan.cur_pb is not None:
+            target_agents = splice_agents_managed(plan.cur_agents, plan.new_agents, plan.new_pb, plan.cur_pb)
             d = _format_unified_diff(plan.cur_agents, target_agents, "a/AGENTS.md", "b/AGENTS.md", to_note)
         else:
-            m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", plan.cur_agents, re.DOTALL) or re.search(
-                r"(# Part A.*)\Z", plan.cur_agents, re.DOTALL
+            d = _format_unified_diff(
+                plan.cur_agents,
+                plan.planned_part_b_new or (plan.new_pb[0] + "\n"),
+                "a/AGENTS.md",
+                "b/AGENTS.md.part-b.new",
+                to_note,
             )
-            if m_legacy:
-                target_agents = splice_agents_managed(
-                    plan.cur_agents,
-                    plan.new_agents,
-                    plan.new_pa,
-                    (m_legacy.group(1), m_legacy.start(1), m_legacy.end(1)),
-                )
-                d = _format_unified_diff(plan.cur_agents, target_agents, "a/AGENTS.md", "b/AGENTS.md", to_note)
-            else:
-                d = _format_unified_diff(
-                    plan.cur_agents,
-                    plan.planned_part_a_new or (plan.new_pa[0] + "\n"),
-                    "a/AGENTS.md",
-                    "b/AGENTS.md.part-a.new",
-                    to_note,
-                )
         if d:
             chunks.append(d)
     else:
         d = _format_unified_diff(plan.cur_agents, plan.planned_agents, "a/AGENTS.md", "b/AGENTS.md")
-        if d:
-            chunks.append(d)
-
-    if plan.tools_mode in ("copy", "overwrite", "patch") and plan.planned_tools is not None:
-        from_label = "/dev/null" if plan.tools_mode == "copy" else "a/ai_src/TOOLS.md"
-        old_t = "" if plan.tools_mode == "copy" else plan.cur_tools
-        d = _format_unified_diff(old_t, plan.planned_tools, from_label, "b/ai_src/TOOLS.md")
-        if d:
-            chunks.append(d)
-    elif plan.tools_mode == "conflict" and plan.planned_tools_new is not None:
-        d = _format_unified_diff(
-            plan.cur_tools,
-            plan.planned_tools_new,
-            "a/ai_src/TOOLS.md",
-            "b/ai_src/TOOLS.md",
-            "[conflict -> ai_src/TOOLS.md.new]",
-        )
         if d:
             chunks.append(d)
 
@@ -326,28 +274,6 @@ def format_upgrade_diffs(plan: UpgradePlan) -> list[str]:
                 chunks.append(f"Binary files /dev/null and b/{rel} differ (copy)\n")
                 continue
             d = _format_unified_diff("", new_txt, "/dev/null", f"b/{rel}")
-            if d:
-                chunks.append(d)
-
-    # 内置插件升级/冲突差异预览
-    for pp in plan.plugin_plans:
-        if pp.mode not in ("update", "conflict") or pp.upstream_dir is None:
-            continue
-        cur_pdir = plan.dest / PROJECT_PLUGINS_REL / pp.plugin_id
-        cur_files = _collect_dir_files(cur_pdir)
-        up_files = _collect_dir_files(pp.upstream_dir)
-        to_note = f"[conflict -> {PROJECT_PLUGINS_REL}/{pp.plugin_id}.new]" if pp.mode == "conflict" else ""
-        for rel in sorted(set(cur_files) | set(up_files)):
-            full_rel = f"{PROJECT_PLUGINS_REL}/{pp.plugin_id}/{rel}"
-            try:
-                old_txt = cur_files[rel].read_text(encoding="utf-8") if rel in cur_files else ""
-                new_txt = up_files[rel].read_text(encoding="utf-8") if rel in up_files else ""
-            except UnicodeDecodeError:
-                chunks.append(f"Binary files a/{full_rel} and b/{full_rel} differ ({pp.mode})\n")
-                continue
-            from_label = "/dev/null" if rel not in cur_files else f"a/{full_rel}"
-            to_label = "/dev/null" if rel not in up_files else f"b/{full_rel}"
-            d = _format_unified_diff(old_txt, new_txt, from_label, to_label, to_note)
             if d:
                 chunks.append(d)
 

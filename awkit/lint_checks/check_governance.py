@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""核心内置质检模块：AGENTS.md 容量与 Part A 防篡改、B4/B5 上限、ai_plugins 契约与同步、decisions/topics/桥接文件/密钥兜底校验。"""
+"""核心内置质检模块：AGENTS.md 容量与 Part B 防篡改、A3/A4 上限、插件契约与同步、decisions/桥接/密钥兜底校验。"""
 from __future__ import annotations
 
 import importlib.util
@@ -9,26 +9,26 @@ import os
 import re
 from pathlib import Path
 
-from lint_checks import (
+from awkit import common
+from awkit.lint_checks import (
     COMPOSE_REL,
     LintContext,
     check_plugin_conflicts,
     check_plugins_sync_status,
-    discover_installed_plugins,
+    discover_active_plugins,
     normalize_compose_for_hash,
     parse_kit_version_from_agents,
-    sha256_dir,
     sha256_file,
     sha256_norm,
 )
 
 NAME = "governance"
-DESCRIPTION = "检查 AGENTS.md 容量/Part A 防篡改/B4-B5 上限、ai_plugins 契约与同步、decisions/topics/桥接文件、.gitignore 与日志同步"
+DESCRIPTION = "检查 AGENTS.md 容量/Part B 防篡改/A3-A4 上限、插件契约与同步、decisions/桥接文件、.gitignore 与日志同步"
 
-PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
+PART_B_RE = common.PART_B_RE
 STRAY_ROOT_FILES = ("SUMMARY.md", "notes.txt", "TODO.md")
 BRIDGE_FILES = ("CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md")
-NESTED_SKIP_DIRS = {".git", ".ai-tmp", "legacy", "reference", "node_modules", ".venv", "__pycache__", "ai_plugins"}
+NESTED_SKIP_DIRS = {".git", ".awkit", "legacy", "reference", "node_modules", ".venv", "__pycache__"}
 WIN_ABS_RE = re.compile(r"""(?:['"][A-Za-z]:[\\/]|/mnt/[a-z]/)""")
 SKILL_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(?:(.*?)\n)?---[ \t]*(?:\n|\Z)", re.DOTALL)
 
@@ -57,24 +57,8 @@ def _exists_case_sensitive(base_dir: Path, rel_link: str) -> bool:
     return cur.exists()
 
 
-def _find_sec0_end(agents_txt: str) -> int:
-    candidates: list[int] = []
-    m = PART_A_RE.search(agents_txt)
-    if m:
-        candidates.append(m.start(1))
-    m_pa = re.search(r"^# Part A\b", agents_txt, re.MULTILINE)
-    if m_pa:
-        candidates.append(m_pa.start())
-    m_pb = re.search(r"^# Part B\b", agents_txt, re.MULTILINE)
-    if m_pb:
-        candidates.append(m_pb.start())
-    return min(candidates) if candidates else len(agents_txt)
-
-
 def _extract_sec0_norm(agents_txt: str) -> str:
-    head = agents_txt[: _find_sec0_end(agents_txt)]
-    head = re.sub(r"^> \*\*模板基线\*\*.*$", "> **模板基线**", head, count=1, flags=re.MULTILINE)
-    return head.replace("\r\n", "\n").strip()
+    return common.extract_sec0_normalized(agents_txt)
 
 
 def _sha256_norm(text: str) -> str:
@@ -86,19 +70,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _is_raw_template(agents_txt: str) -> bool:
-    return ("{{" + "KIT_VERSION}}") in agents_txt and ("{{" + "INIT_DATE}}") in agents_txt
-
-
-def _find_h2_by_keywords(part_b_txt: str, candidates: list[tuple[str, tuple[str, ...]]]) -> tuple[str, str]:
-    lines = part_b_txt.splitlines()
-    for prefix, keywords in candidates:
-        for idx, line in enumerate(lines):
-            if line.startswith("## ") and prefix in line and any(kw in line for kw in keywords):
-                end = idx + 1
-                while end < len(lines) and not (lines[end].startswith("## ") or lines[end].startswith("# ")):
-                    end += 1
-                return prefix.rstrip("."), "\n".join(lines[idx + 1 : end])
-    return "", ""
+    return ("{{" + "KIT_VERSION}}") in agents_txt
 
 
 def _extract_h2_section(text: str, prefix: str) -> str:
@@ -119,14 +91,14 @@ def _lint_agents(
     root: Path,
     agents_path: Path,
     max_total_lines: int,
-    max_part_b_lines: int,
+    max_part_a_lines: int,
     max_total_chars: int,
-    max_part_b_chars: int,
-    b4_max_items: int,
-    b5_max_rows: int,
+    max_part_a_chars: int,
+    a3_max_items: int,
+    a4_max_rows: int,
     bullet_max_chars: int,
     warn_total_lines: int = 160,
-    warn_part_b_lines: int = 90,
+    warn_part_a_lines: int = 90,
     warn_total_chars: int = 10000,
 ) -> tuple[list[str], list[str], str]:
     issues: list[str] = []
@@ -136,86 +108,75 @@ def _lint_agents(
 
     txt = agents_path.read_text(encoding="utf-8-sig")
     lines = txt.splitlines()
-    part_b_idx = next((i for i, l in enumerate(lines) if l.startswith("# Part B")), None)
-    part_a_idx = next(
-        (i for i, l in enumerate(lines) if l.startswith("<!-- KIT:PART-A BEGIN") or l.startswith("# Part A")),
+    part_a_idx = next((i for i, l in enumerate(lines) if l.startswith("# Part A")), None)
+    part_b_idx = next(
+        (i for i, l in enumerate(lines) if l.startswith("<!-- KIT:PART-B BEGIN") or l.startswith("# Part B")),
         None,
     )
     total_lines = len(lines)
-    if part_b_idx is not None:
-        if part_a_idx is not None and part_a_idx > part_b_idx:
-            pb_slice = lines[part_b_idx:part_a_idx]
-            while pb_slice and not pb_slice[-1].strip():
-                pb_slice.pop()
-            if pb_slice and re.match(r"^---+$", pb_slice[-1].strip()):
-                pb_slice.pop()
-                while pb_slice and not pb_slice[-1].strip():
-                    pb_slice.pop()
-        else:
-            pb_slice = lines[part_b_idx:]
-        part_b_lines = len(pb_slice)
-        part_b_txt = "\n".join(pb_slice)
+    if part_a_idx is not None:
+        end_idx = part_b_idx if (part_b_idx is not None and part_b_idx > part_a_idx) else total_lines
+        pa_slice = lines[part_a_idx:end_idx]
+        while pa_slice and not pa_slice[-1].strip():
+            pa_slice.pop()
+        if pa_slice and re.match(r"^---+$", pa_slice[-1].strip()):
+            pa_slice.pop()
+            while pa_slice and not pa_slice[-1].strip():
+                pa_slice.pop()
+        part_a_lines = len(pa_slice)
+        part_a_txt = "\n".join(pa_slice)
     else:
-        part_b_lines = 0
-        part_b_txt = ""
+        part_a_lines = 0
+        part_a_txt = ""
     total_chars = len(txt)
-    part_b_chars = len(part_b_txt)
+    part_a_chars = len(part_a_txt)
 
     print(
-        f"[AGENTS] 行数={total_lines}/{max_total_lines} (Part B={part_b_lines}/{max_part_b_lines}), "
-        f"字符数={total_chars}/{max_total_chars} (Part B={part_b_chars}/{max_part_b_chars})"
+        f"[AGENTS] 行数={total_lines}/{max_total_lines} (Part A={part_a_lines}/{max_part_a_lines}), "
+        f"字符数={total_chars}/{max_total_chars} (Part A={part_a_chars}/{max_part_a_chars})"
     )
-    if part_b_idx is None:
-        issues.append("AGENTS.md 缺少 '# Part B' 一级标题")
+    if part_a_idx is None:
+        issues.append("AGENTS.md 缺少 '# Part A' 一级标题")
     if total_lines > max_total_lines:
         issues.append(f"AGENTS.md 全文行数超限: {total_lines} > {max_total_lines}")
     elif warn_total_lines > 0 and total_lines > warn_total_lines:
-        warnings.append(f"AGENTS.md 全文行数接近上限（建议精简或下沉至专题）: {total_lines} > {warn_total_lines}（硬限 {max_total_lines}）")
-    if part_b_lines > max_part_b_lines:
-        issues.append(f"AGENTS.md Part B 行数超限: {part_b_lines} > {max_part_b_lines}")
-    elif warn_part_b_lines > 0 and part_b_lines > warn_part_b_lines:
-        warnings.append(f"AGENTS.md Part B 行数接近上限（建议精简或下沉至专题）: {part_b_lines} > {warn_part_b_lines}（硬限 {max_part_b_lines}）")
+        warnings.append(f"AGENTS.md 全文行数接近上限（建议精简或下沉至 docs/dev/）: {total_lines} > {warn_total_lines}（硬限 {max_total_lines}）")
+    if part_a_lines > max_part_a_lines:
+        issues.append(f"AGENTS.md Part A 行数超限: {part_a_lines} > {max_part_a_lines}")
+    elif warn_part_a_lines > 0 and part_a_lines > warn_part_a_lines:
+        warnings.append(f"AGENTS.md Part A 行数接近上限（建议精简或下沉至 docs/dev/）: {part_a_lines} > {warn_part_a_lines}（硬限 {max_part_a_lines}）")
     if total_chars > max_total_chars:
         issues.append(f"AGENTS.md 全文字符数超限: {total_chars} > {max_total_chars}")
     elif warn_total_chars > 0 and total_chars > warn_total_chars:
-        warnings.append(f"AGENTS.md 全文字符数接近上限（建议精简或下沉至专题）: {total_chars} > {warn_total_chars}（硬限 {max_total_chars}）")
-    if part_b_chars > max_part_b_chars:
-        issues.append(f"AGENTS.md Part B 字符数超限: {part_b_chars} > {max_part_b_chars}")
+        warnings.append(f"AGENTS.md 全文字符数接近上限（建议精简或下沉至 docs/dev/）: {total_chars} > {warn_total_chars}（硬限 {max_total_chars}）")
+    if part_a_chars > max_part_a_chars:
+        issues.append(f"AGENTS.md Part A 字符数超限: {part_a_chars} > {max_part_a_chars}")
 
-    pitfalls_label, pitfalls_sec = _find_h2_by_keywords(
-        part_b_txt,
-        [("B3.", ("已知坑", "注意事项")), ("B4.", ("已知坑", "注意事项"))],
-    )
-    if pitfalls_sec:
-        pitfall_items = [l for l in pitfalls_sec.splitlines() if l.lstrip().startswith("- ")]
-        if len(pitfall_items) > b4_max_items:
-            issues.append(f"AGENTS.md {pitfalls_label} 条目超限: {len(pitfall_items)} > {b4_max_items}")
+    a3_sec = _extract_h2_section(part_a_txt, "A3.")
+    if a3_sec:
+        a3_items = [l for l in a3_sec.splitlines() if l.lstrip().startswith("- ")]
+        if len(a3_items) > a3_max_items:
+            issues.append(f"AGENTS.md A3 条目超限: {len(a3_items)} > {a3_max_items}")
 
     date_suffix_re = re.compile(r"（(?:\d{4}-\d{2}-\d{2}|\{\{INIT_DATE\}\})）[。.]?\s*$")
-    rules_label, rules_sec = _find_h2_by_keywords(
-        part_b_txt,
-        [("B1.", ("约定", "规则")), ("B2.", ("约定",))],
-    )
-    for sec_label, sec_txt in ((rules_label, rules_sec), (pitfalls_label, pitfalls_sec)):
+    for sec_name in ("A1.", "A3."):
+        sec_txt = _extract_h2_section(part_a_txt, sec_name)
         if not sec_txt:
             continue
         for item in [l.strip() for l in sec_txt.splitlines() if l.lstrip().startswith("- ")]:
             if "[U]" in item:
                 continue
             if len(item) > bullet_max_chars:
-                warnings.append(f"AGENTS.md {sec_label}. 存在过长条目（{len(item)} > {bullet_max_chars} 字）: {item[:36]}…")
+                warnings.append(f"AGENTS.md {sec_name} 存在过长条目（{len(item)} > {bullet_max_chars} 字）: {item[:36]}…")
             if not date_suffix_re.search(item):
-                warnings.append(f"AGENTS.md {sec_label}. 条目建议在末尾标注日期（YYYY-MM-DD）: {item[:36]}…")
+                warnings.append(f"AGENTS.md {sec_name} 条目建议在末尾标注日期（YYYY-MM-DD）: {item[:36]}…")
 
-    routes_label, routes_sec = _find_h2_by_keywords(
-        part_b_txt,
-        [("B4.", ("路由",)), ("B5.", ("路由",))],
-    )
-    if routes_sec:
-        tbl_rows = [l for l in routes_sec.splitlines() if l.lstrip().startswith("|")]
+    a4_sec = _extract_h2_section(part_a_txt, "A4.")
+    if a4_sec:
+        tbl_rows = [l for l in a4_sec.splitlines() if l.lstrip().startswith("|")]
         data_rows = max(0, len(tbl_rows) - 2) if len(tbl_rows) >= 2 else 0
-        if data_rows > b5_max_rows:
-            issues.append(f"AGENTS.md {routes_label} 路由表条目超限: {data_rows} > {b5_max_rows}")
+        if data_rows > a4_max_rows:
+            issues.append(f"AGENTS.md A4 路由表条目超限: {data_rows} > {a4_max_rows}")
 
     cleaned_txt = re.sub(r"```[\s\S]*?```", "", txt)
     cleaned_txt = re.sub(r"`[^`\n]+`", "", cleaned_txt)
@@ -269,10 +230,10 @@ def _lint_nested_agents(
         if len(lines) > max_lines:
             issues.append(f"子目录 {rel} 行数超限: {len(lines)} > {max_lines}")
         cleaned = re.sub(r"```[\s\S]*?```", "", txt)
-        if re.search(r"^#\s+Part\s+A\b", cleaned, re.MULTILINE):
-            issues.append(f"子目录 {rel} 不得重复包含 '# Part A'（仅保留局部约定）")
-        if re.search(r"^##\s+B1\.", cleaned, re.MULTILINE):
-            issues.append(f"子目录 {rel} 不得重复包含 '## B1.'（全局根目录章节仅保留在根目录 AGENTS.md）")
+        if re.search(r"^#\s+Part\s+B\b", cleaned, re.MULTILINE):
+            issues.append(f"子目录 {rel} 不得重复包含 '# Part B'（仅保留局部约定）")
+        if re.search(r"^##\s+A1\.", cleaned, re.MULTILINE):
+            issues.append(f"子目录 {rel} 不得重复包含 '## A1.'（全局根目录章节仅保留在根目录 AGENTS.md）")
         cleaned_links = re.sub(r"`[^`\n]+`", "", cleaned)
         broken: list[str] = []
         for m in re.finditer(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)", cleaned_links):
@@ -288,7 +249,7 @@ def _lint_nested_agents(
 
 
 def _resolve_manifest_path(root: Path) -> Path | None:
-    primary = root / "ai_docs" / ".kit-manifest.json"
+    primary = root / common.MANIFEST_REL
     return primary if primary.is_file() else None
 
 
@@ -299,40 +260,40 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     manifest_path = _resolve_manifest_path(root)
     if manifest_path is None:
         if not is_raw and agents_txt:
-            issues.append("缺少 ai_docs/.kit-manifest.json（Part A 🔒 防篡改基线缺失；存量项目请运行 awkit upgrade --adopt）")
+            issues.append("缺少 .awkit/manifest.json（Part B 🔒 防篡改基线缺失；存量项目请运行 awkit upgrade --adopt）")
         return issues, warnings
-    manifest_rel = manifest_path.relative_to(root).as_posix()
 
+    manifest_rel = manifest_path.relative_to(root).as_posix()
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         return [f"{manifest_rel} 解析失败: {exc}"], warnings
 
-    part_a_cfg = manifest.get("part_a", {})
-    expected_part_a = part_a_cfg.get("sha256")
-    expected_sec0 = part_a_cfg.get("sec0_sha256")
-    override_note = part_a_cfg.get("override")
+    part_b_cfg = manifest.get("part_b", {})
+    expected_part_b = part_b_cfg.get("sha256")
+    expected_sec0 = part_b_cfg.get("sec0_sha256")
+    override_note = part_b_cfg.get("override")
     pending = manifest.get("pending_conflicts", [])
-    m = PART_A_RE.search(agents_txt)
-    if not expected_part_a:
+    m = PART_B_RE.search(agents_txt)
+    if not expected_part_b:
         if "AGENTS.md" not in pending:
-            issues.append(f"{manifest_rel} 缺少 part_a.sha256 基线哈希")
+            issues.append(f"{manifest_rel} 缺少 part_b.sha256 基线哈希")
     else:
         if not m:
-            msg = "AGENTS.md 缺少 KIT:PART-A 标记块或已被破坏"
+            msg = "AGENTS.md 缺少 KIT:PART-B 标记块或已被破坏"
             if override_note:
                 warnings.append(f"{msg}（已登记 override: {override_note}）")
             else:
                 issues.append(msg)
         else:
             actual_hash = _sha256_norm(m.group(1))
-            if actual_hash != expected_part_a:
+            if actual_hash != expected_part_b:
                 if override_note:
-                    warnings.append(f"AGENTS.md Part A 🔒 已被定制（override: {override_note}），升级时需人工合并")
+                    warnings.append(f"AGENTS.md Part B 🔒 已被定制（override: {override_note}），升级时需人工合并")
                 else:
                     issues.append(
-                        "AGENTS.md Part A 🔒 哈希与 .kit-manifest.json 不一致（AI 严禁修改 Part A 只读区或 ai_docs/.kit-manifest.json；"
-                        "人类定制规则请由用户在 Part B B1 新增 `[U]` 条目或通过宿主机维护流程处理）"
+                        "AGENTS.md Part B 🔒 哈希与 .awkit/manifest.json 不一致（AI 严禁修改 Part B 只读区或 .awkit/manifest.json；"
+                        "人类定制规则请由用户在 Part A A1 新增 `[U]` 条目）"
                     )
 
     if expected_sec0 and agents_txt:
@@ -341,26 +302,15 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
             if override_note:
                 warnings.append(f"AGENTS.md 0. 阅读须知 🔒 已被定制（override: {override_note}）")
             else:
-                issues.append("AGENTS.md 0. 阅读须知 🔒 与 .kit-manifest.json 不一致（AI 不得篡改只读区）")
+                issues.append("AGENTS.md 0. 阅读须知 🔒 与 .awkit/manifest.json 不一致（AI 不得篡改只读区）")
 
     if m and agents_txt:
-        m_part_b_after = re.search(r"^# Part B\b", agents_txt[m.end(1):], re.MULTILINE)
-        m_part_b_before = re.search(r"^# Part B\b", agents_txt[:m.start(1)], re.MULTILINE)
-        if m_part_b_after:
-            gap = agents_txt[m.end(1): m.end(1) + m_part_b_after.start()].strip()
-            gap_clean = re.sub(r"^---+$", "", gap, count=1, flags=re.MULTILINE).strip()
-            if gap_clean:
-                if override_note:
-                    warnings.append(f"AGENTS.md KIT:PART-A END 与 # Part B 之间存在定制内容（override: {override_note}）")
-                else:
-                    issues.append("AGENTS.md 在 KIT:PART-A END 与 # Part B 之间存在未授权内容")
-        elif m_part_b_before:
-            trailing = agents_txt[m.end(1):].strip()
-            if trailing:
-                if override_note:
-                    warnings.append(f"AGENTS.md KIT:PART-A END 之后存在定制内容（override: {override_note}）")
-                else:
-                    issues.append("AGENTS.md 在 KIT:PART-A END 之后存在未授权内容")
+        trailing = agents_txt[m.end(1) :].strip()
+        if trailing:
+            if override_note:
+                warnings.append(f"AGENTS.md KIT:PART-B END 之后存在定制内容（override: {override_note}）")
+            else:
+                issues.append("AGENTS.md 在 KIT:PART-B END 之后存在未授权内容")
 
     resolved_conflicts = manifest.get("resolved_conflicts", {})
     if not isinstance(resolved_conflicts, dict):
@@ -389,38 +339,6 @@ def _lint_manifest(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
         hint = "（本机端口/GPU/挂载覆写建议放入 .docker/compose.override.yml 以免升级冲突）" if COMPOSE_REL in drifted else ""
         warnings.append(f"以下受管文件存在本地改动（升级模板时将生成 .new 提示合并）: {drifted[:8]}{hint}")
 
-    plugins_manifest = manifest.get("plugins", {})
-    if isinstance(plugins_manifest, dict):
-        drifted_plugins: list[str] = []
-        missing_plugins: list[str] = []
-        for pid, pmeta in sorted(plugins_manifest.items()):
-            if not isinstance(pmeta, dict):
-                continue
-            pdir = root / "ai_plugins" / pid
-            if not pdir.is_dir():
-                missing_plugins.append(pid)
-                continue
-            expected_digest = pmeta.get("digest")
-            if expected_digest:
-                actual_digest = sha256_dir(pdir)
-                if actual_digest != expected_digest:
-                    rc_entry = resolved_conflicts.get(f"ai_plugins/{pid}")
-                    if (
-                        isinstance(rc_entry, dict)
-                        and rc_entry.get("upstream_sha256") == expected_digest
-                        and rc_entry.get("merged_sha256") == actual_digest
-                    ):
-                        continue
-                    drifted_plugins.append(pid)
-        if missing_plugins:
-            warnings.append(
-                f"清单登记的插件目录缺失（如已手动移除请运行 awkit plugin sync 或 awkit upgrade）: {missing_plugins}"
-            )
-        if drifted_plugins:
-            warnings.append(
-                f"以下已安装插件存在本地改动（digest 与 .kit-manifest.json 不一致）: {drifted_plugins}"
-            )
-
     if pending:
         warnings.append(f"存在待人工合并的模板升级冲突文件（请处理 .new 后运行 awkit upgrade --resolve 同步清单）: {pending[:8]}")
 
@@ -431,16 +349,16 @@ def _lint_plugins(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
     kit_version = parse_kit_version_from_agents(agents_txt)
-    valid_plugins, plugin_errors = discover_installed_plugins(root, kit_version=kit_version)
+    active_plugins, plugin_errors = discover_active_plugins(root, common.PLUGINS_DIR, kit_version=kit_version)
 
     for pname, errs in sorted(plugin_errors.items()):
         for err in errs:
-            issues.append(f"插件 ai_plugins/{pname} 契约校验失败: {err}")
+            issues.append(f"插件 {pname} 契约校验失败: {err}")
 
-    if valid_plugins:
-        print(f"[PLUGINS] 检查 {len(valid_plugins)} 个已安装插件: {sorted(valid_plugins)}")
+    if active_plugins:
+        print(f"[PLUGINS] 检查 {len(active_plugins)} 个已启用插件: {sorted(active_plugins)}")
         issues.extend(
-            check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_plugins.items())])
+            check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(active_plugins.items())])
         )
 
     warnings.extend(check_plugins_sync_status(root, kit_version=kit_version))
@@ -450,7 +368,7 @@ def _lint_plugins(root: Path, agents_txt: str) -> tuple[list[str], list[str]]:
 def _lint_decisions(decisions_path: Path, max_lines: int, is_raw_template: bool = False) -> list[str]:
     issues: list[str] = []
     if not decisions_path.is_file():
-        return [] if is_raw_template else [f"缺少决策记录文件: {decisions_path.name}"]
+        return [] if is_raw_template else [f"缺少决策记录文件: {decisions_path.as_posix()}"]
     txt = decisions_path.read_text(encoding="utf-8-sig")
     raw_matches = list(re.finditer(r"^##\s+(.+?)\s*$", txt, re.MULTILINE))
     if not raw_matches:
@@ -471,7 +389,7 @@ def _lint_decisions(decisions_path: Path, max_lines: int, is_raw_template: bool 
         seen_ids[num] = seen_ids.get(num, 0) + 1
         all_ids.add(num)
         end = raw_matches[idx + 1].start() if idx + 1 < len(raw_matches) else len(txt)
-        body = txt[m.end():end]
+        body = txt[m.end() : end]
         sections.append((num, body))
 
     if not all_ids:
@@ -539,43 +457,22 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
         if fp.is_file():
             stray_hits.append(fp.name)
     if stray_hits:
-        warnings.append(f"根目录存在疑似杂散临时文件（建议归入 .ai-tmp/ 或 tests/）: {sorted(stray_hits)}")
+        warnings.append(f"根目录存在疑似杂散临时文件（建议归入 .awkit/tmp/ 或 tests/）: {sorted(stray_hits)}")
 
-    scan_dirs: list[tuple[Path, set[str]]] = []
-    src_dir = root / "src"
-    if src_dir.is_dir():
-        scan_dirs.append((src_dir, set()))
-    ai_src_dir = root / "ai_src"
-    if ai_src_dir.is_dir():
-        managed_ai_rels = {
-            "ai_src/lint.py",
-            "ai_src/hook_bus.py",
-            "ai_src/hook_utils.py",
-            "ai_src/lint_checks/__init__.py",
-            "ai_src/lint_checks/_plugin_runtime.py",
-            "ai_src/lint_checks/check_governance.py",
-        }
-        manifest_path = _resolve_manifest_path(root)
-        if manifest_path is not None:
-            try:
-                m_obj = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-                for rel in m_obj.get("managed", {}):
-                    if rel.startswith("ai_src/"):
-                        managed_ai_rels.add(rel.replace("\\", "/"))
-            except Exception:
-                pass
-        scan_dirs.append((ai_src_dir, managed_ai_rels))
+    scan_dirs: list[Path] = []
+    for rel_dir in ("src", ".awkit/scripts"):
+        cand = root / rel_dir
+        if cand.is_dir():
+            scan_dirs.append(cand)
 
     if scan_dirs:
         abs_hits: list[str] = []
         scan_exts = {".py", ".json", ".yml", ".yaml", ".sh"}
-        for sdir, skip_rels in scan_dirs:
+        for sdir in scan_dirs:
             for fp in sorted(sdir.rglob("*")):
                 if not fp.is_file() or "__pycache__" in fp.parts or fp.suffix.lower() not in scan_exts:
                     continue
                 rel_posix = fp.relative_to(root).as_posix()
-                if rel_posix in skip_rels:
-                    continue
                 for ln, line in enumerate(fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
                     if WIN_ABS_RE.search(line):
                         abs_hits.append(f"{rel_posix}:L{ln}")
@@ -586,7 +483,7 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
             if len(abs_hits) >= 5:
                 break
         if abs_hits:
-            warnings.append(f"业务/自定义脚本疑似硬编码宿主机绝对路径（违反 A5 路径映射铁律）: {abs_hits}")
+            warnings.append(f"业务/自定义脚本疑似硬编码宿主机绝对路径（违反 B5 路径边界）: {abs_hits}")
 
     return issues, warnings
 
@@ -594,92 +491,54 @@ def _lint_bridges_and_hygiene(root: Path) -> tuple[list[str], list[str]]:
 def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
-    ai_docs = root / "ai_docs"
-    topics_dir = ai_docs / "topics"
-    md_files = [ai_docs / "decisions.md", ai_docs / "changelog.md"]
-    topic_files = sorted(topics_dir.glob("*.md")) if topics_dir.is_dir() else []
-    if topic_files:
-        md_files.extend(topic_files)
+    docs_dev = root / "docs" / "dev"
+    awkit_dir = root / ".awkit"
+    decisions_path = docs_dev / "decisions.md"
+    md_files: list[Path] = [decisions_path, awkit_dir / "changelog.md"]
+    if docs_dev.is_dir():
+        for extra in sorted(docs_dev.glob("*.md")):
+            if extra not in md_files:
+                md_files.append(extra)
 
-    # topics/ 命名规范与孤儿文件检查（由已安装插件 workspace_seeds 提供的专题由插件 SKILL 路由，免报孤儿）
-    plugin_seeded_topics: set[str] = set()
-    valid_plugins, _ = discover_installed_plugins(root, kit_version=parse_kit_version_from_agents(agents_txt))
-    for _, (_, pdata) in valid_plugins.items():
-        seeds = (pdata.get("contributions") or {}).get("workspace_seeds") or {}
-        for dst_rel in seeds.values():
-            if not isinstance(dst_rel, str):
-                continue
-            norm_dst = dst_rel.strip().replace("\\", "/")
-            while norm_dst.startswith("./"):
-                norm_dst = norm_dst[2:]
-            if norm_dst.startswith("ai_docs/topics/"):
-                rel_name = norm_dst[len("ai_docs/topics/"):]
-                if "/" not in rel_name and rel_name:
-                    plugin_seeded_topics.add(rel_name)
-
-    index_txt = ""
-    if topics_dir.is_dir():
-        index_p = topics_dir / "INDEX.md"
-        if index_p.is_file():
-            index_txt = index_p.read_text(encoding="utf-8")
-        for tp in topic_files:
-            if tp.name != "INDEX.md" and not tp.name.startswith(("reference-", "specification-", "task-")):
-                issues.append(f"ai_docs/topics/{tp.name} 缺少规范前缀（需 reference- / specification- / task-）")
-            elif tp.name != "INDEX.md":
-                if tp.name not in agents_txt and tp.name not in index_txt and tp.name not in plugin_seeded_topics:
-                    warnings.append(f"ai_docs/topics/{tp.name} 未挂载至 AGENTS.md B5 或 topics/INDEX.md（疑似孤儿专题）")
-                if tp.name.startswith("task-"):
-                    tp_txt = tp.read_text(encoding="utf-8", errors="ignore")
-                    open_cnt = len(re.findall(r"^\s*[-*]\s+\[ \]", tp_txt, re.MULTILINE))
-                    done_cnt = len(re.findall(r"^\s*[-*]\s+\[[xX]\]", tp_txt, re.MULTILINE))
-                    if open_cnt == 0 and done_cnt > 0:
-                        warnings.append(
-                            f"ai_docs/topics/{tp.name} 任务项已全部完成（{done_cnt}/{done_cnt}），建议移至 ai_docs/topics/archive/"
-                        )
+    tasks_dir = awkit_dir / "tasks"
+    if tasks_dir.is_dir():
+        for tp in sorted(tasks_dir.glob("*.md")):
+            md_files.append(tp)
+            tp_txt = tp.read_text(encoding="utf-8", errors="ignore")
+            open_cnt = len(re.findall(r"^\s*[-*]\s+\[ \]", tp_txt, re.MULTILINE))
+            done_cnt = len(re.findall(r"^\s*[-*]\s+\[[xX]\]", tp_txt, re.MULTILINE))
+            if open_cnt == 0 and done_cnt > 0:
+                warnings.append(
+                    f".awkit/tasks/{tp.name} 任务项已全部完成（{done_cnt}/{done_cnt}），建议直接删除"
+                )
 
     broken: list[str] = []
-    topic_cross_refs: list[str] = []
     for md_p in md_files:
         if not md_p.is_file():
             continue
         raw = md_p.read_text(encoding="utf-8")
         cleaned = re.sub(r"```[\s\S]*?```", "", raw)
         cleaned = re.sub(r"`[^`\n]+`", "", cleaned)
-        is_topic = (topics_dir in md_p.parents) and (md_p.name != "INDEX.md")
         for m in re.finditer(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)", cleaned):
             rel = m.group(1).strip()
             if not rel or rel.startswith(("http://", "https://", "mailto:", "#")) or "<" in rel:
                 continue
-            target = (md_p.parent / rel).resolve()
             if not _exists_case_sensitive(md_p.parent, rel):
                 broken.append(f"{md_p.relative_to(root)} -> {rel}")
-            elif is_topic and target.parent == topics_dir.resolve() and target != md_p.resolve():
-                topic_cross_refs.append(f"{md_p.name} -> {target.name}")
 
     if broken:
-        issues.append(f"ai_docs 相对链接断链 {len(broken)} 处: {broken[:5]}")
+        issues.append(f"工程文档相对链接断链 {len(broken)} 处: {broken[:5]}")
     else:
-        print(f"[DOCS] ai_docs 断链=0（检查 {sum(1 for p in md_files if p.is_file())} 份文档）")
+        print(f"[DOCS] 工程文档断链=0（检查 {sum(1 for p in md_files if p.is_file())} 份文档）")
 
-    issues.extend(_lint_decisions(ai_docs / "decisions.md", decision_max_lines, is_raw_template=_is_raw_template(agents_txt)))
+    issues.extend(_lint_decisions(decisions_path, decision_max_lines, is_raw_template=_is_raw_template(agents_txt)))
 
-    if topic_cross_refs:
-        warnings.append(f"topics/ 存在横向互引（建议保持单跳星型拓扑）: {topic_cross_refs[:5]}")
-
-    manifest_obj: dict = {}
-    m_path = _resolve_manifest_path(root)
-    if m_path is not None:
-        try:
-            manifest_obj = json.loads(m_path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            manifest_obj = {}
-    plugins_obj = manifest_obj.get("plugins", {}) if isinstance(manifest_obj, dict) else {}
-    log_tool_path = root / "ai_plugins" / "changelog" / "scripts" / "log_tool.py"
-    has_changelog_plugin = (isinstance(plugins_obj, dict) and "changelog" in plugins_obj) or log_tool_path.is_file()
-
-    if has_changelog_plugin:
-        if not log_tool_path.is_file() or not (ai_docs / "log_schema.json").is_file() or not (ai_docs / "events.jsonl").is_file():
-            issues.append("缺少 ai_plugins/changelog/scripts/log_tool.py、ai_docs/log_schema.json 或 ai_docs/events.jsonl")
+    active_plugins, _ = discover_active_plugins(root, common.PLUGINS_DIR, kit_version=parse_kit_version_from_agents(agents_txt))
+    has_changelog = "changelog" in active_plugins or (awkit_dir / "events.jsonl").is_file()
+    if has_changelog:
+        log_tool_path = common.PLUGINS_DIR / "changelog" / "scripts" / "log_tool.py"
+        if not log_tool_path.is_file() or not (awkit_dir / "log_schema.json").is_file() or not (awkit_dir / "events.jsonl").is_file():
+            issues.append("缺少 .awkit/log_schema.json 或 .awkit/events.jsonl")
         else:
             spec = importlib.util.spec_from_file_location("_log_tool_gov", log_tool_path)
             if spec is None or spec.loader is None:
@@ -700,9 +559,7 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
                     print(f"[DOCS] 日志校验通过: events={stats['total']} ({stat_detail}), changelog.md 已同步")
                     readme_path = root / "README.md"
                     readme_txt = readme_path.read_text(encoding="utf-8-sig") if readme_path.is_file() else ""
-                    readme_init = "尚无业务交付件。" in readme_txt or "待开展首批任务" in readme_txt
-                    agents_init = "尚无业务交付件。" in agents_txt
-                    if readme_init or agents_init:
+                    if "尚无业务交付件。" in readme_txt or "待开展首批任务" in readme_txt:
                         events, _ = log_tool.load_events(root)
                         has_work = any(
                             isinstance(ev, dict)
@@ -711,10 +568,7 @@ def _lint_docs(root: Path, agents_txt: str, decision_max_lines: int) -> tuple[li
                             for ev in events
                         )
                         if has_work:
-                            if readme_init:
-                                warnings.append("events.jsonl 已有业务变更，但 README.md「当前进展」仍为初始化状态（请及时刷新交接）")
-                            else:
-                                warnings.append("events.jsonl 已有业务变更，但 AGENTS.md B1 仍为初始化状态（请及时刷新交接）")
+                            warnings.append("events.jsonl 已有业务变更，但 README.md「当前进展」仍为初始化状态（请及时刷新交接）")
     return issues, warnings
 
 
@@ -803,7 +657,7 @@ def _lint_skills(root: Path, max_lines: int) -> tuple[list[str], list[str]]:
             missing_keys = [k for k in ("name", "description") if not fields.get(k)]
             if missing_keys:
                 issues.append(f"技能文档 {rel_skill} frontmatter 缺少非空字段: {missing_keys}")
-            body = txt[fm_match.end():]
+            body = txt[fm_match.end() :]
 
         cleaned = re.sub(r"```[\s\S]*?```", "", body)
         cleaned = re.sub(r"`[^`\n]+`", "", cleaned)
@@ -824,11 +678,11 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     opts = ctx.options(NAME)
     max_total_lines = int(opts.get("agents_max_lines", 240))
     warn_total_lines = int(opts.get("agents_warn_lines", 160))
-    max_part_b_lines = int(opts.get("part_b_max_lines", 120))
-    warn_part_b_lines = int(opts.get("part_b_warn_lines", 90))
+    max_part_a_lines = int(opts.get("part_a_max_lines", 120))
+    warn_part_a_lines = int(opts.get("part_a_warn_lines", 90))
     max_total_chars = int(opts.get("agents_max_chars", 14000))
     warn_total_chars = int(opts.get("agents_warn_chars", 10000))
-    max_part_b_chars = int(opts.get("part_b_max_chars", 7500))
+    max_part_a_chars = int(opts.get("part_a_max_chars", 7500))
     nested_max_lines = int(opts.get("nested_agents_max_lines", 80))
     raw_nested_skips = opts.get("nested_agents_skip_dirs") or []
     extra_nested_skips = (
@@ -836,8 +690,8 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         if isinstance(raw_nested_skips, list)
         else set()
     )
-    b4_max_items = int(opts.get("b3_max_items", opts.get("b4_max_items", 8)))
-    b5_max_rows = int(opts.get("b4_max_rows", opts.get("b5_max_rows", 12)))
+    a3_max_items = int(opts.get("a3_max_items", 8))
+    a4_max_rows = int(opts.get("a4_max_rows", 12))
     bullet_max_chars = int(opts.get("bullet_max_chars", 120))
     decision_max_lines = int(opts.get("decision_max_lines", 5))
     skill_max_lines = int(opts.get("skill_max_lines", 150))
@@ -847,14 +701,14 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         ctx.root,
         agents_path,
         max_total_lines,
-        max_part_b_lines,
+        max_part_a_lines,
         max_total_chars,
-        max_part_b_chars,
-        b4_max_items,
-        b5_max_rows,
+        max_part_a_chars,
+        a3_max_items,
+        a4_max_rows,
         bullet_max_chars,
         warn_total_lines=warn_total_lines,
-        warn_part_b_lines=warn_part_b_lines,
+        warn_part_a_lines=warn_part_a_lines,
         warn_total_chars=warn_total_chars,
     )
     n_iss, n_warn = _lint_nested_agents(ctx.root, agents_path, nested_max_lines, extra_nested_skips)

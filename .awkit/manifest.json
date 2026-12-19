@@ -1,0 +1,29 @@
+{
+  "schema_version": 3,
+  "kit_version": "0.2.0",
+  "kit_commit": "ff82490",
+  "kit_source": "https://github.com/lmhmx/agent-workspace-kit.git",
+  "docker": false,
+  "project": {
+    "name": "agent-workspace-kit",
+    "title": "agent-workspace-kit（AI 项目管理规范与容器化模板）",
+    "desc": "**AI 操作规范入口**",
+    "base_image": ""
+  },
+  "enabled_plugins": [
+    "agent-hooks",
+    "changelog"
+  ],
+  "bridges": [],
+  "devcontainer": false,
+  "applied_migrations": [],
+  "part_b": {
+    "sha256": "658c77d0d2f2c3c46424a7bdb8c22671ffd67b38609401d24458d449a5c537d4",
+    "sec0_sha256": "b8f4cc89184f7322a40e3340c176af4014cc913af417808e137c85a81e9f9ff1",
+    "override": null
+  },
+  "managed": {},
+  "upgrade_status": "complete",
+  "pending_conflicts": [],
+  "resolved_conflicts": {}
+}

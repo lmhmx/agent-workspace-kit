@@ -7,13 +7,13 @@
 ## 1. 设计理念与核心约束
 
 1. **目录即边界与洁净项目根**：
-   - 每个插件全部文件完整收敛在派生项目的 `ai_plugins/<id>/` 目录下，移除该目录即可彻底卸载，不污染 `ai_src/` 或其他业务目录,容器编排、忽略白名单与本机容器变量统一放至 `.docker/compose.yml`、`.docker/Dockerfile.dockerignore` 与 `.docker/.env`。
-2. **对 `AGENTS.md`、`TOOLS.md` 与 `.gitignore` 零侵入**：
-   - 插件不得向 `AGENTS.md` 或 `ai_src/TOOLS.md` 注入段落。
-   - 项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略及 `reference/` 保护），插件与同步脚本不自动改写 `.gitignore`。
+   - 内置插件随 `awkit` 包分发，项目只需在 `.awkit/config.json` 的 `enabled_plugins` 声明启用；本地自定义插件与单文件覆写位于 `.awkit/plugins/<id>/`，不污染业务目录。容器编排与依赖统一放至 `.docker/compose.yml`、`.docker/requirements.txt` 与 `.docker/apt-packages.txt`。
+2. **对 `AGENTS.md` 与 `.gitignore` 零侵入**：
+   - 插件不得向 `AGENTS.md` 注入段落。
+   - 项目根目录 `.gitignore` 由人类统一维护（已预置常见临时/缓存与迭代交付物忽略），插件与同步脚本不自动改写 `.gitignore`。
 3. **懒加载按需激活（Lazy Activation）**：
-   - 宿主同步命令（`python ai_src/lint.py --sync-plugins` 或 `awkit plugin sync`）为每个已安装插件在 `.agents/skills/<id>/SKILL.md` 生成极薄 AAIF 触发桩（仅含 `activation.when` 与指向 `ai_plugins/<id>/<skill>` 的相对链接）。
-   - `python ai_src/lint.py --brief` 动态输出 `[已安装插件 (N)]` 单行触发索引（`- <id>: <when> -> ai_plugins/<id>/<skill>`）。
+   - `awkit brief` 动态输出 `[已启用插件 (N)]` 单行触发索引（`- <id>: <when> -> awkit plugin show <id>`）。
+   - 宿主同步命令 `awkit plugin sync` 自动同步 `.docker/` 依赖与编排、缺失种子与日志标签；可选 `--skills` 按需导出 `.agents/skills/<id>/SKILL.md`。
    - AI 会话默认不预读任何插件目录，仅在当前任务命中 `activation.when` 时才按需打开对应 `SKILL.md`。
 4. **宿主机纯标准库与跨平台**：所有在宿主机执行的插件脚本（`checks`、`tools`、`hooks`）必须仅依赖 Python 3.11+ 标准库，显式声明 UTF-8 / `utf-8-sig` 读写，兼容 Windows / Linux / macOS。
 

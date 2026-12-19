@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模板派生与升级共用的公共引擎（纯标准库，单源复用 _plugin_runtime.py）。"""
+"""模板派生与升级共用的公共引擎（纯标准库，直接复用 awkit.plugin_runtime）。"""
 from __future__ import annotations
 
 import hashlib
 import importlib.metadata
-import importlib.util
 import json
 import os
 import re
@@ -15,7 +14,9 @@ import tomllib
 import urllib.parse
 from datetime import timedelta, timezone
 from pathlib import Path
-from types import ModuleType
+from typing import Any
+
+from . import plugin_runtime
 
 DIST_NAME = "agent-workspace-kit"
 
@@ -33,34 +34,33 @@ def _resolve_kit_roots(pkg_dir: Path | None = None) -> tuple[Path, Path, Path]:
 
 
 REPO_ROOT, TEMPLATE_DIR, PLUGINS_DIR = _resolve_kit_roots()
+DOCKER_BASE_DIR = Path(__file__).resolve().parent / "docker_base"
+
+AWKIT_DIR_REL = ".awkit"
+MANIFEST_REL = ".awkit/manifest.json"
+CONFIG_REL = ".awkit/config.json"
+PROJECT_PLUGINS_REL = ".awkit/plugins"
+PROJECT_SCRIPTS_REL = ".awkit/scripts"
+PROJECT_TASKS_REL = ".awkit/tasks"
+TMP_DIR_REL = ".awkit/tmp"
+DECISIONS_REL = "docs/dev/decisions.md"
+DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
 
 STANDARD_DIRS = (
     "src",
     "docs",
-    "reference",
-    "deliverables",
-    "ai_docs/topics",
-    "ai_plugins",
-    ".ai-tmp",
+    "docs/dev",
+    ".awkit/plugins",
+    ".awkit/scripts",
+    ".awkit/tasks",
+    ".awkit/tmp",
 )
-GITKEEP_DIRS = tuple(d for d in STANDARD_DIRS if d != ".ai-tmp")
-
-MANIFEST_REL = "ai_docs/.kit-manifest.json"
-WORKSPACE_REL = "ai_docs/WORKSPACE.md"
-DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
+GITKEEP_DIRS = tuple(d for d in STANDARD_DIRS if d != ".awkit/tmp")
 
 BASE_MANAGED_FILES: tuple[str, ...] = (
-    "ai_docs/WORKSPACE.md",
-    "ai_src/lint.py",
-    "ai_src/hook_bus.py",
-    "ai_src/hook_utils.py",
-    "ai_src/lint_checks/__init__.py",
-    "ai_src/lint_checks/_plugin_runtime.py",
-    "ai_src/lint_checks/check_governance.py",
     ".docker/compose.yml",
     ".docker/Dockerfile.dockerignore",
-    ".docker/base/Dockerfile.base",
-    ".docker/base/requirements.base.txt",
+    ".docker/README.md",
 )
 
 DOCKER_SEED_FILES: tuple[str, ...] = (
@@ -76,8 +76,7 @@ def managed_files_for_project(docker_enabled: bool = True) -> tuple[str, ...]:
         return BASE_MANAGED_FILES
     return tuple(p for p in BASE_MANAGED_FILES if not p.startswith(".docker/"))
 
-# 现代 Cursor/Codex/Antigravity/Copilot/Claude Code(>=2.1.277) 均原生读取 AGENTS.md；
-# 工具桥接默认关闭：claude/gemini 供旧版客户端或串联 CLAUDE.local.md 使用，copilot 仅作旧版兼容。
+
 BRIDGE_SPECS: dict[str, tuple[str, str]] = {
     "claude": (
         "CLAUDE.md",
@@ -96,56 +95,30 @@ BRIDGE_SPECS: dict[str, tuple[str, str]] = {
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DIR_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 LEFTOVER_RE = re.compile(r"\{\{(?:PROJECT_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|KIT_VERSION)\}\}")
-PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
-TOOLS_MANAGED_RE = re.compile(
-    r"(<!--\s*KIT:TOOLS-MANAGED BEGIN\s*-->.*?<!--\s*KIT:TOOLS-MANAGED END\s*-->)",
-    re.DOTALL,
-)
+PART_B_RE = re.compile(r"(<!--\s*KIT:PART-B BEGIN[^>]*-->.*?<!--\s*KIT:PART-B END\s*-->)", re.DOTALL)
 _SCP_REMOTE_RE = re.compile(
     r"^(?P<user>[^/@:\s]+)(?::(?P<password>[^/@\s]*))?@(?P<host>[A-Za-z0-9._-]+):(?P<path>[^\s]+)$"
 )
 
-_PLUGIN_RUNTIME_CACHE: tuple[Path, ModuleType] | None = None
+COMPOSE_REL: str = plugin_runtime.COMPOSE_REL
+DOCKER_ENV_REL: str = plugin_runtime.DOCKER_ENV_REL
+DOCKER_ENV_AUTO_MARKER: str = plugin_runtime.DOCKER_ENV_AUTO_MARKER
+DOCKER_ENV_TEMPLATE: str = plugin_runtime.DOCKER_ENV_TEMPLATE
 
-
-def get_plugin_runtime() -> ModuleType:
-    """动态加载 template/ai_src/lint_checks/_plugin_runtime.py（单一真源，避免双份实现）。"""
-    global _PLUGIN_RUNTIME_CACHE
-    runtime_path = (TEMPLATE_DIR / "ai_src" / "lint_checks" / "_plugin_runtime.py").resolve()
-    if _PLUGIN_RUNTIME_CACHE is not None and _PLUGIN_RUNTIME_CACHE[0] == runtime_path:
-        return _PLUGIN_RUNTIME_CACHE[1]
-    if not runtime_path.is_file():
-        raise FileNotFoundError(f"未找到单源插件运行时模块: {runtime_path}")
-    mod_name = "_awkit_plugin_runtime"
-    spec = importlib.util.spec_from_file_location(mod_name, runtime_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"无法为 {runtime_path} 创建模块加载器")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
-    _PLUGIN_RUNTIME_CACHE = (runtime_path, mod)
-    return mod
-
-
-# 直接委托单源 _plugin_runtime.py 的路径常量与 .docker/.env 就地读写工具（零重复实现）
-_plugin_runtime: ModuleType = get_plugin_runtime()
-
-COMPOSE_REL: str = _plugin_runtime.COMPOSE_REL
-DOCKER_ENV_REL: str = _plugin_runtime.DOCKER_ENV_REL
-DOCKER_ENV_AUTO_MARKER: str = _plugin_runtime.DOCKER_ENV_AUTO_MARKER
-DOCKER_ENV_TEMPLATE: str = _plugin_runtime.DOCKER_ENV_TEMPLATE
-PLUGINS_INCLUDE_BEGIN: str = _plugin_runtime.PLUGINS_INCLUDE_BEGIN
-PLUGINS_INCLUDE_END: str = _plugin_runtime.PLUGINS_INCLUDE_END
-
-detect_host_fonts_dir = _plugin_runtime.detect_host_fonts_dir
-detect_host_uid_gid = _plugin_runtime.detect_host_uid_gid
-parse_env_text = _plugin_runtime.parse_env_text
-read_docker_env = _plugin_runtime.read_docker_env
-render_docker_env_text = _plugin_runtime.render_docker_env_text
-write_docker_env = _plugin_runtime.write_docker_env
+detect_host_fonts_dir = plugin_runtime.detect_host_fonts_dir
+detect_host_uid_gid = plugin_runtime.detect_host_uid_gid
+parse_env_text = plugin_runtime.parse_env_text
+read_docker_env = plugin_runtime.read_docker_env
+render_docker_env_text = plugin_runtime.render_docker_env_text
+write_docker_env = plugin_runtime.write_docker_env
 
 read_root_env = read_docker_env
 write_root_env = write_docker_env
+
+
+def is_in_container() -> bool:
+    """判断当前是否运行在容器环境内。"""
+    return os.environ.get("AWKIT_IN_CONTAINER") == "1" or Path("/.dockerenv").exists()
 
 
 def configure_stdio() -> None:
@@ -164,11 +137,11 @@ def get_tz() -> timezone:
 
 
 def parse_base_image(compose_path: Path | None = None) -> str:
-    """从 template/.docker/compose.yml 的 base-image 服务读取基础镜像名，找不到时回退 common-ai-base:1。"""
+    """从 template/.docker/compose.yml 的 BASE_IMAGE 读取默认基础镜像名，找不到时回退 common-ai-base:1。"""
     target = compose_path or (TEMPLATE_DIR / COMPOSE_REL)
     if not target.is_file():
         return "common-ai-base:1"
-    return str(get_plugin_runtime().parse_default_base_image_from_compose(target.read_text(encoding="utf-8-sig")))
+    return str(plugin_runtime.parse_default_base_image_from_compose(target.read_text(encoding="utf-8-sig")))
 
 
 def parse_kit_version() -> str:
@@ -191,8 +164,54 @@ def parse_kit_version() -> str:
     return raw
 
 
+def check_cli_version_against_project(dest: Path) -> str | None:
+    """比对当前 awkit 版本与项目 .awkit/manifest.json 的 kit_version；若 CLI 更旧则返回告警。"""
+    mp = resolve_manifest_path(dest)
+    if mp is None:
+        return None
+    try:
+        data = json.loads(mp.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    proj_ver = str(data.get("kit_version") or "").strip()
+    proj_sv = _parse_semver(proj_ver)
+    if proj_sv is None:
+        return None
+    try:
+        cli_ver = parse_kit_version()
+        cli_sv = _parse_semver(cli_ver)
+    except Exception:
+        return None
+    if cli_sv is not None and cli_sv < proj_sv:
+        return (
+            f"[WARN] 当前 awkit 版本 (v{cli_ver}) 低于项目基线 (v{proj_ver})，"
+            "请升级当前环境中的 awkit（或在宿主机重建容器镜像以同步 /opt/awkit）。"
+        )
+    return None
+
+
+def read_project_config(dest: Path) -> dict[str, Any]:
+    """读取项目 .awkit/config.json（缺失时返回空字典）。"""
+    cfg_path = dest / CONFIG_REL
+    if not cfg_path.is_file():
+        return {}
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def write_project_config(dest: Path, cfg: dict[str, Any]) -> Path:
+    cfg_path = dest / CONFIG_REL
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return cfg_path
+
+
 def _read_direct_url_info() -> dict:
-    """读取 PEP 610 安装元数据 direct_url.json（供 pip install git+... wheel 态解析 commit 与来源 URL）。"""
     try:
         raw = importlib.metadata.distribution(DIST_NAME).read_text("direct_url.json")
     except Exception:
@@ -231,7 +250,6 @@ def get_kit_commit() -> str:
 
 
 def sanitize_git_remote(url: str) -> str:
-    """清理 Git 远端 URL：剥离 user:pass@ 凭证与查询参数，拒绝任何本地文件系统路径。"""
     raw = (url or "").strip()
     if not raw:
         return ""
@@ -266,7 +284,6 @@ def sanitize_git_remote(url: str) -> str:
 
 
 def get_kit_source(repo_root: Path | None = None) -> str:
-    """读取模板仓库 origin 远端 URL（已剥离凭证；wheel 态回退 PEP 610 direct_url.json；无远端或本地路径返回空串）。"""
     root = repo_root or REPO_ROOT
     if (root / ".git").exists():
         try:
@@ -290,8 +307,7 @@ def get_kit_source(repo_root: Path | None = None) -> str:
 
 
 def normalize_compose_for_hash(text: str) -> str:
-    """将 .docker/compose.yml 中的插件受管区块（# KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES）归一为空标记（委托单源 _plugin_runtime）。"""
-    return str(get_plugin_runtime().normalize_compose_for_hash(text))
+    return str(plugin_runtime.normalize_compose_for_hash(text))
 
 
 def sha256_text(text: str) -> str:
@@ -306,28 +322,22 @@ def sha256_file(path: Path) -> str:
 
 
 def sha256_managed_file(path: Path, rel: str) -> str:
-    """计算受管文件哈希（对 .docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块）。"""
     if rel == COMPOSE_REL:
         return sha256_text(normalize_compose_for_hash(path.read_text(encoding="utf-8-sig")))
     return sha256_file(path)
 
 
-def sha256_dir(plugin_dir: Path) -> str:
-    """对插件目录计算确定性 SHA-256（委托单源 _plugin_runtime）。"""
-    return str(get_plugin_runtime().sha256_dir(plugin_dir))
-
-
-def extract_part_a(agents_text: str) -> tuple[str, int, int] | None:
-    m = PART_A_RE.search(agents_text)
+def extract_part_b(agents_text: str) -> tuple[str, int, int] | None:
+    m = PART_B_RE.search(agents_text)
     if not m:
         return None
     return m.group(1), m.start(1), m.end(1)
 
 
 def find_sec0_end(agents_text: str) -> int:
-    """定位 `0. 阅读须知` 的结束偏移（兼容 Part A 在前或 Part B 在前两种布局）。"""
+    """定位 `0. 阅读须知` 的结束偏移（新结构下 `# Part A` 之前）。"""
     candidates: list[int] = []
-    m = PART_A_RE.search(agents_text)
+    m = PART_B_RE.search(agents_text)
     if m:
         candidates.append(m.start(1))
     m_pa = re.search(r"^# Part A\b", agents_text, re.MULTILINE)
@@ -348,22 +358,15 @@ def extract_sec0_normalized(agents_text: str) -> str:
 def splice_agents_managed(
     cur_agents: str,
     new_agents: str,
-    new_pa: tuple[str, int, int],
-    cur_pa: tuple[str, int, int],
+    new_pb: tuple[str, int, int],
+    cur_pb: tuple[str, int, int],
 ) -> str:
-    """在保留用户 Part B 的前提下，更新 AGENTS.md 的 `0. 阅读须知` 与 `Part A`（兼容前后顺序）。"""
+    """在保留用户 Part A 的前提下，更新 AGENTS.md 的 `0. 阅读须知` 与受管 `Part B`（KIT:PART-B）。"""
     new_sec0_end = find_sec0_end(new_agents)
     cur_sec0_end = find_sec0_end(cur_agents)
-    if cur_pa[1] < cur_sec0_end:
-        return new_agents[: new_pa[2]] + cur_agents[cur_pa[2] :]
-    return new_agents[:new_sec0_end] + cur_agents[cur_sec0_end : cur_pa[1]] + new_pa[0] + cur_agents[cur_pa[2] :]
-
-
-def extract_tools_managed(tools_text: str) -> tuple[str, int, int] | None:
-    m = TOOLS_MANAGED_RE.search(tools_text)
-    if not m:
-        return None
-    return m.group(1), m.start(1), m.end(1)
+    if cur_pb[1] < cur_sec0_end:
+        return new_agents[: new_pb[2]] + cur_agents[cur_pb[2] :]
+    return new_agents[:new_sec0_end] + cur_agents[cur_sec0_end : cur_pb[1]] + new_pb[0] + cur_agents[cur_pb[2] :]
 
 
 def _parse_semver(ver: str) -> tuple[int, int, int] | None:
@@ -441,9 +444,9 @@ def build_manifest(
     project_title: str,
     project_desc: str,
     base_image: str,
-    plugins_meta: dict[str, dict[str, str]] | None = None,
+    enabled_plugins: list[str] | None = None,
     bridges: list[str] | None = None,
-    part_a_override: str | None = None,
+    part_b_override: str | None = None,
     resolved_conflicts: dict[str, dict] | None = None,
     devcontainer: bool = False,
     applied_migrations: list[str] | None = None,
@@ -451,8 +454,8 @@ def build_manifest(
     docker: bool = True,
 ) -> dict:
     agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8-sig")
-    pa = extract_part_a(agents_txt)
-    part_a_hash = sha256_text(pa[0]) if pa else ""
+    pb = extract_part_b(agents_txt)
+    part_b_hash = sha256_text(pb[0]) if pb else ""
     sec0_hash = sha256_text(extract_sec0_normalized(agents_txt))
 
     docker_enabled = bool(docker)
@@ -463,22 +466,13 @@ def build_manifest(
             managed_hashes[rel] = sha256_managed_file(fp, rel)
 
     manifest: dict = {
-        "schema_version": 2,
+        "schema_version": 3,
         "kit_version": kit_version,
         "kit_commit": kit_commit,
     }
     clean_source = sanitize_git_remote(kit_source or "")
     if clean_source:
         manifest["kit_source"] = clean_source
-
-    normalized_plugins: dict[str, dict[str, str]] = {}
-    for pid in sorted(plugins_meta or {}):
-        entry = (plugins_meta or {})[pid]
-        normalized_plugins[pid] = {
-            "version": str(entry.get("version", "1.0.0")),
-            "source": str(entry.get("source", "local")),
-            "digest": str(entry.get("digest", "")),
-        }
 
     manifest.update(
         {
@@ -489,14 +483,14 @@ def build_manifest(
                 "desc": project_desc,
                 "base_image": base_image if docker_enabled else "",
             },
-            "plugins": normalized_plugins,
+            "enabled_plugins": sorted(set(enabled_plugins or [])),
             "bridges": list(bridges or []),
             "devcontainer": bool(devcontainer),
             "applied_migrations": list(dict.fromkeys(applied_migrations or [])),
-            "part_a": {
-                "sha256": part_a_hash,
+            "part_b": {
+                "sha256": part_b_hash,
                 "sec0_sha256": sec0_hash,
-                "override": part_a_override,
+                "override": part_b_override,
             },
             "managed": managed_hashes,
             "upgrade_status": "complete",

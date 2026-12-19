@@ -62,6 +62,6 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
             warnings.append(
                 f".devcontainer/devcontainer.json 引用了缺失的本机覆写文件 {disp}"
                 "（直接点击 Reopen in Container 将报错）；请先在宿主机运行："
-                "python ai_plugins/vscode-devcontainer/scripts/setup_devcontainer.py"
+                "awkit run vscode-devcontainer setup_devcontainer"
             )
     return [], warnings

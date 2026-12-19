@@ -236,7 +236,7 @@ end
 """
 
 
-_ROOT_MARKERS = ("ai_src", "ai_docs", ".docker", "ai_plugins")
+_ROOT_MARKERS = (".awkit", ".docker", "docs")
 
 
 def _is_project_root(cand: Path) -> bool:
@@ -252,10 +252,13 @@ def _resolve_project_root(tex_path: Path) -> Path:
             return cand
         if (cand / "AGENTS.md").is_file() and fallback_agents is None:
             fallback_agents = cand
+    env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+    if env_root and Path(env_root).is_dir():
+        return Path(env_root).resolve()
     resolved = Path(__file__).resolve()
-    if len(resolved.parents) >= 4 and resolved.parents[2].name == "ai_plugins":
-        cand = resolved.parents[3]
-        if (cand / "AGENTS.md").is_file() or (cand / "ai_plugins").is_dir():
+    if len(resolved.parents) >= 5 and resolved.parents[2].name == "plugins" and resolved.parents[3].name == ".awkit":
+        cand = resolved.parents[4]
+        if (cand / "AGENTS.md").is_file() or (cand / ".awkit").is_dir():
             return cand
     if fallback_agents is not None:
         return fallback_agents
@@ -308,7 +311,7 @@ def convert_tex_to_docx(
 
     if with_pdf and pdf_out is not None:
         root_dir = Path(project_root).resolve() if project_root is not None else _resolve_project_root(tex_path)
-        tmp_tex_dir = root_dir / ".ai-tmp" / "tex_build" / tex_path.stem
+        tmp_tex_dir = root_dir / ".awkit" / "tmp" / "tex_build" / tex_path.stem
         tmp_tex_dir.mkdir(parents=True, exist_ok=True)
         latexmk = shutil.which("latexmk")
         if latexmk:

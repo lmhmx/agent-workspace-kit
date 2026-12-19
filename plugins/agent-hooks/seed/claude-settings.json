@@ -5,18 +5,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python ai_src/hook_bus.py session-start --format claude"
+            "command": "awkit hook session-start --format claude"
           }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "python ai_src/hook_bus.py pre-edit --format claude"
+            "command": "awkit hook pre-edit --format claude"
           }
         ]
       },
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python ai_src/hook_bus.py pre-bash --format claude"
+            "command": "awkit hook pre-bash --format claude"
           }
         ]
       }
@@ -35,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python ai_src/hook_bus.py stop --format claude"
+            "command": "awkit hook stop --format claude"
           }
         ]
       }

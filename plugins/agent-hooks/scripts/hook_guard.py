@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""AI 运行时护栏规则脚本（由底座 ai_src/hook_bus.py 调度，亦可独立调用，纯标准库零依赖）。
+"""AI 运行时护栏规则脚本（由底座 awkit hook 调度，亦可独立调用，纯标准库零依赖）。
 
 用法示例：
-    python ai_plugins/agent-hooks/scripts/hook_guard.py session-start --format claude
-    python ai_plugins/agent-hooks/scripts/hook_guard.py pre-edit --path ai_docs/.kit-manifest.json
-    python ai_plugins/agent-hooks/scripts/hook_guard.py pre-bash --cmd "git push --force"
-    python ai_plugins/agent-hooks/scripts/hook_guard.py stop --format text
+    awkit run agent-hooks hook_guard -- session-start --format claude
+    awkit run agent-hooks hook_guard -- pre-edit --path .awkit/manifest.json
+    awkit run agent-hooks hook_guard -- pre-bash --cmd "git push --force"
+    awkit run agent-hooks hook_guard -- stop --format text
 """
 from __future__ import annotations
 
 import argparse
 from collections import Counter
-import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,25 +24,20 @@ from typing import Any
 
 
 def _load_hook_utils() -> ModuleType:
-    existing = sys.modules.get("hook_utils")
+    existing = sys.modules.get("awkit.hook_utils") or sys.modules.get("hook_utils")
     if existing is not None:
         return existing
     sp = Path(__file__).resolve()
-    candidates: list[Path] = []
     if len(sp.parents) >= 4:
-        candidates.append(sp.parents[3] / "ai_src" / "hook_utils.py")
-        candidates.append(sp.parents[3] / "template" / "ai_src" / "hook_utils.py")
-    candidates.append(Path.cwd() / "ai_src" / "hook_utils.py")
-    for cand in candidates:
-        if cand.is_file():
-            spec = importlib.util.spec_from_file_location("hook_utils", cand)
-            if spec is not None and spec.loader is not None:
-                mod = importlib.util.module_from_spec(spec)
-                sys.modules["hook_utils"] = mod
-                spec.loader.exec_module(mod)
-                return mod
-    import hook_utils as mod  # type: ignore[import-not-found]
-    return mod
+        repo_root = str(sp.parents[3])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+    try:
+        from awkit import hook_utils as mod
+        return mod
+    except ImportError:
+        import hook_utils as mod  # type: ignore[import-not-found]
+        return mod
 
 
 _hu = _load_hook_utils()
@@ -66,25 +61,17 @@ split_shell_segments = _hu.split_shell_segments
 strip_leading_wrappers = _hu.strip_leading_wrappers
 tokenize_segment = _hu.tokenize_segment
 
-PART_A_RE = re.compile(r"(<!--\s*KIT:PART-A BEGIN[^>]*-->.*?<!--\s*KIT:PART-A END\s*-->)", re.DOTALL)
-PART_A_MARKER_RE = re.compile(r"KIT:PART-A", re.IGNORECASE)
-PART_A_HEADING_RE = re.compile(r"(?m)^\s*(?:#\s+Part\s+A\b|##\s+A[1-5]\.)")
+PART_B_RE = re.compile(r"(<!--\s*KIT:PART-B BEGIN[^>]*-->.*?<!--\s*KIT:PART-B END\s*-->)", re.DOTALL)
+PART_B_MARKER_RE = re.compile(r"KIT:PART-B", re.IGNORECASE)
+PART_B_HEADING_RE = re.compile(r"(?m)^\s*(?:#\s+Part\s+B\b|##\s+B[1-5]\.)")
 USER_RULE_LINE_RE = re.compile(r"^\s*-\s+\[U\]")
 
-MANIFEST_REL_PATH = "ai_docs/.kit-manifest.json"
-HOST_ALLOWED_PY_PREFIXES = ("ai_src/", "ai_plugins/", "tests/")
+MANIFEST_REL_PATH = ".awkit/manifest.json"
+HOST_ALLOWED_PY_PREFIXES = (".awkit/", "tests/")
 CORE_MANAGED_PROTECTED: frozenset[str] = frozenset({
-    "ai_docs/WORKSPACE.md",
-    "ai_src/lint.py",
-    "ai_src/hook_bus.py",
-    "ai_src/hook_utils.py",
-    "ai_src/lint_checks/__init__.py",
-    "ai_src/lint_checks/_plugin_runtime.py",
-    "ai_src/lint_checks/check_governance.py",
     ".docker/compose.yml",
     ".docker/Dockerfile.dockerignore",
-    ".docker/base/Dockerfile.base",
-    ".docker/base/requirements.base.txt",
+    ".docker/README.md",
 })
 ALWAYS_PROTECTED_PLUGINS: frozenset[str] = frozenset({"agent-hooks", "remote-docker"})
 CLIENT_HOOK_TEMPLATES: dict[str, tuple[str, str]] = {
@@ -233,6 +220,11 @@ def _load_manifest_protection_sets(root: Path) -> tuple[set[str], set[str]]:
                 for pid, pmeta in p_map.items():
                     if isinstance(pid, str) and isinstance(pmeta, dict) and pmeta.get("source") == "builtin":
                         builtin_plugins.add(pid)
+            ep_list = obj.get("enabled_plugins")
+            if isinstance(ep_list, list):
+                for pid in ep_list:
+                    if isinstance(pid, str) and pid.strip():
+                        builtin_plugins.add(pid.strip())
     return managed, builtin_plugins
 
 
@@ -240,26 +232,26 @@ def _check_protected_edit_path(root: Path, rel: str) -> str | None:
     if _is_manifest_path(rel):
         return f"禁止直接编辑机器生成的清单文件 {rel}（该文件仅由模板工具维护，AI 不得手工修改）。"
     if _is_env_secret_path(rel):
-        return f"A3/A5 安全红线阻断直接编辑本机环境或密钥文件 {rel}（须由人类维护，缺变量时请告知人类需补全的变量名）。"
+        return f"安全红线阻断直接编辑本机环境或密钥文件 {rel}（须由人类维护，缺变量时请告知人类需补全的变量名）。"
 
     managed_files, builtin_plugins = _load_manifest_protection_sets(root)
     for m_rel in managed_files:
         if path_eq(rel, m_rel):
-            return f"禁止直接编辑模板受管 🔒 文件 {rel}（调参请修改 ai_docs/lint_config.json 或 .docker/compose.override.yml）。"
+            return f"禁止直接编辑模板受管 🔒 文件 {rel}（调参请修改 .awkit/config.json 或 .docker/compose.override.yml）。"
 
     norm_rel = rel.lower() if os.name == "nt" else rel
-    if norm_rel.startswith("ai_plugins/"):
+    if norm_rel.startswith(".awkit/plugins/"):
         parts = rel.split("/")
-        if len(parts) >= 2:
-            pid = parts[1]
-            if any(path_eq(pid, bp) for bp in builtin_plugins):
+        if len(parts) >= 3:
+            pid = parts[2]
+            if any(path_eq(pid, bp) for bp in ALWAYS_PROTECTED_PLUGINS):
                 return f"禁止直接修改受保护内置插件目录 {rel}（AI 不可篡改内置插件与护栏脚本）。"
     return None
 
 
 def _find_sec0_end(agents_txt: str) -> int:
     candidates: list[int] = []
-    m = PART_A_RE.search(agents_txt)
+    m = PART_B_RE.search(agents_txt)
     if m:
         candidates.append(m.start(1))
     m_pa = re.search(r"^# Part A\b", agents_txt, re.MULTILINE)
@@ -275,18 +267,11 @@ def _extract_sec0_raw(agents_txt: str) -> str:
     return agents_txt[: _find_sec0_end(agents_txt)].replace("\r\n", "\n").strip()
 
 
-def _extract_part_a_b_gap(agents_txt: str) -> str:
-    m = PART_A_RE.search(agents_txt)
+def _extract_part_b_trailing(agents_txt: str) -> str:
+    m = PART_B_RE.search(agents_txt)
     if not m:
         return ""
-    m_part_b_after = re.search(r"^# Part B\b", agents_txt[m.end(1) :], re.MULTILINE)
-    if m_part_b_after:
-        gap = agents_txt[m.end(1) : m.end(1) + m_part_b_after.start()].strip()
-        return re.sub(r"^---+$", "", gap, count=1, flags=re.MULTILINE).strip()
-    m_part_b_before = re.search(r"^# Part B\b", agents_txt[: m.start(1)], re.MULTILINE)
-    if m_part_b_before:
-        return agents_txt[m.end(1) :].strip()
-    return ""
+    return agents_txt[m.end(1) :].strip()
 
 
 def _extract_user_rule_lines(agents_txt: str) -> Counter[str]:
@@ -323,26 +308,26 @@ def _check_agents_readonly(
             existing_txt = agents_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
         except OSError:
             existing_txt = ""
-    orig_m = PART_A_RE.search(existing_txt) if existing_txt else None
+    orig_m = PART_B_RE.search(existing_txt) if existing_txt else None
     orig_sec0 = _extract_sec0_raw(existing_txt) if orig_m else ""
-    orig_gap = _extract_part_a_b_gap(existing_txt) if orig_m else ""
+    orig_trailing = _extract_part_b_trailing(existing_txt) if orig_m else ""
     orig_u_rules = _extract_user_rule_lines(existing_txt) if existing_txt else Counter()
 
     if content is not None:
         new_txt = content.replace("\r\n", "\n")
         if orig_m is not None:
-            new_m = PART_A_RE.search(new_txt)
+            new_m = PART_B_RE.search(new_txt)
             if new_m is None:
-                return "禁止删除或破坏 AGENTS.md 中的 KIT:PART-A 🔒 只读标记块。"
+                return "禁止删除或破坏 AGENTS.md 中的 KIT:PART-B 🔒 只读标记块。"
             if new_m.group(1) != orig_m.group(1):
-                return "禁止修改 AGENTS.md 的 Part A 🔒 只读区内容（定制规则请写在 Part B B1 `[U]` 条目）。"
+                return "禁止修改 AGENTS.md 的 Part B 🔒 只读区内容（定制规则请写在 Part A A1 `[U]` 条目）。"
             if _extract_sec0_raw(new_txt) != orig_sec0:
                 return "禁止修改 AGENTS.md 的 0. 阅读须知 🔒 只读区内容。"
-            new_gap = _extract_part_a_b_gap(new_txt)
-            if new_gap and new_gap != orig_gap:
-                return "禁止在 AGENTS.md 的 KIT:PART-A END 之外插入未授权内容。"
-        elif PART_A_MARKER_RE.search(new_txt):
-            return "禁止直接写入或篡改 AGENTS.md 的 KIT:PART-A 标记块。"
+            new_trailing = _extract_part_b_trailing(new_txt)
+            if new_trailing and new_trailing != orig_trailing:
+                return "禁止在 AGENTS.md 的 KIT:PART-B END 之外插入未授权内容。"
+        elif PART_B_MARKER_RE.search(new_txt):
+            return "禁止直接写入或篡改 AGENTS.md 的 KIT:PART-B 标记块。"
         u_err = _check_user_rules_preserved(orig_u_rules, new_txt)
         if u_err is not None:
             return u_err
@@ -350,19 +335,19 @@ def _check_agents_readonly(
     if edits:
         sim_txt = existing_txt
         sec0_slice = existing_txt[: _find_sec0_end(existing_txt)] if orig_m is not None else ""
-        part_a_slice = orig_m.group(1) if orig_m is not None else ""
+        part_b_slice = orig_m.group(1) if orig_m is not None else ""
         for old_s, new_s, rep_all in edits:
             old_norm = old_s.replace("\r\n", "\n")
             new_norm = new_s.replace("\r\n", "\n")
             if old_norm == new_norm:
                 continue
-            if PART_A_MARKER_RE.search(old_norm) or PART_A_MARKER_RE.search(new_norm):
-                return "禁止触碰 AGENTS.md 中的 KIT:PART-A 标记块。"
-            if PART_A_HEADING_RE.search(old_norm) or PART_A_HEADING_RE.search(new_norm):
-                return "禁止修改 AGENTS.md 中的 Part A 🔒 章节内容。"
+            if PART_B_MARKER_RE.search(old_norm) or PART_B_MARKER_RE.search(new_norm):
+                return "禁止触碰 AGENTS.md 中的 KIT:PART-B 标记块。"
+            if PART_B_HEADING_RE.search(old_norm) or PART_B_HEADING_RE.search(new_norm):
+                return "禁止修改 AGENTS.md 中的 Part B 🔒 章节内容。"
             if orig_m is not None and old_norm:
-                if old_norm in sec0_slice or old_norm in part_a_slice:
-                    return "禁止修改 AGENTS.md 的 Part A / 0. 阅读须知 🔒 只读区内容。"
+                if old_norm in sec0_slice or old_norm in part_b_slice:
+                    return "禁止修改 AGENTS.md 的 Part B / 0. 阅读须知 🔒 只读区内容。"
                 if old_norm in sim_txt:
                     if rep_all:
                         sim_txt = sim_txt.replace(old_norm, new_norm)
@@ -370,14 +355,14 @@ def _check_agents_readonly(
                         sim_txt = sim_txt.replace(old_norm, new_norm, 1)
 
         if orig_m is not None and sim_txt != existing_txt:
-            new_m = PART_A_RE.search(sim_txt)
+            new_m = PART_B_RE.search(sim_txt)
             if new_m is None or new_m.group(1) != orig_m.group(1):
-                return "编辑结果篡改了 AGENTS.md 的 Part A 🔒 只读区内容。"
+                return "编辑结果篡改了 AGENTS.md 的 Part B 🔒 只读区内容。"
             if _extract_sec0_raw(sim_txt) != orig_sec0:
                 return "编辑结果篡改了 AGENTS.md 的 0. 阅读须知 🔒 只读区内容。"
-            new_gap = _extract_part_a_b_gap(sim_txt)
-            if new_gap and new_gap != orig_gap:
-                return "编辑结果在 AGENTS.md 的 KIT:PART-A END 之外引入了未授权内容。"
+            new_trailing = _extract_part_b_trailing(sim_txt)
+            if new_trailing and new_trailing != orig_trailing:
+                return "编辑结果在 AGENTS.md 的 KIT:PART-B END 之外引入了未授权内容。"
         if sim_txt != existing_txt:
             u_err = _check_user_rules_preserved(orig_u_rules, sim_txt)
             if u_err is not None:
@@ -393,36 +378,34 @@ def _cmd_session_start(args: argparse.Namespace) -> int:
     root = resolve_project_root(args.root, payload, Path(__file__))
     fmt = resolve_format(args.format, payload)
 
-    lint_script = root / "ai_src" / "lint.py"
-    if not lint_script.is_file():
-        snapshot = "[agent-hooks] 未找到 ai_src/lint.py，跳过开工状态快照注入。"
-    else:
-        env = dict(os.environ)
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUTF8"] = "1"
-        try:
-            res = subprocess.run(
-                [sys.executable, str(lint_script), "--brief"],
-                cwd=str(root),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=15,
-                check=False,
-            )
-            out = (res.stdout or "").strip()
-            err = (res.stderr or "").strip()
-            if res.returncode == 0 and out:
-                snapshot = f"{out}\n{err}" if err else out
-            elif res.returncode != 0:
-                detail = err or out or f"exit code {res.returncode}"
-                snapshot = f"[agent-hooks] 开工快照执行返回非零状态（不阻断会话）: {detail}"
-            else:
-                snapshot = "[agent-hooks] lint.py --brief 未输出内容。"
-        except (OSError, subprocess.SubprocessError) as exc:
-            snapshot = f"[agent-hooks] 开工快照执行异常（不阻断会话）: {exc}"
+    awkit_bin = shutil.which("awkit")
+    cmd = [awkit_bin, "brief", "--dest", str(root)] if awkit_bin else [sys.executable, "-m", "awkit", "brief", "--dest", str(root)]
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        out = (res.stdout or "").strip()
+        err = (res.stderr or "").strip()
+        if res.returncode == 0 and out:
+            snapshot = f"{out}\n{err}" if err else out
+        elif res.returncode != 0:
+            detail = err or out or f"exit code {res.returncode}"
+            snapshot = f"[agent-hooks] 开工快照执行返回非零状态（不阻断会话）: {detail}"
+        else:
+            snapshot = "[agent-hooks] awkit brief 未输出内容。"
+    except (OSError, subprocess.SubprocessError) as exc:
+        snapshot = f"[agent-hooks] 开工快照执行异常（不阻断会话）: {exc}"
 
     if fmt == "claude":
         print(
@@ -949,8 +932,8 @@ def _check_host_business_python(root: Path, tokens: list[str]) -> str | None:
         return None
     if target_cmp == "src" or target_cmp.startswith("src/"):
         return (
-            f"A5 容器沙箱规范阻断宿主机业务 Python 执行: `{script_tok}`"
-            "（业务代码请通过 `docker compose -f .docker/compose.yml exec box python ...` 在容器内运行；仅 `ai_src/`、`ai_plugins/` 与 `tests/` 允许宿主机直跑）。"
+            f"容器沙箱规范阻断宿主机业务 Python 执行: `{script_tok}`"
+            "（业务代码请通过 `docker compose -f .docker/compose.yml exec box python ...` 在容器内运行；仅 `.awkit/` 与 `tests/` 允许宿主机直跑）。"
         )
     return None
 
@@ -1081,7 +1064,10 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         p == "src" or p.startswith("src/") or p == "docs" or p.startswith("docs/")
         for p in dirty_paths
     )
-    has_handoff = any(path_eq(p, "README.md") or _is_agents_root_path(p) for p in dirty_paths)
+    has_handoff = any(
+        path_eq(p, "README.md") or _is_agents_root_path(p) or path_eq(p, ".awkit/events.jsonl")
+        for p in dirty_paths
+    )
 
     if not (has_work and not has_handoff):
         return EXIT_ALLOW

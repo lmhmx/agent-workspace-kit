@@ -14,7 +14,7 @@
   "tags": {
     "env": "容器、依赖与基础设施（.docker/）",
     "code": "核心计算、算法与业务代码（src/）",
-    "docs": "项目管理规范、决策、文档与质检配置（AGENTS.md、ai_docs/）",
+    "docs": "项目管理规范、决策、文档与质检配置（AGENTS.md、.awkit/、docs/dev/）",
     "ops": "交付打包、目录清理、归档与杂项运维"
   },
   "limits": {

@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from . import common, creator, plugins
+from . import common, creator, plugin_runtime, plugins
 from .common import (
     BASE_MANAGED_FILES,
     BRIDGE_SPECS,
@@ -39,16 +39,15 @@ from .common import (
     configure_stdio,
     detect_host_fonts_dir,
     detect_host_uid_gid,
-    extract_part_a,
+    extract_part_b,
     extract_sec0_normalized,
-    extract_tools_managed,
+    is_in_container,
     managed_files_for_project,
     parse_bridges,
     parse_env_text,
     render_docker_env_text,
     resolve_manifest_path,
     sanitize_git_remote,
-    sha256_dir,
     sha256_file,
     sha256_managed_file,
     sha256_text,
@@ -62,20 +61,14 @@ from .migrations import MIGRATIONS
 from .plugins import (
     PROJECT_PLUGINS_REL,
     apply_compose_plugin_blocks,
-    apply_compose_plugins_include,
     inspect_plugins_health,
-    sync_plugin_dir_in_place,
     sync_project_plugins,
-    validate_plugin_dir,
 )
 from .upgrade_support import (
     EnvPlan,
     PlanError,
-    PluginPlan,
     UpgradePlan,
     _RollbackGuard,
-    _collect_dir_files,
-    _format_unified_diff,
     _infer_legacy_project,
     format_upgrade_diffs,
 )
@@ -118,24 +111,16 @@ def _compute_planned_agents(
     *,
     cur_agents: str,
     new_agents: str,
-    new_pa: tuple[str, int, int],
-    part_a_mode: str,
+    new_pb: tuple[str, int, int],
+    part_b_mode: str,
     header_ver: str,
     pending_migrations: list[tuple[str, dict, Callable[..., str]]],
 ) -> str:
     planned = cur_agents
-    if part_a_mode == "update":
-        live_pa = extract_part_a(planned)
-        assert live_pa is not None
-        planned = splice_agents_managed(planned, new_agents, new_pa, live_pa)
-    elif part_a_mode == "legacy_replace":
-        m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", planned, re.DOTALL) or re.search(
-            r"(# Part A.*)\Z", planned, re.DOTALL
-        )
-        assert m_legacy is not None
-        planned = splice_agents_managed(
-            planned, new_agents, new_pa, (m_legacy.group(1), m_legacy.start(1), m_legacy.end(1))
-        )
+    if part_b_mode == "update":
+        live_pb = extract_part_b(planned)
+        assert live_pb is not None
+        planned = splice_agents_managed(planned, new_agents, new_pb, live_pb)
 
     new_header_line = f"> **模板基线** 🔒：`v{header_ver}`"
     if re.search(r"^> \*\*模板基线\*\*.*$", planned, re.MULTILINE):
@@ -150,7 +135,9 @@ def _compute_planned_agents(
 
 
 def _plan_env(dest: Path, *, needs_host_fonts: bool, allow_create: bool = False) -> EnvPlan:
-    """基于单源 render_docker_env_text 规划 .docker/.env 就地更新（永不删除文件或覆盖注释/自定义键）。"""
+    """基于单源 render_docker_env_text 规划 .docker/.env 就地更新（容器内跳过，永不删除文件或破坏注释/自定义键）。"""
+    if is_in_container():
+        return EnvPlan(action="noop", content="")
     if not allow_create and not (dest / ".docker").is_dir():
         return EnvPlan(action="noop", content="")
     env_fp = dest / DOCKER_ENV_REL
@@ -274,181 +261,95 @@ def plan_upgrade(
     old_resolved: dict[str, dict] = dict(manifest.get("resolved_conflicts", {}))
     new_resolved: dict[str, dict] = {}
 
-    # 0. 规划已安装插件目录升级（内置插件按目录摘要对比，本地/第三方插件完整保留）
-    old_plugins_meta: dict[str, dict] = manifest.get("plugins", {}) if isinstance(manifest.get("plugins"), dict) else {}
-    plugin_plans: list[PluginPlan] = []
-    planned_plugins_map: dict[str, tuple[Path, dict]] = {}
-    expected_compose_includes: list[str] = []
-    needs_host_fonts = False
+    # 0. 规划活跃插件（混合模式：内置插件不复制进项目，仅本地插件与覆盖文件留在 .awkit/plugins/）
+    rt = plugin_runtime
+    active_plugins, _ = rt.discover_active_plugins(dest, kit_version=tpl_version)
+    planned_plugins_map: dict[str, tuple[Path, dict]] = {
+        pid: (pdir, pdata) for pid, (pdir, pdata, _) in active_plugins.items()
+    }
+    enabled_plugins = sorted(active_plugins.keys())
+    needs_host_fonts = any(
+        bool(((pdata.get("contributions") or {}).get("docker") or {}).get("needs_host_fonts"))
+        for _, pdata in planned_plugins_map.values()
+    )
 
-    plugins_root = dest / PROJECT_PLUGINS_REL
-    if plugins_root.is_dir():
-        for entry in sorted(plugins_root.iterdir(), key=lambda p: p.name.lower()):
-            if not entry.is_dir() or entry.name.startswith(".") or entry.name == "__pycache__" or entry.name.endswith(".new"):
-                continue
-            pdata, _ = validate_plugin_dir(entry, kit_version=tpl_version)
-            pid = pdata["id"] if pdata else entry.name
-            cur_ver = str(pdata.get("version", "1.0.0")) if pdata else "unknown"
-            cur_digest = sha256_dir(entry)
-
-            meta = old_plugins_meta.get(pid, {}) if isinstance(old_plugins_meta.get(pid), dict) else {}
-            if meta.get("source") in ("builtin", "local"):
-                source_kind = str(meta["source"])
-            elif adopted_now and pid in builtin_plugins:
-                source_kind = "builtin"
-            else:
-                source_kind = "local"
-
-            if source_kind != "builtin" or pid not in builtin_plugins:
-                plugin_plans.append(
-                    PluginPlan(
-                        plugin_id=pid,
-                        mode="preserve_local",
-                        source="local" if source_kind != "builtin" else "builtin",
-                        current_version=cur_ver,
-                        target_version=cur_ver,
-                        upstream_dir=None,
-                        current_digest=cur_digest,
-                        upstream_digest=cur_digest,
-                        expected_digest=str(meta.get("digest", "")),
-                    )
-                )
-                eff_pdata = pdata
-            else:
-                up_dir, up_data = builtin_plugins[pid]
-                up_ver = str(up_data.get("version", "1.0.0"))
-                up_digest = sha256_dir(up_dir)
-                exp_digest = str(meta.get("digest", ""))
-                p_key = f"{PROJECT_PLUGINS_REL}/{pid}"
-                p_res = old_resolved.get(p_key)
-                has_new_dir = (plugins_root / f"{pid}.new").exists()
-
-                if cur_digest == up_digest:
-                    pmode = "synced" if (has_new_dir or exp_digest != cur_digest) else "noop"
-                elif force or (exp_digest and cur_digest == exp_digest):
-                    pmode = "update"
-                    actions.append(f"更新内置插件: {p_key} (v{cur_ver} -> v{up_ver})")
-                elif p_res and p_res.get("upstream_sha256") == up_digest and p_res.get("merged_sha256") == cur_digest:
-                    pmode = "resolved_noop"
-                    new_resolved[p_key] = p_res
-                elif resolve:
-                    pmode = "resolved"
-                    new_resolved[p_key] = {"upstream_sha256": up_digest, "merged_sha256": cur_digest}
-                    actions.append(f"确认合并插件冲突基线: {p_key}")
-                else:
-                    pmode = "conflict"
-                    conflicts.append(f"内置插件有本地改动: {p_key} -> 生成 {p_key}.new")
-
-                plugin_plans.append(
-                    PluginPlan(
-                        plugin_id=pid,
-                        mode=pmode,
-                        source="builtin",
-                        current_version=cur_ver,
-                        target_version=up_ver if pmode == "update" else cur_ver,
-                        upstream_dir=up_dir,
-                        current_digest=cur_digest,
-                        upstream_digest=up_digest,
-                        expected_digest=exp_digest,
-                    )
-                )
-                eff_pdata = up_data if pmode == "update" else pdata
-
-            if isinstance(eff_pdata, dict):
-                eff_dir = up_dir if (source_kind == "builtin" and pid in builtin_plugins and plugin_plans[-1].mode == "update") else entry
-                planned_plugins_map[pid] = (eff_dir, eff_pdata)
-                docker_cfg = (eff_pdata.get("contributions") or {}).get("docker") or {}
-                if docker_cfg.get("compose_file"):
-                    norm_cf = str(docker_cfg["compose_file"]).strip().replace("\\", "/")
-                    while norm_cf.startswith("./"):
-                        norm_cf = norm_cf[2:]
-                    expected_compose_includes.append(f"../{PROJECT_PLUGINS_REL}/{pid}/{norm_cf}")
-                if docker_cfg.get("needs_host_fonts"):
-                    needs_host_fonts = True
-
-    expected_compose_includes = sorted(dict.fromkeys(expected_compose_includes))
     sync_status = inspect_plugins_health(dest, kit_version=tpl_version)
     plugin_sync_needed = not sync_status["ok"]
     if sync_status["out_of_sync"]:
-        actions.append(f"同步插件技能存根与 {COMPOSE_REL} 插件编排区块")
+        actions.append(f"同步插件依赖、{COMPOSE_REL} 插件编排区块与工作区种子")
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "stage"
         _stage_reference_project(stage, proj, all_bridges, use_docker=use_docker)
 
-        # 1. Part A 检查与升级
+        # 1. Part B 检查与升级（保留 Part A 项目规范）
         cur_agents = agents_path.read_text(encoding="utf-8-sig")
         new_agents = (stage / "AGENTS.md").read_text(encoding="utf-8-sig")
-        new_pa = extract_part_a(new_agents)
-        assert new_pa is not None
-        cur_pa = extract_part_a(cur_agents)
-        expected_pa_hash = manifest.get("part_a", {}).get("sha256", "")
-        expected_sec0_hash = manifest.get("part_a", {}).get("sec0_sha256", "")
-        override_note = manifest.get("part_a", {}).get("override")
+        new_pb = extract_part_b(new_agents)
+        assert new_pb is not None
+        cur_pb = extract_part_b(cur_agents)
+        expected_pb_hash = manifest.get("part_b", {}).get("sha256", "")
+        expected_sec0_hash = manifest.get("part_b", {}).get("sec0_sha256", "")
+        override_note = manifest.get("part_b", {}).get("override")
 
         new_sec0_norm = extract_sec0_normalized(new_agents)
         cur_sec0_norm = extract_sec0_normalized(cur_agents)
         new_sec0_hash = sha256_text(new_sec0_norm)
         cur_sec0_hash = sha256_text(cur_sec0_norm)
-        new_pa_hash = sha256_text(new_pa[0])
+        new_pb_hash = sha256_text(new_pb[0])
 
-        part_a_mode = "update"
-        if cur_pa is None:
-            pa_res = old_resolved.get("AGENTS.md")
-            pa_upstream_key = f"{new_sec0_hash}:{new_pa_hash}"
-            pa_merged_key = sha256_text(cur_agents)
-            if force:
-                m_legacy = re.search(r"(# Part A.*?)(?=\n---\s*\n+# Part B|\n# Part B)", cur_agents, re.DOTALL) or re.search(
-                    r"(# Part A.*)\Z", cur_agents, re.DOTALL
-                )
-                part_a_mode = "legacy_replace" if m_legacy else "conflict"
-            elif pa_res and pa_res.get("upstream_sha256") == pa_upstream_key and pa_res.get("merged_sha256") == pa_merged_key:
-                part_a_mode = "resolved_noop"
-                new_resolved["AGENTS.md"] = pa_res
+        part_b_mode = "update"
+        if cur_pb is None:
+            pb_res = old_resolved.get("AGENTS.md")
+            pb_upstream_key = f"{new_sec0_hash}:{new_pb_hash}"
+            pb_merged_key = sha256_text(cur_agents)
+            if pb_res and pb_res.get("upstream_sha256") == pb_upstream_key and pb_res.get("merged_sha256") == pb_merged_key:
+                part_b_mode = "resolved_noop"
+                new_resolved["AGENTS.md"] = pb_res
             elif resolve:
-                part_a_mode = "resolved"
+                part_b_mode = "resolved"
                 override_note = override_note or "manual-resolve"
-                new_resolved["AGENTS.md"] = {"upstream_sha256": pa_upstream_key, "merged_sha256": pa_merged_key}
+                new_resolved["AGENTS.md"] = {"upstream_sha256": pb_upstream_key, "merged_sha256": pb_merged_key}
             else:
-                part_a_mode = "conflict"
+                part_b_mode = "conflict"
         else:
-            cur_pa_hash = sha256_text(cur_pa[0])
-            pa_matches_new = (cur_pa_hash == new_pa_hash) and (cur_sec0_norm == new_sec0_norm)
-            pa_unmodified = (
-                bool(expected_pa_hash)
-                and (cur_pa_hash == expected_pa_hash)
+            cur_pb_hash = sha256_text(cur_pb[0])
+            pb_matches_new = (cur_pb_hash == new_pb_hash) and (cur_sec0_norm == new_sec0_norm)
+            pb_unmodified = (
+                bool(expected_pb_hash)
+                and (cur_pb_hash == expected_pb_hash)
                 and (not expected_sec0_hash or cur_sec0_hash == expected_sec0_hash)
                 and not override_note
             )
-            pa_res = old_resolved.get("AGENTS.md")
-            pa_upstream_key = f"{new_sec0_hash}:{new_pa_hash}"
-            pa_merged_key = f"{cur_sec0_hash}:{cur_pa_hash}"
-            if pa_matches_new:
-                part_a_mode = "noop"
+            pb_res = old_resolved.get("AGENTS.md")
+            pb_upstream_key = f"{new_sec0_hash}:{new_pb_hash}"
+            pb_merged_key = f"{cur_sec0_hash}:{cur_pb_hash}"
+            if pb_matches_new:
+                part_b_mode = "noop"
                 if force:
                     override_note = None
-            elif force or pa_unmodified:
-                part_a_mode = "update"
+            elif force or pb_unmodified:
+                part_b_mode = "update"
                 if force:
                     override_note = None
-            elif pa_res and pa_res.get("upstream_sha256") == pa_upstream_key and pa_res.get("merged_sha256") == pa_merged_key:
-                part_a_mode = "resolved_noop"
-                new_resolved["AGENTS.md"] = pa_res
+            elif pb_res and pb_res.get("upstream_sha256") == pb_upstream_key and pb_res.get("merged_sha256") == pb_merged_key:
+                part_b_mode = "resolved_noop"
+                new_resolved["AGENTS.md"] = pb_res
             elif resolve:
-                part_a_mode = "resolved"
+                part_b_mode = "resolved"
                 override_note = override_note or "manual-resolve"
-                new_resolved["AGENTS.md"] = {"upstream_sha256": pa_upstream_key, "merged_sha256": pa_merged_key}
+                new_resolved["AGENTS.md"] = {"upstream_sha256": pb_upstream_key, "merged_sha256": pb_merged_key}
             else:
-                part_a_mode = "conflict"
+                part_b_mode = "conflict"
 
-        if part_a_mode in ("update", "legacy_replace"):
-            actions.append("更新 AGENTS.md 文首基线与 Part A 🔒（严格保留 Part B ✏️）")
-        elif part_a_mode == "resolved":
-            actions.append("确认已人工合并 AGENTS.md Part A 冲突并同步基线")
-        elif part_a_mode == "conflict":
-            conflicts.append("AGENTS.md Part A 🔒 存在本地修改或标记缺失 -> 已生成 AGENTS.md.part-a.new")
+        if part_b_mode == "update":
+            actions.append("更新 AGENTS.md 文首基线与 Part B 🔒（严格保留 Part A ✏️）")
+        elif part_b_mode == "resolved":
+            actions.append("确认已人工合并 AGENTS.md Part B 冲突并同步基线")
+        elif part_b_mode == "conflict":
+            conflicts.append("AGENTS.md Part B 🔒 存在本地修改或标记缺失 -> 已生成 AGENTS.md.part-b.new")
 
-        planned_part_a_new = (new_pa[0] + "\n") if part_a_mode == "conflict" else None
+        planned_part_b_new = (new_pb[0] + "\n") if part_b_mode == "conflict" else None
 
         # 2. 基础受管文件对比（.docker/compose.yml 归一 # KIT:PLUGINS-INCLUDE / # KIT:BOX-BASE-IMAGE / # KIT:BOX-VOLUMES 区块并保留插件编排配置）
         old_managed = manifest.get("managed", {})
@@ -508,46 +409,6 @@ def plan_upgrade(
                 if not dst_fp.is_file() and src_fp.is_file():
                     staged_docker_seeds[rel] = src_fp.read_bytes()
                     actions.append(f"新增容器模板文件: {rel}")
-
-        # 2b. TOOLS.md 受管区局部升级（保留项目自定义工具区）
-        tools_mode = "none"
-        tools_dst = dest / "ai_src" / "TOOLS.md"
-        tools_stage = stage / "ai_src" / "TOOLS.md"
-        cur_tools = ""
-        new_tools = tools_stage.read_text(encoding="utf-8-sig")
-        new_tm = extract_tools_managed(new_tools)
-        planned_tools: str | None = None
-        planned_tools_new: str | None = None
-        if not tools_dst.is_file():
-            tools_mode = "copy"
-            planned_tools = new_tools
-            actions.append("新增工具索引: ai_src/TOOLS.md")
-        else:
-            cur_tools = tools_dst.read_text(encoding="utf-8-sig")
-            cur_tm = extract_tools_managed(cur_tools)
-            if cur_tm is None:
-                t_res = old_resolved.get("ai_src/TOOLS.md")
-                t_up_h = sha256_text(new_tools)
-                t_cur_h = sha256_text(cur_tools)
-                if force:
-                    tools_mode = "overwrite"
-                    planned_tools = new_tools
-                    actions.append("更新工具索引受管区: ai_src/TOOLS.md")
-                elif t_res and t_res.get("upstream_sha256") == t_up_h and t_res.get("merged_sha256") == t_cur_h:
-                    tools_mode = "resolved_noop"
-                    new_resolved["ai_src/TOOLS.md"] = t_res
-                elif resolve:
-                    tools_mode = "resolved"
-                    new_resolved["ai_src/TOOLS.md"] = {"upstream_sha256": t_up_h, "merged_sha256": t_cur_h}
-                    actions.append("确认合并工具索引冲突基线: ai_src/TOOLS.md")
-                else:
-                    tools_mode = "conflict"
-                    planned_tools_new = new_tools
-                    conflicts.append("ai_src/TOOLS.md 缺少 KIT:TOOLS-MANAGED 标记 -> 生成 ai_src/TOOLS.md.new")
-            elif new_tm is not None and cur_tm[0] != new_tm[0]:
-                tools_mode = "patch"
-                planned_tools = cur_tools[: cur_tm[1]] + new_tm[0] + cur_tools[cur_tm[2] :]
-                actions.append("更新 ai_src/TOOLS.md 受管工具表（保留项目自定义工具区）")
 
         # 3. 清理已退役基础受管文件
         remaining_managed_set = set(managed_files_for_project(use_docker))
@@ -618,13 +479,13 @@ def plan_upgrade(
         planned_agents = _compute_planned_agents(
             cur_agents=cur_agents,
             new_agents=new_agents,
-            new_pa=new_pa,
-            part_a_mode=part_a_mode,
+            new_pb=new_pb,
+            part_b_mode=part_b_mode,
             header_ver=header_ver,
             pending_migrations=pending_migrations,
         )
         if planned_agents != cur_agents and not any("AGENTS.md" in a for a in actions):
-            actions.append("更新 AGENTS.md 文首基线或 Part A 内容")
+            actions.append("更新 AGENTS.md 文首基线或 Part B 内容")
 
         # 7. 规划 .docker/.env 与最终 applied_migrations
         env_plan = (
@@ -661,6 +522,7 @@ def plan_upgrade(
         enable_docker_now=enable_docker_now,
         staged_docker_seeds=staged_docker_seeds,
         needs_host_fonts=needs_host_fonts,
+        enabled_plugins=enabled_plugins,
         extra_bridges=extra_bridges,
         all_bridges=all_bridges,
         pending_bridges=pending_bridges,
@@ -670,19 +532,15 @@ def plan_upgrade(
         cur_agents=cur_agents,
         new_agents=new_agents,
         planned_agents=planned_agents,
-        planned_part_a_new=planned_part_a_new,
-        cur_pa=cur_pa,
-        new_pa=new_pa,
-        part_a_mode=part_a_mode,
-        expected_pa_hash=expected_pa_hash,
+        planned_part_b_new=planned_part_b_new,
+        cur_pb=cur_pb,
+        new_pb=new_pb,
+        part_b_mode=part_b_mode,
+        expected_pb_hash=expected_pb_hash,
         expected_sec0_hash=expected_sec0_hash,
-        new_pa_hash=new_pa_hash,
+        new_pb_hash=new_pb_hash,
         new_sec0_hash=new_sec0_hash,
         override_note=override_note,
-        tools_mode=tools_mode,
-        cur_tools=cur_tools,
-        planned_tools=planned_tools,
-        planned_tools_new=planned_tools_new,
         update_dockerfile_from=update_dockerfile_from,
         cur_dockerfile=cur_dockerfile,
         planned_dockerfile=planned_dockerfile,
@@ -690,9 +548,7 @@ def plan_upgrade(
         staged_managed_bytes=staged_managed_bytes,
         staged_managed_hashes=staged_managed_hashes,
         remove_plans=remove_plans,
-        plugin_plans=plugin_plans,
         plugin_sync_needed=plugin_sync_needed,
-        expected_compose_includes=expected_compose_includes,
         pending_migrations=pending_migrations,
         final_applied_migrations=final_applied_migrations,
         env_plan=env_plan,
@@ -710,15 +566,15 @@ def apply_upgrade(plan: UpgradePlan) -> int:
     try:
         pending_conflict_paths: list[str] = []
 
-        # 1. AGENTS.md 与 .part-a.new（严格消费 plan.planned_agents，零重复逻辑）
-        pa_new_path = dest / "AGENTS.md.part-a.new"
-        if plan.part_a_mode == "conflict":
-            guard.snapshot(pa_new_path)
-            pa_new_path.write_text(plan.planned_part_a_new or (plan.new_pa[0] + "\n"), encoding="utf-8", newline="\n")
+        # 1. AGENTS.md 与 .part-b.new（严格消费 plan.planned_agents，零重复逻辑）
+        pb_new_path = dest / "AGENTS.md.part-b.new"
+        if plan.part_b_mode == "conflict":
+            guard.snapshot(pb_new_path)
+            pb_new_path.write_text(plan.planned_part_b_new or (plan.new_pb[0] + "\n"), encoding="utf-8", newline="\n")
             pending_conflict_paths.append("AGENTS.md")
-        elif pa_new_path.is_file():
-            guard.snapshot(pa_new_path)
-            pa_new_path.unlink()
+        elif pb_new_path.is_file():
+            guard.snapshot(pb_new_path)
+            pb_new_path.unlink()
 
         guard.snapshot(dest / "AGENTS.md")
         (dest / "AGENTS.md").write_text(plan.planned_agents, encoding="utf-8", newline="\n")
@@ -733,24 +589,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             guard.snapshot(dockerfile_path)
             dockerfile_path.write_text(plan.planned_dockerfile, encoding="utf-8", newline="\n")
 
-        # 4. ai_src/TOOLS.md
-        tools_dst = dest / "ai_src" / "TOOLS.md"
-        tools_new = dest / "ai_src" / "TOOLS.md.new"
-        if plan.tools_mode in ("copy", "overwrite", "patch") and plan.planned_tools is not None:
-            guard.snapshot(tools_dst)
-            guard.ensure_parent(tools_dst)
-            tools_dst.write_text(plan.planned_tools, encoding="utf-8", newline="\n")
-        elif plan.tools_mode == "conflict" and plan.planned_tools_new is not None:
-            guard.snapshot(tools_new)
-            guard.ensure_parent(tools_new)
-            tools_new.write_text(plan.planned_tools_new, encoding="utf-8", newline="\n")
-            pending_conflict_paths.append("ai_src/TOOLS.md")
-
-        if plan.tools_mode != "conflict" and tools_new.is_file():
-            guard.snapshot(tools_new)
-            tools_new.unlink()
-
-        # 5. 基础受管文件落盘 / .new 生成与清理
+        # 4. 基础受管文件落盘 / .new 生成与清理
         old_managed = plan.manifest.get("managed", {})
         conflict_rels: set[str] = set()
         resolved_file_rels: set[str] = set()
@@ -785,66 +624,11 @@ def apply_upgrade(plan: UpgradePlan) -> int:
                 guard.ensure_parent(dst_fp)
                 dst_fp.write_bytes(raw_bytes)
 
-        # 6. 内置插件原子升级 / 冲突 .new（本地/第三方插件完整保留）
-        plugins_meta: dict[str, dict[str, str]] = {}
-        for pp in plan.plugin_plans:
-            dst_pdir = dest / PROJECT_PLUGINS_REL / pp.plugin_id
-            new_pdir = dest / PROJECT_PLUGINS_REL / f"{pp.plugin_id}.new"
-            p_key = f"{PROJECT_PLUGINS_REL}/{pp.plugin_id}"
-
-            if pp.mode == "update" and pp.upstream_dir is not None:
-                guard.snapshot_tree(dst_pdir)
-                sync_plugin_dir_in_place(pp.upstream_dir, dst_pdir)
-                if new_pdir.exists():
-                    guard.snapshot_tree(new_pdir)
-                    shutil.rmtree(new_pdir)
-                plugins_meta[pp.plugin_id] = {
-                    "version": pp.target_version,
-                    "source": pp.source,
-                    "digest": sha256_dir(dst_pdir),
-                }
-            elif pp.mode == "conflict" and pp.upstream_dir is not None:
-                guard.snapshot_tree(new_pdir)
-                if new_pdir.exists():
-                    shutil.rmtree(new_pdir)
-                shutil.copytree(
-                    pp.upstream_dir,
-                    new_pdir,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-                )
-                pending_conflict_paths.append(p_key)
-                plugins_meta[pp.plugin_id] = {
-                    "version": pp.current_version,
-                    "source": pp.source,
-                    "digest": pp.expected_digest,
-                }
-            elif pp.mode in ("resolved", "resolved_noop"):
-                if new_pdir.exists():
-                    guard.snapshot_tree(new_pdir)
-                    shutil.rmtree(new_pdir)
-                plugins_meta[pp.plugin_id] = {
-                    "version": pp.current_version,
-                    "source": pp.source,
-                    "digest": pp.upstream_digest,
-                }
-            else:
-                if pp.mode == "synced" and new_pdir.exists():
-                    guard.snapshot_tree(new_pdir)
-                    shutil.rmtree(new_pdir)
-                plugins_meta[pp.plugin_id] = {
-                    "version": pp.current_version,
-                    "source": pp.source,
-                    "digest": sha256_dir(dst_pdir),
-                }
-
-        # 7. 移除已退役受管文件并裁剪空父目录
+        # 6. 移除已退役受管文件并裁剪空父目录
         protected_prune_dirs: set[Path] = {
             dest,
             dest / ".docker",
-            dest / ".docker" / "base",
-            dest / "ai_src",
-            dest / "ai_src" / "lint_checks",
-            dest / "ai_docs",
+            dest / ".awkit",
             dest / PROJECT_PLUGINS_REL,
         }
         for sd in STANDARD_DIRS:
@@ -900,14 +684,15 @@ def apply_upgrade(plan: UpgradePlan) -> int:
                 remove_fonts_dir=plan.env_plan.remove_fonts_dir,
             )
 
-        # 10. 重新同步插件宿主资产（技能存根 + .docker/compose.yml # KIT:PLUGINS-INCLUDE/# KIT:BOX-BASE-IMAGE/# KIT:BOX-VOLUMES + 缺失种子/log_tags + .docker/.env）
+        # 10. 重新同步插件宿主资产（.docker/ 依赖与 compose 编排 + 缺失种子/log_tags + .docker/.env）
         guard.snapshot_tree(dest / ".agents")
         if plan.use_docker:
             guard.snapshot(dest / COMPOSE_REL)
             guard.snapshot(dest / DOCKER_ENV_REL)
-        guard.snapshot(dest / "ai_docs" / "log_schema.json")
-        rt = common.get_plugin_runtime()
-        for _, pdata in plugins.discover_project_plugins(dest).values():
+        guard.snapshot(dest / ".awkit" / "log_schema.json")
+        rt = plugin_runtime
+        active_now, _ = rt.discover_active_plugins(dest, kit_version=plan.tpl_version)
+        for _, pdata, _ in active_now.values():
             contrib = pdata.get("contributions")
             seeds = contrib.get("workspace_seeds") if isinstance(contrib, dict) else None
             if isinstance(seeds, dict):
@@ -924,7 +709,7 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             else:
                 raise RuntimeError("插件宿主同步失败: " + "; ".join(sync_res["errors"]))
 
-        # 11. 生成并写入最新清单 (schema_version: 2)
+        # 11. 生成并写入最新清单 (schema_version: 3)
         new_manifest = build_manifest(
             dest=dest,
             kit_version=plan.tpl_version,
@@ -933,21 +718,21 @@ def apply_upgrade(plan: UpgradePlan) -> int:
             project_title=plan.project_title,
             project_desc=plan.project_desc,
             base_image=plan.target_base_image if plan.use_docker else "",
-            plugins_meta=plugins_meta,
+            enabled_plugins=plan.enabled_plugins,
             bridges=plan.all_bridges,
-            part_a_override=plan.override_note,
+            part_b_override=plan.override_note,
             resolved_conflicts=plan.new_resolved,
             devcontainer=plan.use_devcontainer,
             applied_migrations=plan.final_applied_migrations,
             kit_source=plan.kit_source or None,
             docker=plan.use_docker,
         )
-        if plan.part_a_mode == "conflict":
-            new_manifest["part_a"]["sha256"] = plan.expected_pa_hash
-            new_manifest["part_a"]["sec0_sha256"] = plan.expected_sec0_hash
-        elif plan.part_a_mode in ("resolved", "resolved_noop"):
-            new_manifest["part_a"]["sha256"] = plan.new_pa_hash
-            new_manifest["part_a"]["sec0_sha256"] = plan.new_sec0_hash
+        if plan.part_b_mode == "conflict":
+            new_manifest["part_b"]["sha256"] = plan.expected_pb_hash
+            new_manifest["part_b"]["sec0_sha256"] = plan.expected_sec0_hash
+        elif plan.part_b_mode in ("resolved", "resolved_noop"):
+            new_manifest["part_b"]["sha256"] = plan.new_pb_hash
+            new_manifest["part_b"]["sec0_sha256"] = plan.new_sec0_hash
         for rel in resolved_file_rels:
             new_manifest["managed"][rel] = plan.staged_managed_hashes[rel]
         for rel in conflict_rels:
@@ -988,19 +773,19 @@ def apply_upgrade(plan: UpgradePlan) -> int:
         )
         return 2
 
-    installed_ids = [pp.plugin_id for pp in plan.plugin_plans]
-    print(f"[OK] 升级完成: {dest} -> v{plan.tpl_version} (plugins={installed_ids or ['none']})")
+    print(f"[OK] 升级完成: {dest} -> v{plan.tpl_version} (plugins={plan.enabled_plugins or ['none']})")
     if plan.enable_docker_now:
         print(
             f"[INFO] 已启用 Docker 容器编排（{COMPOSE_REL}）；后续可执行：\n"
-            f"  docker compose -f {COMPOSE_REL} --profile base build base-image && docker compose -f {COMPOSE_REL} up -d --build"
+            f"  awkit docker build-image --dest . && docker compose -f {COMPOSE_REL} up -d --build"
         )
-    elif plan.use_docker:
-        updated_rels = {rel for rel, mode in plan.file_plans if mode in ("create", "overwrite")}
-        if ".docker/base/Dockerfile.base" in updated_rels:
+    elif plan.use_docker and not is_in_container():
+        updated_rels = {rel for rel, mode in plan.file_plans if mode in ("copy", "overwrite")}
+        if plan.old_kit_version and plan.old_kit_version != plan.tpl_version:
             print(
-                f"[INFO] 检测到 .docker/base/Dockerfile.base 已更新；若需启用最新底座镜像特性，可按需重建底座后重启：\n"
-                f"  docker compose -f {COMPOSE_REL} --profile base build base-image && docker compose -f {COMPOSE_REL} up -d --build"
+                f"[INFO] 模板版本已更新 (v{plan.old_kit_version} -> v{plan.tpl_version})；"
+                "如需更新容器内底座环境，请在宿主机执行：\n"
+                f"  awkit docker build-image --dest . --rebuild && docker compose -f {COMPOSE_REL} up -d --build"
             )
         elif COMPOSE_REL in updated_rels:
             print(
@@ -1058,8 +843,12 @@ def check_project_sync(dest: Path) -> dict:
     proj_name = str(proj.get("name") or resolved_dest.name)
     docker_enabled = bool(raw_manifest.get("docker", True)) if isinstance(raw_manifest, dict) else True
     kit_ver = str(raw_manifest.get("kit_version", ""))
-    plugins_map = raw_manifest.get("plugins", {})
-    plugins_list = sorted(plugins_map.keys()) if isinstance(plugins_map, dict) else []
+    raw_ep = raw_manifest.get("enabled_plugins")
+    if isinstance(raw_ep, list):
+        plugins_list = sorted(str(p) for p in raw_ep if isinstance(p, str))
+    else:
+        plugins_map = raw_manifest.get("plugins", {})
+        plugins_list = sorted(plugins_map.keys()) if isinstance(plugins_map, dict) else []
     upgrade_status = str(raw_manifest.get("upgrade_status", "complete"))
     pending_conflicts = list(raw_manifest.get("pending_conflicts", []))
 
@@ -1100,7 +889,7 @@ def check_project_sync(dest: Path) -> dict:
         "docker": bool(plan.use_docker),
         "kit_version": plan.old_kit_version,
         "baseline_version": plan.tpl_version,
-        "plugins": sorted(pp.plugin_id for pp in plan.plugin_plans),
+        "plugins": list(plan.enabled_plugins),
         "upgrade_status": upgrade_status,
         "sync_status": sync_status,
         "ok": sync_status == "ok",
@@ -1136,12 +925,12 @@ def build_parser(prog: str | None = None, *, default_dest: Path | None = None) -
         action="store_true",
         help="可选：补充生成 .devcontainer/devcontainer.json 复用 .docker/compose.yml",
     )
-    ap.add_argument("--adopt", action="store_true", help="接管无 .kit-manifest.json 的存量派生项目")
+    ap.add_argument("--adopt", action="store_true", help="接管无 .awkit/manifest.json 的存量派生项目")
     ap.add_argument("--allow-dirty", action="store_true", help="允许目标项目在存在未提交 Git 改动时继续升级")
-    ap.add_argument("--resolve", action="store_true", help="确认已人工合并 .new / Part A 冲突，将当前合并结果登记为已解决基线并清理 .new")
-    ap.add_argument("--force", action="store_true", help="强制覆盖存在本地修改的 Part A、受管文件与内置插件")
+    ap.add_argument("--resolve", action="store_true", help="确认已人工合并 .new / Part B 冲突，将当前合并结果登记为已解决基线并清理 .new")
+    ap.add_argument("--force", action="store_true", help="强制覆盖存在本地修改的 Part B 与受管文件")
     ap.add_argument("--dry-run", action="store_true", help="仅预演变更与冲突，不实际写入目标目录")
-    ap.add_argument("--diff", action="store_true", help="输出待更新的 Part A、TOOLS.md、受管文件与内置插件的 unified diff，不写入磁盘")
+    ap.add_argument("--diff", action="store_true", help="输出待更新的 Part B 与受管文件的 unified diff，不写入磁盘")
     ap.add_argument("--check", action="store_true", help="CI 检查模式：存在待升级、漂移或冲突时退出码返回 1，完全同步返回 0，不写入磁盘")
     return ap
 

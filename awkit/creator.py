@@ -20,9 +20,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import common, plugins
+from . import common, docker_images, plugins
 from .common import (
     COMPOSE_REL,
+    CONFIG_REL,
+    DECISIONS_REL,
     DEVCONTAINER_REL,
     DIR_NAME_RE,
     DOCKER_ENV_REL,
@@ -36,10 +38,11 @@ from .common import (
     detect_host_uid_gid,
     get_tz,
     parse_bridges,
-    sha256_dir,
+    read_project_config,
     write_bridge_files,
     write_devcontainer_file,
     write_docker_env,
+    write_project_config,
 )
 from .migrations import all_migration_ids
 from .plugins import (
@@ -74,23 +77,6 @@ def _parse_tags(raw_tags: str, existing: dict[str, str]) -> dict[str, str]:
     if not result:
         raise ValueError("--tags 解析后不能为空")
     return result
-
-
-def _docker_image_exists(image: str) -> bool:
-    docker_bin = shutil.which("docker")
-    if not docker_bin:
-        return False
-    try:
-        res = subprocess.run(
-            [docker_bin, "image", "inspect", image],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=2,
-            check=False,
-        )
-        return res.returncode == 0
-    except Exception:
-        return False
 
 
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
@@ -134,6 +120,8 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         help="可选：生成 .devcontainer/devcontainer.json 复用 .docker/compose.yml，支持 VS Code/Cursor 一键 Reopen in Container",
     )
     ap.add_argument("--tags", help="可选：自定义日志领域标签，逗号分隔（仅启用 changelog 插件时可用）")
+    ap.add_argument("--skills", action="store_true", help="可选：同时导出 .agents/skills/ 技能存根（默认不生成）")
+    ap.add_argument("--build-image", action="store_true", help="可选：初始化后自动在宿主机构建所需共享基础镜像")
     ap.add_argument("--archive-existing", action="store_true", help="目标目录已存在时自动存档原有内容，不交互询问")
     ap.add_argument("--archive-dir", default="legacy", help="已有内容存档子目录名（默认 legacy）")
     ap.add_argument("--dry-run", action="store_true", help="仅预演将执行的操作，不实际创建目录或写入文件")
@@ -269,7 +257,7 @@ def main(
             if pid == "changelog":
                 seeds_cfg = (pdata.get("contributions", {}) or {}).get("workspace_seeds") or {}
                 for src_rel, dst_rel in seeds_cfg.items():
-                    if Path(str(dst_rel).replace("\\", "/")).as_posix() == "ai_docs/log_schema.json":
+                    if Path(str(dst_rel).replace("\\", "/")).as_posix() == ".awkit/log_schema.json":
                         sfp = pdir / src_rel
                         if sfp.is_file():
                             preview_tags.update(json.loads(sfp.read_text(encoding="utf-8-sig")).get("tags", {}))
@@ -358,16 +346,21 @@ def main(
         if not gk.exists():
             gk.write_text("", encoding="utf-8")
 
-    # 原子拷贝已选插件至 ai_plugins/<id>/，零侵入 AGENTS.md / TOOLS.md / .gitignore
-    for pid, pdir, _pdata, _ in selected_entries:
-        dst_pdir = dest_resolved / PROJECT_PLUGINS_REL / pid
-        if dst_pdir.exists():
-            shutil.rmtree(dst_pdir)
-        shutil.copytree(
-            pdir,
-            dst_pdir,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-        )
+    # 混合模式插件配置：内置插件写入 .awkit/config.json 的 enabled_plugins，仅本地自定义插件拷贝至 .awkit/plugins/<id>/
+    builtin_selected_ids = [pid for pid, _, _, src_kind in selected_entries if src_kind == "builtin"]
+    for pid, pdir, _pdata, src_kind in selected_entries:
+        if src_kind == "local":
+            dst_pdir = dest_resolved / PROJECT_PLUGINS_REL / pid
+            if dst_pdir.exists():
+                shutil.rmtree(dst_pdir)
+            shutil.copytree(
+                pdir,
+                dst_pdir,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+            )
+    proj_cfg = read_project_config(dest_resolved)
+    proj_cfg["enabled_plugins"] = builtin_selected_ids
+    write_project_config(dest_resolved, proj_cfg)
 
     readme_path = dest_resolved / "README.md"
     if readme_path.is_file():
@@ -423,7 +416,7 @@ def main(
         rel_parts = fp.relative_to(dest_resolved).parts
         if (
             ".git" in rel_parts
-            or rel_parts[0] == PROJECT_PLUGINS_REL
+            or "/".join(rel_parts[:2]) == PROJECT_PLUGINS_REL
             or (archive_name_used and rel_parts[0] == archive_name_used)
         ):
             continue
@@ -449,8 +442,8 @@ def main(
             uid_gid=uid_gid if uid_gid != (0, 0) else None,
         )
 
-    # 统一执行插件宿主同步（技能存根、.docker/compose.yml 插件编排区块、缺失 workspace_seeds、log_tags、.docker/.env 幂等校验）
-    sync_res = sync_project_plugins(dest_resolved)
+    # 统一执行插件宿主同步（.docker/ 依赖与 compose 编排、缺失 workspace_seeds、log_tags、.docker/.env 幂等校验）
+    sync_res = sync_project_plugins(dest_resolved, sync_skills=args.skills)
     if sync_res["errors"]:
         for err in sync_res["errors"]:
             print(f"[FAIL] 插件同步校验失败: {err}", file=sys.stderr)
@@ -469,12 +462,12 @@ def main(
     if docker_enabled:
         d001_decision = (
             f"基于模板 v{tpl_version}（{box_img_desc}，插件：{plugins_desc}）初始化 `{args.name}`，"
-            f"采用原生 Docker Compose（`{COMPOSE_REL}` 服务 `box`）与 `AGENTS.md` + `ai_docs/` + `ai_plugins/` 协作体系{archive_note}。"
+            f"采用原生 Docker Compose（`{COMPOSE_REL}` 服务 `box`）与 `AGENTS.md` + `.awkit/` + `docs/dev/` 协作体系{archive_note}。"
         )
     else:
         d001_decision = (
             f"基于模板 v{tpl_version}（本机无容器模式，插件：{plugins_desc}）初始化 `{args.name}`，"
-            f"采用独立虚拟环境与 `AGENTS.md` + `ai_docs/` + `ai_plugins/` 协作体系{archive_note}。"
+            f"采用独立虚拟环境与 `AGENTS.md` + `.awkit/` + `docs/dev/` 协作体系{archive_note}。"
         )
     decisions_txt = (
         "# 关键决策记录\n\n"
@@ -484,11 +477,12 @@ def main(
         f"- **决策**：{d001_decision}\n"
         "- **原因**：隔离运行环境、固化依赖并保障多 AI 协作交接与插件扩展一致性。\n"
     )
-    (dest_resolved / "ai_docs" / "decisions.md").write_text(decisions_txt, encoding="utf-8", newline="\n")
+    decisions_file = dest_resolved / DECISIONS_REL
+    decisions_file.parent.mkdir(parents=True, exist_ok=True)
+    decisions_file.write_text(decisions_txt, encoding="utf-8", newline="\n")
 
-    schema_dst = dest_resolved / "ai_docs" / "log_schema.json"
-    log_tool_dst = dest_resolved / PROJECT_PLUGINS_REL / "changelog" / "scripts" / "log_tool.py"
-    if has_changelog and schema_dst.is_file() and log_tool_dst.is_file():
+    schema_dst = dest_resolved / ".awkit" / "log_schema.json"
+    if has_changelog and schema_dst.is_file():
         schema = json.loads(schema_dst.read_text(encoding="utf-8-sig"))
         schema_tags = schema.setdefault("tags", {})
         for _, _, pdata, _ in selected_entries:
@@ -519,36 +513,18 @@ def main(
             "summary": ev_summary,
             "refs": ["D001"],
         }
-        (dest_resolved / "ai_docs" / "events.jsonl").write_text(
+        (dest_resolved / ".awkit" / "events.jsonl").write_text(
             json.dumps(init_event, ensure_ascii=False) + "\n",
             encoding="utf-8",
             newline="\n",
         )
 
         if not skip_log_render:
-            render_res = subprocess.run(
-                [sys.executable, str(log_tool_dst), "--root", str(dest_resolved), "render"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-            if render_res.returncode != 0:
-                print(
-                    f"[FAIL] 渲染初始 changelog.md 失败:\n{render_res.stdout}{render_res.stderr}",
-                    file=sys.stderr,
-                )
+            rc_render = plugins.run_plugin_tool(dest_resolved, "changelog", "log_tool", ["render"])
+            if rc_render != 0:
+                print("[FAIL] 渲染初始 .awkit/changelog.md 失败", file=sys.stderr)
                 return 1
 
-    plugins_meta = {
-        pid: {
-            "version": str(pdata["version"]),
-            "source": src_kind,
-            "digest": sha256_dir(dest_resolved / PROJECT_PLUGINS_REL / pid),
-        }
-        for pid, _, pdata, src_kind in selected_entries
-    }
     manifest = common.build_manifest(
         dest=dest_resolved,
         kit_version=tpl_version,
@@ -557,7 +533,7 @@ def main(
         project_title=title,
         project_desc=args.desc,
         base_image=base_image if docker_enabled else "",
-        plugins_meta=plugins_meta,
+        enabled_plugins=selected_ids,
         bridges=bridges,
         devcontainer=args.devcontainer,
         applied_migrations=all_migration_ids(),
@@ -588,30 +564,30 @@ def main(
             f"请你先盘点 `{archive_name_used}/` 的全部内容并给出迁移方案（确认后再动手）：\n"
             "1. 按 AGENTS.md A2 的文件归属规则，将代码、文档、原始只读参考资料与交付件分别归位至 src/、docs/、reference/、deliverables/；\n"
             f"{dep_migrate_line}"
-            "3. 刷新 README.md「当前进展」与 AGENTS.md Part B（B1–B2）操作规范，并运行 `python ai_src/lint.py` 校验通过；\n"
+            "3. 刷新 README.md「当前进展」与 AGENTS.md Part A（A1–A4）操作规范，并运行 `awkit lint` 校验通过；\n"
             f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
             "------------------------------------------------------------"
         )
     if not docker_enabled:
         host_steps: list[str] = [
-            f"  1) 进入项目并运行基线体检：cd {dest_resolved} && python ai_src/lint.py --brief && python ai_src/lint.py",
+            f"  1) 进入项目并运行基线体检：cd {dest_resolved} && awkit brief && awkit lint",
         ]
         req_paths: list[str] = []
         container_toolchain_plugins: list[str] = []
-        for pid, _, pdata, _ in selected_entries:
+        for pid, _, pdata, src_kind in selected_entries:
             docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
             if not isinstance(docker_cfg, dict):
                 continue
             req_file = docker_cfg.get("requirements_file")
-            if isinstance(req_file, str) and req_file.strip():
+            if isinstance(req_file, str) and req_file.strip() and src_kind == "local":
                 norm_req = req_file.strip().replace("\\", "/")
                 req_paths.append(f"{PROJECT_PLUGINS_REL}/{pid}/{norm_req}")
-            if docker_cfg.get("base_image") or docker_cfg.get("compose_file"):
+            if docker_cfg.get("base_image") or docker_cfg.get("compose_file") or docker_cfg.get("base_dockerfile"):
                 container_toolchain_plugins.append(pid)
         step_idx = 2
         if req_paths:
             pip_cmds = " && ".join(f"pip install -r {p}" for p in req_paths)
-            host_steps.append(f"  {step_idx}) 在项目独立虚拟环境中安装插件 Python 依赖：{pip_cmds}")
+            host_steps.append(f"  {step_idx}) 在项目独立虚拟环境中安装本地插件 Python 依赖：{pip_cmds}")
             step_idx += 1
         if container_toolchain_plugins:
             host_steps.append(
@@ -627,42 +603,31 @@ def main(
             step_idx += 1
         print("\n后续步骤（本机无容器模式，建议在项目独立虚拟环境中运行业务代码）：\n" + "\n".join(host_steps))
         return 0
-    compose_cmd = f"docker compose -f {COMPOSE_REL}"
-    box_base_svc = ""
-    if box_base_img != base_image:
-        for _, pdir, pdata, _ in selected_entries:
-            dinfo = plugins.extract_plugin_docker_info(pdir, pdata)
-            for item in dinfo["base_services"]:
-                if item["image"] == box_base_img:
-                    box_base_svc = item["service"]
-                    break
-            if box_base_svc:
-                break
+    if args.build_image:
+        rc_img = docker_images.cmd_build_image(dest=dest_resolved, targets=[])
+        if rc_img != 0:
+            return rc_img
 
-    if _docker_image_exists(box_base_img):
+    compose_cmd = f"docker compose -f {COMPOSE_REL}"
+    registry = docker_images.collect_base_images(dest_resolved)
+    required_specs = docker_images.required_images_for_project(dest_resolved, registry)
+    missing_imgs = [
+        spec.name for spec in required_specs
+        if docker_images.docker_image_exists(spec.image) is False
+    ]
+    if not missing_imgs:
         steps = [
             f"  1) 启动容器：cd {dest_resolved} && {compose_cmd} up -d --build",
-            f"  2) 运行基线体检：python ai_src/lint.py --brief && {compose_cmd} exec box python ai_src/lint.py",
+            f"  2) 运行基线体检：awkit brief && {compose_cmd} exec box awkit lint",
         ]
         print(f"\n后续步骤（本机已有 {box_base_img}）：\n" + "\n".join(steps))
     else:
-        build_cmds: list[str] = []
-        if box_base_img == base_image:
-            build_cmds.append(f"{compose_cmd} --profile base build base-image")
-        elif box_base_svc:
-            if not _docker_image_exists(base_image):
-                build_cmds.append(f"{compose_cmd} --profile base build base-image")
-            build_cmds.append(f"{compose_cmd} --profile base build {box_base_svc}")
-        if build_cmds:
-            build_cmd = " && ".join(build_cmds)
-            step1 = f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {dest_resolved} && {build_cmd}"
-        else:
-            step1 = f"  1) 先构建或拉取插件所需基础镜像 `{box_base_img}` 后进入项目目录：cd {dest_resolved}"
+        targets = " ".join(missing_imgs)
         print(
             "\n后续步骤：\n"
-            f"{step1}\n"
+            f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {dest_resolved} && awkit docker build-image {targets} --dest .\n"
             f"  2) 启动统一工作容器 box：{compose_cmd} up -d --build\n"
-            f"  3) 运行基线体检：python ai_src/lint.py --brief && {compose_cmd} exec box python ai_src/lint.py"
+            f"  3) 运行基线体检：awkit brief && {compose_cmd} exec box awkit lint"
         )
     return 0
 

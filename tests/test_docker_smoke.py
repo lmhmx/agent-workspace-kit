@@ -17,8 +17,12 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CREATE_SCRIPT = REPO_ROOT / "scripts" / "create_project.py"
 COMPOSE_CMD = ["docker", "compose", "-f", ".docker/compose.yml"]
+
+
+def _awkit_cmd(args: list[str], cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    return _run_cmd([sys.executable, "-m", "awkit", *args], cwd=cwd, env=env)
 
 
 def _run_cmd(
@@ -72,14 +76,12 @@ class DockerSmokeTests(unittest.TestCase):
         """验证 common-ai-base:1 构建、.docker/Dockerfile.dockerignore 白名单与 ai_plugins/*/requirements.txt 自动汇总安装。"""
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "smoke_proj"
-            res = _run_cmd(
-                [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "smoke_proj", "--plugins", "none"]
-            )
+            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_proj", "--plugins", "none"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
 
-            # 放入最小插件验证 .docker/Dockerfile.dockerignore 与 BuildKit 自动汇总 ai_plugins/*/requirements.txt
-            plug_dir = dest / "ai_plugins" / "tiny-dep"
+            # 放入最小插件验证 .docker/requirements.txt 自动汇总与 BuildKit 安装
+            plug_dir = dest / ".awkit" / "plugins" / "tiny-dep"
             plug_dir.mkdir(parents=True, exist_ok=True)
             (plug_dir / "SKILL.md").write_text("---\nname: tiny-dep\ndescription: smoke dep\n---\n# tiny-dep\n", encoding="utf-8")
             (plug_dir / "requirements.txt").write_text("six\n", encoding="utf-8")
@@ -90,7 +92,7 @@ class DockerSmokeTests(unittest.TestCase):
                         "id": "tiny-dep",
                         "name": "Tiny Dep",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.1.0",
+                        "requires_kit": ">=0.2.0",
                         "description": "smoke test plugin dependency",
                         "activation": {"when": "Docker smoke dep check.", "skill": "SKILL.md"},
                         "contributions": {"docker": {"requirements_file": "requirements.txt"}},
@@ -98,16 +100,16 @@ class DockerSmokeTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(_run_cmd([sys.executable, str(dest / "ai_src" / "lint.py"), "--sync-plugins"], cwd=dest).returncode, 0)
+            self.assertEqual(_awkit_cmd(["plugin", "sync", "--dest", str(dest)], cwd=dest).returncode, 0)
 
             try:
-                base_res = _run_cmd([*COMPOSE_CMD, "--profile", "base", "build", "base-image"], cwd=dest)
+                base_res = _awkit_cmd(["docker", "build-image", "base", "--dest", str(dest)], cwd=dest)
                 self.assertEqual(base_res.returncode, 0, msg=base_res.stdout + base_res.stderr)
 
                 up_res = _run_cmd([*COMPOSE_CMD, "up", "-d", "--build"], cwd=dest)
                 self.assertEqual(up_res.returncode, 0, msg=up_res.stdout + up_res.stderr)
 
-                # 验证插件 requirements.txt 已通过 .docker/Dockerfile.dockerignore 透传并自动装入 box
+                # 验证插件依赖已装入 box
                 six_res = _run_cmd(
                     [*COMPOSE_CMD, "exec", "-T", "box", "python", "-c", "import six; print(six.__version__)"],
                     cwd=dest,
@@ -116,7 +118,7 @@ class DockerSmokeTests(unittest.TestCase):
                 self.assertTrue(bool(six_res.stdout.strip()))
 
                 lint_res = _run_cmd(
-                    [*COMPOSE_CMD, "exec", "-T", "box", "python", "/workspace/ai_src/lint.py", "--json"],
+                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "lint", "--dest", "/workspace", "--json"],
                     cwd=dest,
                 )
                 self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
@@ -168,13 +170,11 @@ class DockerSmokeTests(unittest.TestCase):
             dir_a = tmp_dir / "iso_alpha"
             dir_b = tmp_dir / "iso_beta"
             for dest, proj_name in ((dir_a, "iso_alpha"), (dir_b, "iso_beta")):
-                res = _run_cmd(
-                    [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", proj_name, "--plugins", "none"]
-                )
+                res = _awkit_cmd(["init", "--dest", str(dest), "--name", proj_name, "--plugins", "none"])
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
             try:
-                base_res = _run_cmd([*COMPOSE_CMD, "--profile", "base", "build", "base-image"], cwd=dir_a)
+                base_res = _awkit_cmd(["docker", "build-image", "base", "--dest", str(dir_a)], cwd=dir_a)
                 self.assertEqual(base_res.returncode, 0, msg=base_res.stdout + base_res.stderr)
 
                 up_a = _run_cmd([*COMPOSE_CMD, "up", "-d", "--build"], cwd=dir_a)
@@ -197,10 +197,12 @@ class DockerSmokeTests(unittest.TestCase):
                 img_b = _run_cmd(["docker", "inspect", "--format", "{{.Config.Image}}", cid_b]).stdout.strip()
                 self.assertNotEqual(img_a, img_b, msg=f"镜像标签撞名: {img_a} == {img_b}")
 
-                (dir_a / ".ai-tmp" / "who.txt").write_text("alpha", encoding="utf-8")
-                (dir_b / ".ai-tmp" / "who.txt").write_text("beta", encoding="utf-8")
-                read_a = _run_cmd([*COMPOSE_CMD, "exec", "-T", "box", "cat", "/workspace/.ai-tmp/who.txt"], cwd=dir_a)
-                read_b = _run_cmd([*COMPOSE_CMD, "exec", "-T", "box", "cat", "/workspace/.ai-tmp/who.txt"], cwd=dir_b)
+                (dir_a / ".awkit" / "tmp").mkdir(parents=True, exist_ok=True)
+                (dir_b / ".awkit" / "tmp").mkdir(parents=True, exist_ok=True)
+                (dir_a / ".awkit" / "tmp" / "who.txt").write_text("alpha", encoding="utf-8")
+                (dir_b / ".awkit" / "tmp" / "who.txt").write_text("beta", encoding="utf-8")
+                read_a = _run_cmd([*COMPOSE_CMD, "exec", "-T", "box", "cat", "/workspace/.awkit/tmp/who.txt"], cwd=dir_a)
+                read_b = _run_cmd([*COMPOSE_CMD, "exec", "-T", "box", "cat", "/workspace/.awkit/tmp/who.txt"], cwd=dir_b)
                 self.assertEqual(read_a.stdout.strip(), "alpha")
                 self.assertEqual(read_b.stdout.strip(), "beta")
 
@@ -217,9 +219,7 @@ class DockerSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             dest = tmp_dir / "smoke_rc_cfg"
-            res = _run_cmd(
-                [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "smoke_rc_cfg", "--plugins", "report-cn"]
-            )
+            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_rc_cfg", "--plugins", "report-cn"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
 
@@ -228,18 +228,15 @@ class DockerSmokeTests(unittest.TestCase):
             (dest / ".docker" / ".env").write_text(f"HOST_FONTS_DIR={custom_fonts.as_posix()}\n", encoding="utf-8")
 
             cfg_res = _run_cmd(
-                [*COMPOSE_CMD, "--profile", "base", "config", "--format", "json"],
+                [*COMPOSE_CMD, "config", "--format", "json"],
                 cwd=dest,
             )
             self.assertEqual(cfg_res.returncode, 0, msg=cfg_res.stdout + cfg_res.stderr)
             cfg = json.loads(cfg_res.stdout)
             self.assertEqual(cfg.get("name"), "smoke_rc_cfg")
             services = cfg.get("services", {})
-            for svc in ("base-image", "box", "report-base"):
-                self.assertIn(svc, services, msg=f"compose config 缺少服务: {svc}")
+            self.assertIn("box", services)
             self.assertNotIn("report", services, msg="已收敛为统一单容器 box，不应存在独立 report 服务")
-            self.assertEqual(services["base-image"].get("image"), "common-ai-base:1")
-            self.assertEqual(services["report-base"].get("image"), "common-ai-report:1")
             box_args = (services["box"].get("build") or {}).get("args") or {}
             self.assertEqual(box_args.get("BASE_IMAGE"), "common-ai-report:1")
             # 确认 .docker/.env 中的 HOST_FONTS_DIR 透传至统一 box 服务只读字体挂载
@@ -256,16 +253,11 @@ class DockerSmokeTests(unittest.TestCase):
     def test_report_cn_unified_box_layered_build_and_fonts_hook(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "smoke_report_cn"
-            res = _run_cmd(
-                [sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "smoke_report_cn", "--plugins", "report-cn"]
-            )
+            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_report_cn", "--plugins", "report-cn"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
             try:
-                base_res = _run_cmd([*COMPOSE_CMD, "--profile", "base", "build", "base-image"], cwd=dest)
-                self.assertEqual(base_res.returncode, 0, msg=base_res.stdout + base_res.stderr)
-
-                rep_res = _run_cmd([*COMPOSE_CMD, "--profile", "base", "build", "report-base"], cwd=dest)
+                rep_res = _awkit_cmd(["docker", "build-image", "--dest", str(dest)], cwd=dest)
                 self.assertEqual(rep_res.returncode, 0, msg=rep_res.stdout + rep_res.stderr)
 
                 up_res = _run_cmd([*COMPOSE_CMD, "up", "-d", "--build"], cwd=dest)
@@ -289,7 +281,7 @@ class DockerSmokeTests(unittest.TestCase):
                     self.assertEqual(chk.returncode, 0, msg=f"{tool_cmd} 失败: {chk.stdout}\n{chk.stderr}")
 
                 lint_res = _run_cmd(
-                    [*COMPOSE_CMD, "exec", "-T", "box", "python", "/workspace/ai_src/lint.py", "--json"],
+                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "lint", "--dest", "/workspace", "--json"],
                     cwd=dest,
                 )
                 self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)

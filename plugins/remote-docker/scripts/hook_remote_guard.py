@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""remote-docker 插件 pre-bash 护栏（接入底座 ai_src/hook_bus.py，亦可独立调用，纯标准库零依赖）。
+"""remote-docker 插件 pre-bash 护栏（接入底座 awkit hook，亦可独立调用，纯标准库零依赖）。
 
 仅当项目 `.docker/.env` 显式配置 `DOCKER_TARGET=remote-ssh` 时激活：
 - 阻断全局 `docker context use`（防止污染本机其他项目的 Docker 上下文）；
@@ -10,32 +10,26 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
 
 
 def _load_hook_utils() -> ModuleType:
-    existing = sys.modules.get("hook_utils")
+    existing = sys.modules.get("awkit.hook_utils") or sys.modules.get("hook_utils")
     if existing is not None:
         return existing
     sp = Path(__file__).resolve()
-    candidates: list[Path] = []
     if len(sp.parents) >= 4:
-        candidates.append(sp.parents[3] / "ai_src" / "hook_utils.py")
-        candidates.append(sp.parents[3] / "template" / "ai_src" / "hook_utils.py")
-    candidates.append(Path.cwd() / "ai_src" / "hook_utils.py")
-    for cand in candidates:
-        if cand.is_file():
-            spec = importlib.util.spec_from_file_location("hook_utils", cand)
-            if spec is not None and spec.loader is not None:
-                mod = importlib.util.module_from_spec(spec)
-                sys.modules["hook_utils"] = mod
-                spec.loader.exec_module(mod)
-                return mod
-    import hook_utils as mod  # type: ignore[import-not-found]
-    return mod
+        repo_root = str(sp.parents[3])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+    try:
+        from awkit import hook_utils as mod
+        return mod
+    except ImportError:
+        import hook_utils as mod  # type: ignore[import-not-found]
+        return mod
 
 
 _hu = _load_hook_utils()
@@ -117,7 +111,7 @@ def _check_docker_segment(tokens: list[str]) -> str | None:
         if i < len(tokens) and tokens[i] in BLOCKED_COMPOSE_SUBCMDS:
             return (
                 f"[remote-docker] 当前配置为 DOCKER_TARGET=remote-ssh，禁止在本地执行 `docker-compose {tokens[i]}`；"
-                "请改用 `python ai_plugins/remote-docker/scripts/remote_docker.py ...` 经 SSH 在远程服务器原位执行。"
+                "请改用 `awkit run remote-docker remote_docker -- ...` 经 SSH 在远程服务器原位执行。"
             )
         return None
 
@@ -141,7 +135,7 @@ def _check_docker_segment(tokens: list[str]) -> str | None:
         if j < len(tokens) and tokens[j] == "use":
             return (
                 "[remote-docker] 禁止执行全局 `docker context use`（会污染本机全部项目的 Docker 上下文）；"
-                "请保持本机上下文不变，改用 `python ai_plugins/remote-docker/scripts/remote_docker.py ...` 经 SSH 在远程服务器原位执行。"
+                "请保持本机上下文不变，改用 `awkit run remote-docker remote_docker -- ...` 经 SSH 在远程服务器原位执行。"
             )
         return None
 
@@ -155,7 +149,7 @@ def _check_docker_segment(tokens: list[str]) -> str | None:
         if j < len(tokens) and tokens[j] in BLOCKED_COMPOSE_SUBCMDS:
             return (
                 f"[remote-docker] 当前配置为 DOCKER_TARGET=remote-ssh，禁止在本地执行 `docker compose {tokens[j]}`；"
-                "请改用 `python ai_plugins/remote-docker/scripts/remote_docker.py ...` 经 SSH 在远程服务器原位执行。"
+                "请改用 `awkit run remote-docker remote_docker -- ...` 经 SSH 在远程服务器原位执行。"
             )
     return None
 
@@ -184,8 +178,8 @@ def _check_command(cmd: str, depth: int = 0) -> str | None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("event", nargs="?", default="pre-bash", help="钩子事件名（默认 pre-bash，兼容 ai_src/hook_bus.py 调度）")
-    ap.add_argument("--root", type=Path, default=None, help="项目根目录（默认按 ai_plugins/<id>/scripts/ 或 cwd 推断）")
+    ap.add_argument("event", nargs="?", default="pre-bash", help="钩子事件名（默认 pre-bash，兼容 awkit hook 调度）")
+    ap.add_argument("--root", type=Path, default=None, help="项目根目录（默认按 .awkit/plugins/<id>/scripts/ 或 cwd 推断）")
     ap.add_argument("--format", choices=("auto", "claude", "cursor", "text"), default="auto", help="钩子格式（默认 auto）")
     ap.add_argument("--cmd", default=None, help="待检查的 Shell 命令（省略时从 stdin hook JSON 解析）")
     return ap

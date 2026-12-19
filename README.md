@@ -4,7 +4,7 @@
 
 > **AI 操作规范入口**
 > - 如果利用AI工具来维护本模板管理仓库，开始任务前，AI工具必须先完整阅读 [AGENTS.md](AGENTS.md)。
-> - 插件开发契约见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)；历史架构决策见 [ai_docs/decisions.md](ai_docs/decisions.md)。
+> - 插件开发契约见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)；历史架构决策见 [docs/dev/decisions.md](docs/dev/decisions.md)。
 
 ## 3 步快速开始
 
@@ -42,21 +42,19 @@ awkit init --dest ./my_report --name my_report --plugins all --devcontainer
 ```text
 my_proj/
 ├── README.md           # 项目概况、当前进展、未来规划与当前任务（人 & AI 共读）
-├── AGENTS.md           # AI 协作规范（Part B 本项目操作规范置顶 + Part A 通用规则）
-├── .gitignore          # 人类维护的git规则
-├── .docker/            # Docker 模式编排（--no-docker 模式不生成）
-├── .agents/skills/     # 自动同步的插件触发skill
-├── ai_src/             # 底座治理引擎（lint.py / hook_bus.py / check_governance.py）
-├── ai_docs/            # WORKSPACE.md 运维手册、decisions.md、topics/、AI 配置清单
-├── ai_plugins/         # 按需安装的自包含只读插件目录
-└── src/ docs/ reference/ deliverables/
+├── AGENTS.md           # AI 协作规范（Part A 本项目操作规范置顶 + Part B 通用规则）
+├── .gitignore          # 人类维护的 git 规则
+├── .docker/            # Docker 模式编排（--no-docker 模式不生成；扁平结构）
+├── .awkit/             # config.json、manifest.json、tasks/、scripts/、plugins/
+├── docs/dev/           # decisions.md 与长期开发规范
+└── src/ docs/
 ```
 
 ### 3. 在项目里启动 AI 协作
 
 在任意 AI 编程工具中打开派生项目目录，发送开工提示词即可自动完成状态接续与插件按需路由：
 
-> `请先阅读 README.md 与 AGENTS.md 并运行 python ai_src/lint.py --brief，确认状态后按 README.md 当前聚焦开展任务。`
+> `请先阅读 README.md 与 AGENTS.md 并运行 awkit brief，确认状态后按 README.md 当前聚焦开展任务。`
 
 ---
 
@@ -159,18 +157,18 @@ awkit doctor --dest ./my_proj
 │   └── test_docker_smoke.py      # 可选真实 Docker 冒烟（base :1 + 插件依赖汇总 + 多目录隔离 + report-cn 统一 box 底座）
 ├── plugins/                      # 内置自包含插件源码（派生/安装时原子复制至 ai_plugins/<id>/）
 │   ├── sci-compute/              # plugin.json / SKILL.md / requirements.txt
-│   ├── report-cn/                # plugin.json / SKILL.md / compose.plugin.yml / docker/ / checks/ / scripts/ / specs/
+│   ├── report-cn/                # plugin.json / SKILL.md / docker/ / checks/ / scripts/ / specs/
 │   ├── changelog/                # plugin.json / SKILL.md / scripts/log_tool.py / seed/ / gitattributes
 │   ├── agent-hooks/              # plugin.json / SKILL.md / scripts/hook_guard.py / seed/
 │   ├── remote-docker/            # plugin.json / SKILL.md / scripts/remote_docker.py / scripts/hook_remote_guard.py
 │   └── vscode-devcontainer/      # plugin.json / SKILL.md / scripts/setup_devcontainer.py / checks/check_devcontainer.py
 └── template/                     # 通用轻量项目底座（干净 3 文件根目录，零插件槽位侵入）
-    ├── AGENTS.md                 # 业务版通用协作规范（Part A 🔒 + Part B ✏️，派生时自动注入版本号）
+    ├── AGENTS.md                 # 业务版通用协作规范（Part A ✏️ + Part B 🔒，派生时自动注入版本号）
     ├── README.md                 # 业务项目快速上手指南
     ├── .gitignore                # 人类维护的统一忽略规则
-    ├── .docker/                  # compose.yml / Dockerfile.dockerignore / Dockerfile / base/Dockerfile.base
-    ├── ai_src/                   # TOOLS.md / lint.py / hook_bus.py / hook_utils.py / lint_checks/（含单源 _plugin_runtime.py）
-    └── ai_docs/                  # lint_config.json / decisions.md（.kit-manifest.json 于派生时生成）
+    ├── .docker/                  # compose.yml / Dockerfile.dockerignore / Dockerfile / requirements.txt / apt-packages.txt / README.md
+    ├── .awkit/                   # config.json / scripts/ / plugins/ / tasks/
+    └── docs/dev/                 # decisions.md（.awkit/manifest.json 于派生时生成）
 ```
 
 ### 回归测试、自举同步与离线构建
@@ -180,12 +178,10 @@ awkit doctor --dest ./my_proj
 python tests/test_template.py -v
 # 可选：在已安装 Docker 的本机运行真实容器冒烟测试
 python tests/test_docker_smoke.py -v
-# 可选（PowerShell）：额外启用 report-cn 重型底座镜像构建与排版冒烟验证
-# $env:AWKIT_DOCKER_REPORT_SMOKE="1"; python tests/test_docker_smoke.py -v
 
 # 2. 检查管理项目与模板项目双基线、自举同步状态及插件列表
-python ai_src/lint.py
-python template/ai_src/lint.py
+python -m awkit lint
+python -m awkit lint --dest template
 python -m awkit check --dest .
 python -m awkit plugin list
 
@@ -193,8 +189,8 @@ python -m awkit plugin list
 python -m awkit upgrade --dest . --allow-dirty
 
 # 3. 记入管理项目演进日志并校验一致性
-python ai_plugins/changelog/scripts/log_tool.py add --tool <工具名> -l C -a refine -t rules,tools -m "更新通用规则并同步测试"
-python ai_plugins/changelog/scripts/log_tool.py validate
+python -m awkit run changelog log_tool -- add --tool <工具名> -l C -a refine -t rules,tools -m "更新通用规则并同步测试"
+python -m awkit run changelog log_tool validate
 ```
 
 - **离线 wheel 构建与安装（可选）**：运行 `python -m build`（需先 `pip install build`）生成内含 `awkit/_bundled/{template,plugins}` 的纯 Python `.whl`，再在其他机器通过 `pip install dist/agent_workspace_kit-*.whl` 安装。
@@ -203,15 +199,16 @@ python ai_plugins/changelog/scripts/log_tool.py validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.1.1` 已发布至 `origin/main`，正在推进 `D036`（方案 A1）模板架构重构
-- **最近完成与验证结论**：已完成 `template/` 文档与 `Dockerfile` 草案调整（`Part A` 项目规范置顶 / `Part B` 通用规则在后、去 Docker 耦合、`.docker/README.md` 替代 `WORKSPACE.md`、`awkit` 命令统一与 `/opt/awkit` 容器安装）；`template/ai_src/*.py` 暂留原位，**尚未**同步改造 `awkit/` 引擎、内置插件与管理项目自举副本。
+- **当前阶段**：`v0.2.0` 架构重构（`D036`–`D039`）主体落地中
+- **最近完成与验证结论**：已完成 `awkit/` 引擎、6 个内置插件与管理项目自举迁移（`.awkit/`、`docs/dev/`、`Part A`/`Part B` 互换、混合插件与扁平 `.docker/`）；正在同步更新回归测试并执行全量验证。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与 `awkit` CLI。
-- **阻塞 / 待决**：无阻塞；本阶段明确**不考虑向后兼容**，可直接破坏性重构。
+- **阻塞 / 待决**：无阻塞。
 
 ## 未来规划与当前任务
 
 ### 当前聚焦
-- [ ] 按 [ai_docs/topics/task-awkit架构升级与改造.md](ai_docs/topics/task-awkit架构升级与改造.md) 执行 `awkit` 引擎迁移、`Part A`/`Part B` 适配、插件同步与全量回归（无需考虑向后兼容）
+- [x] 完成 `awkit` 引擎迁移、`Part A`/`Part B` 适配、混合插件与扁平 `.docker/` 改造
+- [ ] 完成 `tests/` 全量回归测试通过与最终验收
 
 ### 后续规划
-- [ ] 完成 `D036` 改造后统一自举同步、按需升版并提交推送
+- [ ] 提交 `v0.2.0` 重构并打标签发布

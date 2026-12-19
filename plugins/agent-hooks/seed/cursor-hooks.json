@@ -3,24 +3,25 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "python ai_src/hook_bus.py session-start --format cursor"
+        "command": "awkit hook session-start --format cursor"
       }
     ],
+    "beforeReadFile": [],
+    "beforeSubmitPrompt": [],
     "preToolUse": [
       {
-        "matcher": "Edit|Write|StrReplace|MultiEdit",
-        "command": "python ai_src/hook_bus.py pre-edit --format cursor",
-        "failClosed": true
+        "command": "awkit hook pre-edit --format cursor",
+        "matcher": "Write|Edit|MultiEdit|Delete"
       },
       {
-        "matcher": "Bash|Shell",
-        "command": "python ai_src/hook_bus.py pre-bash --format cursor",
+        "command": "awkit hook pre-bash --format cursor",
+        "matcher": "Shell|Bash",
         "failClosed": true
       }
     ],
     "stop": [
       {
-        "command": "python ai_src/hook_bus.py stop --format cursor"
+        "command": "awkit hook stop --format cursor"
       }
     ]
   }

@@ -25,8 +25,12 @@ _DEFAULT_AI_TERMS: list[str] = [
 ]
 
 
-def load_general_terms() -> list[str]:
+def load_general_terms(root: Path | None = None) -> list[str]:
     terms_path = Path(__file__).resolve().parent / "terms" / "general.json"
+    if root is not None:
+        override = root / ".awkit" / "plugins" / "report-cn" / "checks" / "terms" / "general.json"
+        if override.is_file():
+            terms_path = override
     if not terms_path.is_file():
         return list(_DEFAULT_AI_TERMS)
     try:
@@ -135,11 +139,18 @@ def check_terms_in_units(
     raw_extra = getattr(ctx.args, "extra_banned", None)
     extra_path = resolve_cli_path(ctx.root, raw_extra) if raw_extra else None
     cli_banned = load_extra_banned(extra_path) if extra_path else []
+    cfg_extra_file = opts.get("extra_banned_file")
+    file_banned: list[str] = []
+    if isinstance(cfg_extra_file, str) and cfg_extra_file.strip():
+        fp = resolve_cli_path(ctx.root, cfg_extra_file.strip())
+        if fp.is_file():
+            file_banned = load_extra_banned(fp)
 
-    hard_banned = [t for t in dict.fromkeys(PROJECT_BANNED_TERMS + cfg_banned + cli_banned) if t not in allowed]
+    base_ai_terms = load_general_terms(ctx.root)
+    hard_banned = [t for t in dict.fromkeys(PROJECT_BANNED_TERMS + cfg_banned + file_banned + cli_banned) if t not in allowed]
     soft_terms = [
         t
-        for t in dict.fromkeys(list(AI_BANNED_TERMS) + list(term_max_counts.keys()))
+        for t in dict.fromkeys(list(base_ai_terms) + list(term_max_counts.keys()))
         if t not in allowed and t not in hard_banned
     ]
 

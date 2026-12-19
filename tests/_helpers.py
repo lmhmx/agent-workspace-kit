@@ -16,11 +16,9 @@ from types import ModuleType
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = REPO_ROOT / "template"
 PLUGINS_DIR = REPO_ROOT / "plugins"
-SCRIPTS_DIR = REPO_ROOT / "scripts"
-CREATE_SCRIPT = SCRIPTS_DIR / "create_project.py"
-UPGRADE_SCRIPT = SCRIPTS_DIR / "upgrade_project.py"
+AWKIT_DIR = REPO_ROOT / "awkit"
 LOG_TOOL = PLUGINS_DIR / "changelog" / "scripts" / "log_tool.py"
-LINT_TOOL = TEMPLATE_DIR / "ai_src" / "lint.py"
+LINT_TOOL = AWKIT_DIR / "lint.py"
 
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
 PLACEHOLDER_RE = re.compile(
@@ -29,9 +27,6 @@ PLACEHOLDER_RE = re.compile(
 
 
 def _ensure_scripts_on_path() -> None:
-    s_dir = str(SCRIPTS_DIR)
-    if s_dir not in sys.path:
-        sys.path.insert(0, s_dir)
     r_dir = str(REPO_ROOT)
     if r_dir not in sys.path:
         sys.path.insert(0, r_dir)
@@ -39,7 +34,7 @@ def _ensure_scripts_on_path() -> None:
 
 def _tpl_image_major() -> str:
     txt = (TEMPLATE_DIR / ".docker" / "compose.yml").read_text(encoding="utf-8")
-    m = re.search(r"^\s*image:\s*common-ai-base:([A-Za-z0-9._-]+)\s*$", txt, re.MULTILINE)
+    m = re.search(r"common-ai-base:([A-Za-z0-9._-]+)", txt)
     assert m is not None, "无法从 template/.docker/compose.yml 解析 common-ai-base 镜像标签"
     return m.group(1)
 
@@ -71,7 +66,7 @@ def _run(
 
 def _awkit(args: list[str], cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
-    return _run([sys.executable, "-m", "scripts.kit.cli", *args], cwd=cwd, env=env)
+    return _run([sys.executable, "-m", "awkit", *args], cwd=cwd, env=env)
 
 
 def _load_module(mod_name: str, path: Path) -> ModuleType:
@@ -128,6 +123,7 @@ def _build_docx(path: Path, body_xml: str) -> None:
         'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
         f"<w:body>{body_xml}</w:body></w:document>"
     )
+    path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("[Content_Types].xml", content_types)
         zf.writestr("word/styles.xml", styles_xml)
@@ -161,6 +157,7 @@ def _build_pptx(path: Path, slide_xml: str, slide_rels_xml: str | None = None) -
         'Target="slides/slide1.xml"/>'
         "</Relationships>"
     )
+    path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("[Content_Types].xml", content_types)
         zf.writestr("ppt/presentation.xml", pres_xml)

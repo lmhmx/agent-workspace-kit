@@ -9,13 +9,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 
-_ROOT_MARKERS = ("ai_src", "ai_docs", ".docker", "ai_plugins")
+_ROOT_MARKERS = (".awkit", ".docker", "docs")
 
 
 def _is_project_root(cand: Path) -> bool:
@@ -32,10 +33,13 @@ def _resolve_project_root(hint_path: Path | None = None) -> Path:
                 return cand
             if (cand / "AGENTS.md").is_file() and fallback_agents is None:
                 fallback_agents = cand
+    env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+    if env_root and Path(env_root).is_dir():
+        return Path(env_root).resolve()
     resolved = Path(__file__).resolve()
-    if len(resolved.parents) >= 4 and resolved.parents[2].name == "ai_plugins":
-        cand = resolved.parents[3]
-        if (cand / "AGENTS.md").is_file() or (cand / "ai_plugins").is_dir():
+    if len(resolved.parents) >= 5 and resolved.parents[2].name == "plugins" and resolved.parents[3].name == ".awkit":
+        cand = resolved.parents[4]
+        if (cand / "AGENTS.md").is_file() or (cand / ".awkit").is_dir():
             return cand
     cwd = Path.cwd().resolve()
     for cand in (cwd, *cwd.parents):
@@ -112,7 +116,7 @@ def main() -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input", type=Path, help="待渲染的 .docx / .pptx / .pdf 文件路径")
-    ap.add_argument("--outdir", type=Path, help="输出目录（默认 .ai-tmp/preview/<文件名>）")
+    ap.add_argument("--outdir", type=Path, help="输出目录（默认 .awkit/tmp/preview/<文件名>）")
     ap.add_argument("--dpi", type=int, default=150, help="渲染分辨率 DPI（默认 150）")
     args = ap.parse_args()
 
@@ -126,7 +130,7 @@ def main() -> int:
             src = (Path.cwd() / args.input).resolve()
             root = _resolve_project_root(src)
 
-    default_dir = root / ".ai-tmp" / "preview" / src.stem
+    default_dir = root / ".awkit" / "tmp" / "preview" / src.stem
     out_dir = (
         (args.outdir if args.outdir.is_absolute() else (root / args.outdir))
         if args.outdir

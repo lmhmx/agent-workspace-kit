@@ -25,10 +25,10 @@ jobs:
           python -m awkit check --dest .
       - name: Lint management and template baselines
         run: |
-          python ai_src/lint.py
-          python template/ai_src/lint.py
+          python -m awkit lint
+          python -m awkit lint --dest template
       - name: Validate management changelog
-        run: python ai_plugins/changelog/scripts/log_tool.py validate
+        run: python -m awkit run changelog log_tool validate
 
   package-smoke:
     strategy:
@@ -84,15 +84,17 @@ jobs:
                   ".gitignore",
                   "AGENTS.md",
                   "README.md",
+                  ".awkit/config.json",
+                  ".awkit/manifest.json",
+                  "docs/dev/decisions.md",
                   ".docker/compose.yml",
                   ".docker/Dockerfile",
                   ".docker/Dockerfile.dockerignore",
-                  ".docker/base/Dockerfile.base",
-                  "ai_plugins/report-cn/docker/empty_fonts/.gitkeep",
+                  ".docker/README.md",
               ):
                   assert (demo_docker / rel).is_file(), f"missing bundled file: {rel}"
               subprocess.run([str(awkit), "check", "--dest", str(demo_docker)], cwd=tmp, check=True)
-              subprocess.run([str(vpy), str(demo_docker / "ai_src" / "lint.py"), "--only", "governance"], cwd=demo_docker, check=True)
+              subprocess.run([str(awkit), "lint", "--dest", str(demo_docker), "--only", "governance"], cwd=demo_docker, check=True)
 
               # 本机无容器模式：验证 doctor 全绿
               demo_host = tmp_path / "demo_host"

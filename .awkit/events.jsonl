@@ -64,3 +64,4 @@
 {"ts": "2026-12-14 14:41", "level": "C", "action": "refine", "tags": ["docker", "tests"], "tool": "Antigravity", "summary": "Dockerfile.base 新增系统级 core.filemode=false 与彩色交互式 bash 提示符及 ls/grep 配色"}
 {"ts": "2026-12-15 10:36", "level": "M", "action": "feat", "tags": ["docker", "tools"], "tool": "Antigravity", "summary": "发布 v0.1.1：--sync-plugins 新机一行启动指引、remote-docker Remote-SSH 指南与 vscode-devcontainer 插件", "refs": ["D034"]}
 {"ts": "2026-12-18 15:20", "level": "M", "action": "refine", "tags": ["arch", "docs"], "tool": "Antigravity", "summary": "重划 README/AGENTS/WORKSPACE 职责并将 Part B 置顶（D035）"}
+{"ts": "2026-12-19 02:03", "level": "M", "action": "refine", "tags": ["arch", "tools"], "tool": "awkit", "summary": "完成 v0.2.0 架构重构：.awkit 目录、Part A/B 互换、混合插件与扁平 .docker"}

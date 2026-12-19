@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Docker 共享基础镜像声明式注册、拓扑排序与构建管理（纯标准库）。"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import common, plugin_runtime
+from .common import DOCKER_BASE_DIR, is_in_container, read_docker_env
+
+
+@dataclass(frozen=True)
+class BaseImageSpec:
+    name: str
+    image: str
+    base_from: str | None
+    dockerfile: Path
+    context: Path
+    source: str
+
+
+def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
+    """收集全部共享基础镜像：内置 base + 所有声明了 base_dockerfile 的内置/自定义插件。"""
+    registry: dict[str, BaseImageSpec] = {
+        "base": BaseImageSpec(
+            name="base",
+            image="common-ai-base:1",
+            base_from=None,
+            dockerfile=DOCKER_BASE_DIR / "Dockerfile.base",
+            context=DOCKER_BASE_DIR,
+            source="builtin",
+        )
+    }
+
+    def _scan_dir(pdir: Path, source_label: str) -> None:
+        pj = pdir / "plugin.json"
+        if not pj.is_file():
+            return
+        try:
+            pdata = json.loads(pj.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(pdata, dict):
+            return
+        pid = str(pdata.get("id") or pdir.name).strip()
+        docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
+        if not isinstance(docker_cfg, dict):
+            return
+        df_rel = docker_cfg.get("base_dockerfile")
+        bimg = docker_cfg.get("base_image")
+        if not isinstance(df_rel, str) or not df_rel.strip() or not isinstance(bimg, str) or not bimg.strip():
+            return
+        df_path, df_err = plugin_runtime.resolve_within_dir(pdir, df_rel, "contributions.docker.base_dockerfile")
+        if df_err or df_path is None or not df_path.is_file():
+            return
+        ctx_rel = docker_cfg.get("base_context")
+        if isinstance(ctx_rel, str) and ctx_rel.strip():
+            ctx_path, ctx_err = plugin_runtime.resolve_within_dir(pdir, ctx_rel, "contributions.docker.base_context")
+            ctx_dir = ctx_path if (not ctx_err and ctx_path is not None and ctx_path.is_dir()) else df_path.parent
+        else:
+            ctx_dir = df_path.parent
+        raw_from = docker_cfg.get("base_from")
+        base_from = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else "base"
+        registry[pid] = BaseImageSpec(
+            name=pid,
+            image=bimg.strip(),
+            base_from=base_from,
+            dockerfile=df_path,
+            context=ctx_dir,
+            source=source_label,
+        )
+
+    if common.PLUGINS_DIR.is_dir():
+        for entry in sorted(common.PLUGINS_DIR.iterdir(), key=lambda p: p.name):
+            if entry.is_dir() and not entry.name.startswith("."):
+                _scan_dir(entry, "builtin")
+
+    if dest is not None:
+        local_dir = dest / common.PROJECT_PLUGINS_REL
+        if local_dir.is_dir():
+            for entry in sorted(local_dir.iterdir(), key=lambda p: p.name):
+                if entry.is_dir() and not entry.name.startswith("."):
+                    _scan_dir(entry, "local")
+
+    return registry
+
+
+def resolve_build_order(registry: dict[str, BaseImageSpec], target_names: list[str]) -> list[BaseImageSpec]:
+    """按 base_from 依赖做拓扑排序，检测未知镜像或循环依赖。"""
+    ordered: list[BaseImageSpec] = []
+    visited: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+
+    def _visit(name: str) -> None:
+        state = visited.get(name, 0)
+        if state == 2:
+            return
+        if state == 1:
+            raise ValueError(f"检测到基础镜像循环依赖: {name}")
+        if name not in registry:
+            raise ValueError(f"未知基础镜像 {name!r}（可用: {', '.join(sorted(registry))}）")
+        visited[name] = 1
+        spec = registry[name]
+        if spec.base_from:
+            _visit(spec.base_from)
+        visited[name] = 2
+        ordered.append(spec)
+
+    for t in target_names:
+        _visit(t)
+    return ordered
+
+
+def required_images_for_project(dest: Path, registry: dict[str, BaseImageSpec]) -> list[BaseImageSpec]:
+    """返回项目当前启用插件所需的基础镜像构建链（默认仅 ['base']）。"""
+    active, _ = plugin_runtime.discover_active_plugins(dest, common.PLUGINS_DIR)
+    target_names: list[str] = ["base"]
+    for pid, (_, pdata, _) in sorted(active.items()):
+        bimg = ((pdata.get("contributions") or {}).get("docker") or {}).get("base_image")
+        if isinstance(bimg, str) and bimg.strip():
+            if pid in registry:
+                target_names.append(pid)
+            else:
+                for spec in registry.values():
+                    if spec.image == bimg.strip():
+                        target_names.append(spec.name)
+                        break
+    return resolve_build_order(registry, target_names)
+
+
+def docker_image_exists(image: str) -> bool | None:
+    """检查本机 Docker 镜像是否存在；无 docker CLI 或不可连接时返回 None。"""
+    if is_in_container():
+        return None
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [docker_bin, "image", "inspect", image],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return None
+
+
+def _resolve_build_args(
+    dest: Path | None,
+    apt_mirror: str | None,
+    pip_index_url: str | None,
+) -> dict[str, str]:
+    env_vals = read_docker_env(dest) if (dest is not None and (dest / ".docker").is_dir()) else {}
+    args: dict[str, str] = {}
+    if apt_mirror is not None:
+        args["APT_MIRROR"] = apt_mirror
+    elif "APT_MIRROR" in env_vals:
+        args["APT_MIRROR"] = env_vals["APT_MIRROR"]
+    if pip_index_url is not None:
+        args["PIP_INDEX_URL"] = pip_index_url
+    elif "PIP_INDEX_URL" in env_vals:
+        args["PIP_INDEX_URL"] = env_vals["PIP_INDEX_URL"]
+    return args
+
+
+def build_image_command(
+    spec: BaseImageSpec,
+    *,
+    build_args: dict[str, str] | None = None,
+    no_cache: bool = False,
+) -> list[str]:
+    cmd = ["docker", "build", "-f", str(spec.dockerfile), "-t", spec.image]
+    if no_cache:
+        cmd.append("--no-cache")
+    for k, v in (build_args or {}).items():
+        cmd.extend(["--build-arg", f"{k}={v}"])
+    if spec.base_from == "base":
+        cmd.extend(["--build-arg", "BASE_IMAGE=common-ai-base:1"])
+    cmd.append(str(spec.context))
+    return cmd
+
+
+def cmd_build_image(
+    *,
+    dest: Path,
+    targets: list[str],
+    build_all: bool = False,
+    rebuild: bool = False,
+    no_cache: bool = False,
+    dry_run: bool = False,
+    apt_mirror: str | None = None,
+    pip_index_url: str | None = None,
+) -> int:
+    if is_in_container():
+        print("[FAIL] 检测到当前位于容器内，共享基础镜像请在宿主机执行 `awkit docker build-image`。")
+        return 1
+
+    dest_res = dest.resolve()
+    registry = collect_base_images(dest_res if dest_res.is_dir() else None)
+    try:
+        if build_all:
+            plan = resolve_build_order(registry, sorted(registry.keys()))
+        elif targets:
+            plan = resolve_build_order(registry, targets)
+        else:
+            plan = required_images_for_project(dest_res, registry)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}")
+        return 1
+
+    if not dry_run and not shutil.which("docker"):
+        print("[FAIL] 本机未检测到 docker 命令，请先安装或启动 Docker。")
+        return 1
+
+    build_args = _resolve_build_args(dest_res, apt_mirror, pip_index_url)
+    force_build = rebuild or no_cache
+    built_any = False
+    for spec in plan:
+        exists = False if (force_build or dry_run) else docker_image_exists(spec.image)
+        if exists is True and not force_build:
+            print(f"[SKIP] 基础镜像已存在: {spec.name} ({spec.image})")
+            continue
+        cmd = build_image_command(spec, build_args=build_args, no_cache=no_cache)
+        cmd_disp = " ".join(cmd)
+        if dry_run:
+            print(f"[DRY-RUN] {spec.name} ({spec.image}): {cmd_disp}")
+            built_any = True
+            continue
+        print(f"[BUILD] 正在构建 {spec.name} ({spec.image}) ...")
+        res = subprocess.run(cmd, check=False)
+        if res.returncode != 0:
+            print(f"[FAIL] 构建基础镜像失败: {spec.name} ({spec.image})")
+            return res.returncode
+        built_any = True
+
+    if not built_any and not dry_run:
+        print("[OK] 所需共享基础镜像均已就绪。")
+    elif not dry_run:
+        print("[OK] 共享基础镜像构建完成。")
+    return 0
+
+
+def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
+    dest_res = dest.resolve()
+    registry = collect_base_images(dest_res if dest_res.is_dir() else None)
+    required = {s.name for s in required_images_for_project(dest_res, registry)} if dest_res.is_dir() else set()
+    rows: list[dict[str, Any]] = []
+    for name in sorted(registry):
+        spec = registry[name]
+        exists = docker_image_exists(spec.image)
+        rows.append(
+            {
+                "name": spec.name,
+                "image": spec.image,
+                "base_from": spec.base_from,
+                "source": spec.source,
+                "required_by_project": spec.name in required,
+                "present": exists,
+            }
+        )
+    if as_json:
+        print(json.dumps({"images": rows}, ensure_ascii=False, indent=2))
+        return 0
+    print("=== 可用共享基础镜像 ===")
+    for r in rows:
+        req_tag = " [本项目需要]" if r["required_by_project"] else ""
+        if r["present"] is True:
+            st = "已存在"
+        elif r["present"] is False:
+            st = "未构建"
+        else:
+            st = "未知(容器内/无docker)"
+        parent = f" (基于 {r['base_from']})" if r["base_from"] else ""
+        print(f"  - {r['name']}: {r['image']}{parent} | 来源={r['source']} | 状态={st}{req_tag}")
+    return 0
+
+
+def cmd_show_image(*, dest: Path, name: str | None = None) -> int:
+    dest_res = dest.resolve()
+    registry = collect_base_images(dest_res if dest_res.is_dir() else None)
+    target = name.strip() if name and name.strip() else ""
+    if not target:
+        req = required_images_for_project(dest_res, registry) if dest_res.is_dir() else [registry["base"]]
+        target = req[-1].name
+    if target not in registry:
+        print(f"[FAIL] 未知基础镜像 {target!r}（可用: {', '.join(sorted(registry))}）")
+        return 1
+    spec = registry[target]
+    print(f"# {spec.name} -> {spec.image} ({spec.dockerfile})")
+    print(spec.dockerfile.read_text(encoding="utf-8-sig"), end="")
+    return 0

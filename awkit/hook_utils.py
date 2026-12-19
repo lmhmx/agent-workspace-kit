@@ -213,6 +213,11 @@ def resolve_project_root(
 ) -> Path:
     if cli_root is not None:
         return cli_root.resolve()
+    env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+    if env_root:
+        cand = Path(env_root)
+        if cand.is_dir():
+            return cand.resolve()
     if isinstance(payload, dict):
         aw = payload.get("_awkit")
         if isinstance(aw, dict) and isinstance(aw.get("root"), str) and aw["root"].strip():
@@ -222,10 +227,8 @@ def resolve_project_root(
     if script_file is not None:
         sp = script_file.resolve()
         sdir = sp.parent
-        if len(sp.parents) >= 4 and sdir.name == "scripts" and sp.parents[2].name == "ai_plugins":
-            return sp.parents[3]
-        if sdir.name == "ai_src":
-            return sdir.parent
+        if len(sp.parents) >= 4 and sdir.name == "scripts" and sp.parents[2].name == "plugins" and sp.parents[3].name == ".awkit":
+            return sp.parents[4] if len(sp.parents) >= 5 else sp.parents[3]
     if isinstance(payload, dict):
         raw_cwd = payload.get("cwd")
         if isinstance(raw_cwd, str) and raw_cwd.strip():
@@ -239,7 +242,11 @@ def resolve_project_root(
                     cand = Path(entry.strip())
                     if cand.is_dir():
                         return cand.resolve()
-    return Path.cwd().resolve()
+    cwd = Path.cwd().resolve()
+    for cur in (cwd, *cwd.parents):
+        if (cur / ".awkit").is_dir() or (cur / "AGENTS.md").is_file():
+            return cur
+    return cwd
 
 
 def normalize_repo_rel(root: Path, raw_path: str) -> tuple[str | None, bool]:

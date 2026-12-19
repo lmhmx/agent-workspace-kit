@@ -17,9 +17,9 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from _helpers import (
-    CREATE_SCRIPT,
     PLACEHOLDER_RE,
     PLUGINS_DIR,
+    _awkit,
     _build_docx,
     _build_pptx,
     _load_module,
@@ -32,10 +32,9 @@ class ReportCnTests(unittest.TestCase):
     def test_create_project_with_report_cn_plugin_e2e(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "doc_proj"
-            res = _run(
+            res = _awkit(
                 [
-                    sys.executable,
-                    str(CREATE_SCRIPT),
+                    "init",
                     "--dest",
                     str(dest),
                     "--name",
@@ -64,31 +63,19 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn(f"ARG BASE_IMAGE=common-ai-base:{series}", proj_df)
             self.assertIn("FROM ${BASE_IMAGE}", proj_df)
             compose_txt = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
-            self.assertIn("include:", compose_txt)
-            self.assertIn("../ai_plugins/report-cn/compose.plugin.yml", compose_txt)
+            self.assertNotIn("compose.plugin.yml", compose_txt)
             self.assertIn(f"BASE_IMAGE: common-ai-report:{series}", compose_txt)
-            self.assertIn(
-                "${HOST_FONTS_DIR:-../ai_plugins/report-cn/docker/empty_fonts}:/usr/local/share/fonts/hostfonts:ro",
-                compose_txt,
-            )
-
-            plugin_compose = (dest / "ai_plugins" / "report-cn" / "compose.plugin.yml").read_text(encoding="utf-8")
-            self.assertIn("report-base:", plugin_compose)
-            self.assertNotIn("\n  report:", plugin_compose)
-            self.assertIn(f"common-ai-report:{series}", plugin_compose)
-            self.assertNotIn("HOST_FONTS_DIR", plugin_compose)
-            self.assertIn("PIP_INDEX_URL: ${PIP_INDEX_URL-", plugin_compose)
-            self.assertNotIn("PIP_INDEX_URL: ${PIP_INDEX_URL:-", plugin_compose)
+            self.assertIn(":/usr/local/share/fonts/hostfonts:ro", compose_txt)
 
             self.assertTrue((dest / ".docker" / ".env").is_file())
             self.assertIn("HOST_FONTS_DIR=", (dest / ".docker" / ".env").read_text(encoding="utf-8"))
-            self.assertTrue((dest / "ai_docs" / ".kit-manifest.json").is_file())
+            self.assertTrue((dest / ".awkit" / "manifest.json").is_file())
 
-            plug_root = dest / "ai_plugins" / "report-cn"
+            plug_root = PLUGINS_DIR / "report-cn"
             for rel in (
                 "plugin.json",
                 "SKILL.md",
-                "compose.plugin.yml",
+                "docker/Dockerfile.report",
                 "docker/empty_fonts/.gitkeep",
                 "scripts/render_preview.py",
                 "scripts/docx_template.py",
@@ -100,26 +87,23 @@ class ReportCnTests(unittest.TestCase):
             ):
                 self.assertTrue((plug_root / rel).is_file(), f"缺少 report-cn 插件文件: {rel}")
 
-            # 零侵入验证：AGENTS.md 与 TOOLS.md 不注入插件内容，由 --tools 动态汇总
+            # 零侵入验证：AGENTS.md 不注入插件内容，由 awkit tools 动态汇总
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", dest_agents)
             self.assertNotIn("common-ai-", dest_agents)
-            self.assertNotIn("docx_polish.py", (dest / "ai_src" / "TOOLS.md").read_text(encoding="utf-8"))
-            self.assertTrue((dest / "ai_docs" / "topics" / "specification-技术报告写作与自检规范.md").is_file())
-            self.assertTrue((dest / ".agents" / "skills" / "report-cn" / "SKILL.md").is_file())
+            self.assertTrue((dest / "docs" / "dev" / "技术报告写作与自检规范.md").is_file())
 
-            lint_tool = dest / "ai_src" / "lint.py"
-            tools_txt = _run([sys.executable, str(lint_tool), "--tools"]).stdout
-            for tool_name in ("docx_template.py", "docx_polish.py", "docx_ooxml.py", "render_preview.py"):
+            tools_txt = _awkit(["tools", "--dest", str(dest)]).stdout
+            for tool_name in ("docx_template", "docx_polish", "docx_ooxml", "render_preview"):
                 self.assertIn(tool_name, tools_txt)
 
-            list_json = json.loads(_run([sys.executable, str(lint_tool), "--list", "--json"]).stdout)
+            list_json = json.loads(_awkit(["lint", "--dest", str(dest), "--list", "--json"]).stdout)
             check_names = {c["name"] for c in list_json["checks"]}
             for cname in ("governance", "markdown", "tex", "docx", "pptx"):
                 self.assertIn(cname, check_names)
-            self.assertEqual(_run([sys.executable, str(lint_tool)]).returncode, 0)
+            self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
 
-            cfg_path = dest / "ai_docs" / "lint_config.json"
+            cfg_path = dest / ".awkit" / "config.json"
             lint_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 
             # 1. Markdown：频次阈值 + 白名单 + 硬禁词 + 上下文片段输出 + 学科词不误报
@@ -132,13 +116,13 @@ class ReportCnTests(unittest.TestCase):
                 "# 标题\n\n筑底一次；筑底二次。消融实验、表观参数与重现性正常使用，高度吻合、高度吻合、高度吻合在白名单。\n",
                 encoding="utf-8",
             )
-            ok_md_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--md", str(ok_md)])
+            ok_md_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--md", str(ok_md)])
             self.assertEqual(ok_md_res.returncode, 0, msg=ok_md_res.stdout + ok_md_res.stderr)
             self.assertNotIn("[WARN]", ok_md_res.stdout)
 
             warn_md = dest / "docs" / "warn.md"
             warn_md.write_text("# 标题\n\n第一次筑底，第二次筑底，第三次筑底超限。\n", encoding="utf-8")
-            warn_md_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--md", str(warn_md)])
+            warn_md_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--md", str(warn_md)])
             self.assertEqual(warn_md_res.returncode, 0, msg=warn_md_res.stdout + warn_md_res.stderr)
             self.assertIn("[WARN]", warn_md_res.stdout)
             self.assertIn("共出现 3 次（上限 2", warn_md_res.stdout)
@@ -146,14 +130,14 @@ class ReportCnTests(unittest.TestCase):
 
             hard_md = dest / "docs" / "hard.md"
             hard_md.write_text("# 标题\n\n此处出现自定义禁词XYZ，误差 1.5e-4。\n", encoding="utf-8")
-            hard_md_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--md", str(hard_md)])
+            hard_md_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--md", str(hard_md)])
             self.assertEqual(hard_md_res.returncode, 1)
             self.assertIn("【自定义禁词XYZ】", hard_md_res.stdout)
             self.assertIn("代码式科学计数法", hard_md_res.stdout)
 
             lint_cfg["options"]["ai_terms_level"] = "error"
             cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            err_md_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--md", str(warn_md)])
+            err_md_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--md", str(warn_md)])
             self.assertEqual(err_md_res.returncode, 1)
             self.assertIn("【筑底】", err_md_res.stdout)
 
@@ -170,13 +154,13 @@ class ReportCnTests(unittest.TestCase):
             (tex_dir / "ch2.tex").write_text("\\section{第二章}\n参见第\\ref{sec:ch1}节，变量 $x + y$。\n", encoding="utf-8")
             ok_main = tex_dir / "main.tex"
             ok_main.write_text("\\graphicspath{{figs/}}\n\\input{ch1}\n\\input{ch2}\n", encoding="utf-8")
-            ok_tex_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(ok_main)])
+            ok_tex_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--tex", str(ok_main)])
             self.assertEqual(ok_tex_res.returncode, 0, msg=ok_tex_res.stdout + ok_tex_res.stderr)
             self.assertIn("裸美元符", ok_tex_res.stdout)
 
             lint_cfg["options"]["tex_forbid_dollar"] = True
             cfg_path.write_text(json.dumps(lint_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            strict_tex_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(ok_main)])
+            strict_tex_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--tex", str(ok_main)])
             self.assertEqual(strict_tex_res.returncode, 1)
             self.assertIn("裸美元符", strict_tex_res.stdout)
             lint_cfg["options"]["tex_forbid_dollar"] = False
@@ -192,7 +176,7 @@ class ReportCnTests(unittest.TestCase):
             )
             bad_main = bad_tex_dir / "main.tex"
             bad_main.write_text("\\input{ch1}\n\\input{no_such_ch}\n", encoding="utf-8")
-            bad_tex_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(bad_main)])
+            bad_tex_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--tex", str(bad_main)])
             self.assertEqual(bad_tex_res.returncode, 1)
             self.assertIn("缺失引用的子 TeX 文件", bad_tex_res.stdout)
             self.assertIn("ch1.tex:L2", bad_tex_res.stdout)
@@ -216,8 +200,8 @@ class ReportCnTests(unittest.TestCase):
                 '<w:p><w:hyperlink w:anchor="missing_bm"><w:r><w:rPr><w:color w:val="000000"/><w:b/></w:rPr><w:t>断链</w:t></w:r></w:hyperlink></w:p>'
                 '<w:tbl><w:tblPr><w:tblW w:w="0.0" w:type="pct"/></w:tblPr><w:tr><w:tc><w:p><w:r><w:t>表格含自定义禁词XYZ 1.5e-4</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
             )
-            self.assertEqual(_run([sys.executable, str(lint_tool), "--skip", "governance", "--docx", str(ok_docx)]).returncode, 0)
-            bad_docx_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--docx", str(bad_docx)])
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--skip", "governance", "--docx", str(ok_docx)]).returncode, 0)
+            bad_docx_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--docx", str(bad_docx)])
             self.assertEqual(bad_docx_res.returncode, 1)
             self.assertIn("U+200B", bad_docx_res.stdout)
             self.assertIn("失效内部超链接", bad_docx_res.stdout)
@@ -236,7 +220,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(_run([sys.executable, str(tpl_script), "--overwrite"], cwd=dest).returncode, 0)
             self.assertEqual(_run([sys.executable, str(ooxml_script), "check-template", str(tpl_docx)]).returncode, 0)
             self.assertEqual(_run([sys.executable, str(ooxml_script), "audit", str(tpl_docx)]).returncode, 0)
-            tpl_lint = _run([sys.executable, str(lint_tool), "--skip", "governance", "--docx", str(tpl_docx)])
+            tpl_lint = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--docx", str(tpl_docx)])
             self.assertEqual(tpl_lint.returncode, 0, msg=tpl_lint.stdout + tpl_lint.stderr)
 
             # 4. PPTX 正负向
@@ -266,8 +250,8 @@ class ReportCnTests(unittest.TestCase):
                 "</Relationships>"
             )
             _build_pptx(bad_pptx, bad_slide, bad_rels)
-            self.assertEqual(_run([sys.executable, str(lint_tool), "--skip", "governance", "--pptx", str(ok_pptx)]).returncode, 0)
-            bad_pptx_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--pptx", str(bad_pptx)])
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--skip", "governance", "--pptx", str(ok_pptx)]).returncode, 0)
+            bad_pptx_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--pptx", str(bad_pptx)])
             self.assertEqual(bad_pptx_res.returncode, 1)
             self.assertIn("缺失内嵌媒体文件", bad_pptx_res.stdout)
             self.assertIn("小于 11pt", bad_pptx_res.stdout)
@@ -407,7 +391,7 @@ class ReportCnTests(unittest.TestCase):
 
             proj_root = tmp_dir / "proj_root"
             self.assertEqual(
-                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(proj_root), "--name", "proj_root", "--plugins", "report-cn"]).returncode,
+                _awkit(["init", "--dest", str(proj_root), "--name", "proj_root", "--plugins", "report-cn"]).returncode,
                 0,
             )
             deep_tex = proj_root / "docs" / "sub" / "a" / "main.tex"
@@ -430,11 +414,10 @@ class ReportCnTests(unittest.TestCase):
             tmp_dir = Path(tmp)
             dest = tmp_dir / "rep_fix"
             self.assertEqual(
-                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "rep_fix", "--plugins", "report-cn"]).returncode,
+                _awkit(["init", "--dest", str(dest), "--name", "rep_fix", "--plugins", "report-cn"]).returncode,
                 0,
             )
-            lint_tool = dest / "ai_src" / "lint.py"
-            plug_root = dest / "ai_plugins" / "report-cn"
+            plug_root = PLUGINS_DIR / "report-cn"
 
             ooxml = _load_module("docx_ooxml_fix", plug_root / "scripts" / "docx_ooxml.py")
             polish = _load_module("docx_polish_fix", plug_root / "scripts" / "docx_polish.py")
@@ -445,7 +428,7 @@ class ReportCnTests(unittest.TestCase):
                 "\\section{概述}\n正文百分比 10\\% 正常。 % 行尾注释里的 $x$ 与 1.5e-4 以及 筑底筑底筑底 不应误报\n",
                 encoding="utf-8",
             )
-            tex_res = _run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(tex_p), "--json"])
+            tex_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--tex", str(tex_p), "--json"])
             self.assertEqual(tex_res.returncode, 0, msg=tex_res.stdout)
             self.assertEqual(json.loads(tex_res.stdout)["warnings"], [])
 
@@ -504,7 +487,7 @@ class ReportCnTests(unittest.TestCase):
             tbl_bdr = out_doc_el.find(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tblBorders")
             assert tbl_bdr is not None
             self.assertIsNone(tbl_bdr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}insideV"))
-            self.assertEqual(_run([sys.executable, str(lint_tool), "--skip", "governance", "--docx", str(out_docx)]).returncode, 0)
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--skip", "governance", "--docx", str(out_docx)]).returncode, 0)
 
             om_elem = ET.fromstring(
                 '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
@@ -528,7 +511,7 @@ class ReportCnTests(unittest.TestCase):
             )
             main_tex = tex_dir / "main.tex"
             main_tex.write_text("\\documentclass{article}\n\\input{chapters/ch1}\n", encoding="utf-8")
-            self.assertEqual(_run([sys.executable, str(lint_tool), "--skip", "governance", "--tex", str(main_tex)]).returncode, 0)
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--skip", "governance", "--tex", str(main_tex)]).returncode, 0)
 
             pptx_p = dest / "deliverables" / "demo.pptx"
             slide_xml = (
@@ -541,7 +524,7 @@ class ReportCnTests(unittest.TestCase):
                 "</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
             )
             _build_pptx(pptx_p, slide_xml)
-            pptx_json = json.loads(_run([sys.executable, str(lint_tool), "--skip", "governance", "--pptx", str(pptx_p), "--json"]).stdout)
+            pptx_json = json.loads(_awkit(["lint", "--dest", str(dest), "--skip", "governance", "--pptx", str(pptx_p), "--json"]).stdout)
             self.assertTrue(pptx_json["ok"])
             self.assertTrue(any("裸下划线" in w for w in pptx_json["warnings"]))
 
@@ -591,7 +574,7 @@ class ReportCnTests(unittest.TestCase):
 
             tex_proj = tmp_dir / "t2_check_tex"
             self.assertEqual(
-                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(tex_proj), "--name", "tex_proj", "--plugins", "report-cn"]).returncode,
+                _awkit(["init", "--dest", str(tex_proj), "--name", "tex_proj", "--plugins", "report-cn"]).returncode,
                 0,
             )
             (tex_proj / "docs" / "figs").mkdir(parents=True, exist_ok=True)
@@ -608,7 +591,7 @@ class ReportCnTests(unittest.TestCase):
                 b"See Figure \\ref{fig:ok}.\n"
             )
             (tex_proj / "docs" / "main.tex").write_bytes(tex_bytes)
-            tex_lint = _run([sys.executable, str(tex_proj / "ai_src" / "lint.py"), "--only", "tex", "--tex", "docs/main.tex", "--json"], cwd=tex_proj)
+            tex_lint = _awkit(["lint", "--dest", str(tex_proj), "--only", "tex", "--tex", "docs/main.tex", "--json"])
             self.assertEqual(tex_lint.returncode, 0, msg=tex_lint.stdout + tex_lint.stderr)
             tex_lint_data = json.loads(tex_lint.stdout)
             self.assertTrue(tex_lint_data["ok"])
@@ -786,7 +769,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(norm_ind.get(f"{W}firstLine"), "480")
 
             nested_root = tmp_dir / "nested_root_proj"
-            (nested_root / "ai_src").mkdir(parents=True)
+            (nested_root / ".awkit").mkdir(parents=True)
             (nested_root / "AGENTS.md").write_text("# root agents\n", encoding="utf-8")
             (nested_root / "docs" / "sub").mkdir(parents=True)
             (nested_root / "docs" / "AGENTS.md").write_text("# nested docs agents\n", encoding="utf-8")
@@ -860,10 +843,9 @@ class ReportCnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "checks_reg"
             self.assertEqual(
-                _run([sys.executable, str(CREATE_SCRIPT), "--dest", str(dest), "--name", "checks_reg", "--plugins", "report-cn"]).returncode,
+                _awkit(["init", "--dest", str(dest), "--name", "checks_reg", "--plugins", "report-cn"]).returncode,
                 0,
             )
-            lint_tool = dest / "ai_src" / "lint.py"
 
             # 1) check_tex.py：含点文件主干 sec1.1 / fig1.1、多行 \graphicspath、\\% 注释、\section[short]{long}、嵌套 \qty、标题内 $f(t)$
             tex_dir = dest / "docs" / "tex_reg"
@@ -883,7 +865,7 @@ class ReportCnTests(unittest.TestCase):
                 "\\input{sec1.1}\n",
                 encoding="utf-8",
             )
-            tex_ok = _run([sys.executable, str(lint_tool), "--only", "tex", "--tex", str(main_ok), "--json"], cwd=dest)
+            tex_ok = _awkit(["lint", "--dest", str(dest), "--only", "tex", "--tex", str(main_ok), "--json"])
             self.assertEqual(tex_ok.returncode, 0, msg=tex_ok.stdout + tex_ok.stderr)
             tex_ok_data = json.loads(tex_ok.stdout)
             self.assertTrue(tex_ok_data["ok"], msg=tex_ok_data)
@@ -896,7 +878,7 @@ class ReportCnTests(unittest.TestCase):
                 "换行后裸美元符 \\\\$x$\n",
                 encoding="utf-8",
             )
-            tex_bad = _run([sys.executable, str(lint_tool), "--only", "tex", "--tex", str(bad_tex), "--json"], cwd=dest)
+            tex_bad = _awkit(["lint", "--dest", str(dest), "--only", "tex", "--tex", str(bad_tex), "--json"])
             self.assertEqual(tex_bad.returncode, 1, msg=tex_bad.stdout + tex_bad.stderr)
             tex_bad_data = json.loads(tex_bad.stdout)
             self.assertTrue(any("小节标题含括号" in iss for iss in tex_bad_data["issues"]), msg=tex_bad_data["issues"])
@@ -908,7 +890,7 @@ class ReportCnTests(unittest.TestCase):
                 "# 标题\n\n**结论**：这里包含（第一）（第二）（第三）（第四）四对括号应触发串烧告警。\n",
                 encoding="utf-8",
             )
-            md_bold_res = json.loads(_run([sys.executable, str(lint_tool), "--only", "markdown", "--md", str(md_bold), "--json"], cwd=dest).stdout)
+            md_bold_res = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(md_bold), "--json"]).stdout)
             self.assertTrue(md_bold_res["ok"])
             self.assertTrue(any("中文括号串烧" in w for w in md_bold_res["warnings"]), msg=md_bold_res["warnings"])
 
@@ -920,7 +902,7 @@ class ReportCnTests(unittest.TestCase):
                 "后文误差 2.5e-3 必须拦截。\n",
                 encoding="utf-8",
             )
-            md_bt_res = _run([sys.executable, str(lint_tool), "--only", "markdown", "--md", str(md_bt), "--json"], cwd=dest)
+            md_bt_res = _awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(md_bt), "--json"])
             self.assertEqual(md_bt_res.returncode, 1, msg=md_bt_res.stdout + md_bt_res.stderr)
             md_bt_data = json.loads(md_bt_res.stdout)
             self.assertTrue(any("代码式科学计数法" in iss and "L[7]" in iss for iss in md_bt_data["issues"]), msg=md_bt_data["issues"])
@@ -970,17 +952,18 @@ class ReportCnTests(unittest.TestCase):
                 "</p:sld>"
             )
             for out_p, sld_xml in ((pptx_norm, clean_slide), (pptx_omml, omml_bad_slide)):
+                out_p.parent.mkdir(parents=True, exist_ok=True)
                 with zipfile.ZipFile(out_p, "w") as zf:
                     zf.writestr("[Content_Types].xml", ct_pptx)
                     zf.writestr("ppt/presentation.xml", pres_xml)
                     zf.writestr("ppt/_rels/presentation.xml.rels", pres_rels_dot)
                     zf.writestr("ppt/slides/slide1.xml", sld_xml)
 
-            pptx_norm_res = _run([sys.executable, str(lint_tool), "--only", "pptx", "--pptx", str(pptx_norm), "--json"], cwd=dest)
+            pptx_norm_res = _awkit(["lint", "--dest", str(dest), "--only", "pptx", "--pptx", str(pptx_norm), "--json"])
             self.assertEqual(pptx_norm_res.returncode, 0, msg=pptx_norm_res.stdout + pptx_norm_res.stderr)
             self.assertTrue(json.loads(pptx_norm_res.stdout)["ok"])
 
-            pptx_omml_res = _run([sys.executable, str(lint_tool), "--only", "pptx", "--pptx", str(pptx_omml), "--json"], cwd=dest)
+            pptx_omml_res = _awkit(["lint", "--dest", str(dest), "--only", "pptx", "--pptx", str(pptx_omml), "--json"])
             self.assertEqual(pptx_omml_res.returncode, 1, msg=pptx_omml_res.stdout + pptx_omml_res.stderr)
             pptx_omml_data = json.loads(pptx_omml_res.stdout)
             self.assertTrue(any("代码式科学计数法" in iss for iss in pptx_omml_data["issues"]), msg=pptx_omml_data["issues"])
@@ -1004,7 +987,7 @@ class ReportCnTests(unittest.TestCase):
                 "<w:tc><w:p><w:r><w:t>项三</w:t></w:r></w:p></w:tc></w:tr>"
                 "</w:tbl>",
             )
-            docx_clean_res = _run([sys.executable, str(lint_tool), "--only", "docx", "--docx", str(docx_clean), "--json"], cwd=dest)
+            docx_clean_res = _awkit(["lint", "--dest", str(dest), "--only", "docx", "--docx", str(docx_clean), "--json"])
             self.assertEqual(docx_clean_res.returncode, 0, msg=docx_clean_res.stdout + docx_clean_res.stderr)
             docx_clean_data = json.loads(docx_clean_res.stdout)
             self.assertTrue(docx_clean_data["ok"], msg=docx_clean_data)

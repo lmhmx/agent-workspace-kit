@@ -1,41 +1,27 @@
 ---
 name: changelog
-description: "结构化分级变更日志工作流（ai_docs/events.jsonl 底账、ai_docs/log_schema.json 词表、ai_docs/changelog.md 自动视图渲染与校验）。Use when adding, listing, rendering, or validating structured project changelog events."
+description: "结构化分级变更日志（.awkit/events.jsonl + .awkit/changelog.md + log_tool.py）。Use when recording, querying, rendering, or validating structured project changelog events."
 ---
 
-# 结构化分级变更日志（changelog）
+# 结构化变更日志（changelog）
 
-实质变更或阶段收工时，通过 `ai_plugins/changelog/scripts/log_tool.py`（宿主机纯标准库）记录结构化事件并自动刷新 `ai_docs/changelog.md`；全局交接约定见 [AGENTS.md](../../AGENTS.md)。
+- **底账**：`.awkit/events.jsonl`（追加式 JSONL，支持 Git `merge=union` 自动合并不冲突）。
+- **视图**：`.awkit/changelog.md`（由 `log_tool` 自动渲染，禁止手工修改）。
+- **词表**：`.awkit/log_schema.json`（受控 `levels` / `actions` / `tags`）。
 
-## 1. 数据分工与只读原则
-
-- `ai_docs/events.jsonl`：追加式事件底账（事实源，配合 `ai_docs/.gitattributes` 支持 `merge=union`）。
-- `ai_docs/log_schema.json`：受控级别（`M`/`C`）、动作类型与领域标签词表（其他插件声明的 `contributions.log_tags` 会在同步时自动合入）。
-- `ai_docs/changelog.md`：由 `log_tool.py` 自动生成的 Markdown 视图，**禁止手工编辑**。
-
-## 2. 常用命令（宿主机项目根目录）
+## 常用命令
 
 ```bash
-# 查看受控级别、动作与领域标签词表
-python ai_plugins/changelog/scripts/log_tool.py tags
+# 查看受控级别、动作与领域标签
+awkit run changelog log_tool -- tags
 
-# 追加常规变更 [C] 或里程碑 [M]（自动渲染 ai_docs/changelog.md）
-python ai_plugins/changelog/scripts/log_tool.py add \
-  --tool Antigravity -l C -a feat -t code -m "实现数据清洗与基准评估脚本"
-python ai_plugins/changelog/scripts/log_tool.py add \
-  --tool Antigravity -l M -a deliver -t docs -m "完成首版实验交付件验收" --refs D002
+# 记录一条变更事件（自动校验词表并重渲染 .awkit/changelog.md）
+awkit run changelog log_tool -- add --tool <工具名> -l <M|C> -a <feat|fix|refine|deliver|breaking> -t <tag1,tag2> -m "<摘要>"
 
-# 按级别、标签或关键词检索历史事件
-python ai_plugins/changelog/scripts/log_tool.py list -l M
-python ai_plugins/changelog/scripts/log_tool.py list -t code --grep "评估"
+# 检索历史事件
+awkit run changelog log_tool -- list -l M
+awkit run changelog log_tool -- list -t env
 
-# 重新渲染视图与全量一致性校验
-python ai_plugins/changelog/scripts/log_tool.py render
-python ai_plugins/changelog/scripts/log_tool.py validate
+# 校验底账格式与视图同步性
+awkit run changelog log_tool -- validate
 ```
-
-## 3. 写入约定
-
-- 必须通过 `--tool <工具名>`（或环境变量 `AI_TOOL_NAME`）标明执行工具。
-- 单条事件选 1–2 个已注册标签，摘要简洁聚焦事实（默认 ≤ 100 字）；涉及架构/口径决策时用 `--refs DXXX` 关联 `ai_docs/decisions.md`。
-- 微小改动（错别字、纯问答、只读排查）无需记日志。

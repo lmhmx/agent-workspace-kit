@@ -24,26 +24,30 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import common, creator, upgrader
+from . import common, creator, docker_images, hook_bus, lint, upgrader
 from .common import (
     COMPOSE_REL,
     DOCKER_ENV_REL,
     MANIFEST_REL,
+    check_cli_version_against_project,
     configure_stdio,
+    is_in_container,
     read_docker_env,
     resolve_manifest_path,
-    sha256_dir,
 )
+from .plugin_runtime import sha256_dir
 from .plugins import (
     PROJECT_PLUGINS_REL,
     discover_builtin_plugins,
     discover_project_plugins,
-    extract_plugin_docker_info,
+    export_plugin_file,
     format_plugins_list,
     inspect_plugins_health,
     install_plugin,
     remove_plugin,
+    run_plugin_tool,
     scaffold_new_plugin,
+    show_plugin_doc,
     sync_project_plugins,
     validate_plugin_dir,
 )
@@ -51,9 +55,9 @@ from .plugins import (
 SCAN_SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
+        ".awkit",
         "node_modules",
         ".venv",
-        ".ai-tmp",
         "legacy",
         "template",
         "__pycache__",
@@ -256,14 +260,13 @@ def _doctor_check_plugins(dest: Path) -> dict[str, Any]:
     issues: list[str] = []
     issues.extend(f"插件契约异常: {e}" for e in psync["errors"])
     issues.extend(
-        f"{item}（请运行 `awkit plugin sync --dest .` 或 `python ai_src/lint.py --sync-plugins`）"
+        f"{item}（请运行 `awkit plugin sync --dest .`）"
         for item in psync["out_of_sync"]
     )
     if issues:
         return {
             "status": "fail",
             "plugins": psync["plugins"],
-            "compose_includes": psync["compose_includes"],
             "issues": issues,
             "warnings": [],
             "message": f"插件契约或宿主同步发现 {len(issues)} 项问题",
@@ -271,26 +274,16 @@ def _doctor_check_plugins(dest: Path) -> dict[str, Any]:
     return {
         "status": "ok",
         "plugins": psync["plugins"],
-        "compose_includes": psync["compose_includes"],
         "issues": [],
         "warnings": [],
-        "message": f"已安装 {len(psync['plugins'])} 个插件，契约与技能/Compose 同步正常",
+        "message": f"已启用 {len(psync['plugins'])} 个插件，契约与宿主同步正常",
     }
 
 
 def _doctor_check_governance(dest: Path) -> dict[str, Any]:
-    lint_script = dest / "ai_src" / "lint.py"
-    if not lint_script.is_file():
-        return {
-            "status": "fail",
-            "present": False,
-            "issues": ["缺少受管治理脚本 ai_src/lint.py"],
-            "warnings": [],
-            "message": "缺少 ai_src/lint.py",
-        }
     try:
         res = subprocess.run(
-            [sys.executable, str(lint_script), "--only", "governance", "--json"],
+            [sys.executable, "-m", "awkit", "lint", "--dest", str(dest), "--only", "governance", "--json"],
             cwd=str(dest),
             capture_output=True,
             text=True,
@@ -303,7 +296,7 @@ def _doctor_check_governance(dest: Path) -> dict[str, Any]:
         return {
             "status": "fail",
             "present": True,
-            "issues": [f"执行 ai_src/lint.py 失败: {exc}"],
+            "issues": [f"执行 awkit lint 失败: {exc}"],
             "warnings": [],
             "message": f"执行失败: {exc}",
         }
@@ -315,7 +308,7 @@ def _doctor_check_governance(dest: Path) -> dict[str, Any]:
         return {
             "status": "fail",
             "present": True,
-            "issues": [f"ai_src/lint.py --only governance --json 输出无法解析 ({exc}): {err_detail}"],
+            "issues": [f"awkit lint --only governance --json 输出无法解析 ({exc}): {err_detail}"],
             "warnings": [],
             "message": "lint 输出解析失败",
         }
@@ -325,7 +318,7 @@ def _doctor_check_governance(dest: Path) -> dict[str, Any]:
     ok = bool(data.get("ok")) and res.returncode == 0 and not gov_issues
     if not ok:
         if not gov_issues:
-            gov_issues.append(f"ai_src/lint.py --only governance 退出码非 0 ({res.returncode})")
+            gov_issues.append(f"awkit lint --only governance 退出码非 0 ({res.returncode})")
         return {
             "status": "fail",
             "present": True,
@@ -360,7 +353,7 @@ def _doctor_check_git(dest: Path) -> dict[str, Any]:
             "dirty_count": 0,
             "pre_commit_hook": False,
             "issues": [],
-            "warnings": ["当前目录不是 Git 仓库（建议 git init 并运行 python ai_src/lint.py --install-hook）"],
+            "warnings": ["当前目录不是 Git 仓库（建议 git init 并运行 awkit lint --install-hook）"],
             "message": "非 Git 仓库",
         }
 
@@ -387,7 +380,7 @@ def _doctor_check_git(dest: Path) -> dict[str, Any]:
 
     warnings: list[str] = []
     if not hook_installed:
-        warnings.append("未安装模板 Git pre-commit 门禁钩子（可执行 `python ai_src/lint.py --install-hook`）")
+        warnings.append("未安装模板 Git pre-commit 门禁钩子（可执行 `awkit lint --install-hook`）")
 
     status = "ok" if not warnings else "warn"
     hook_label = "pre-commit=已安装" if hook_installed else "pre-commit=未安装"
@@ -470,6 +463,19 @@ def _project_docker_enabled(dest: Path) -> bool:
 
 
 def _doctor_check_docker(dest: Path) -> dict[str, Any]:
+    if is_in_container():
+        return {
+            "status": "ok",
+            "mode": "container",
+            "compose_configured": (dest / COMPOSE_REL).is_file(),
+            "compose_path": COMPOSE_REL,
+            "cli_available": False,
+            "compose_available": False,
+            "compose_version": "",
+            "issues": [],
+            "warnings": [],
+            "message": "当前运行在容器内（跳过宿主机 Docker 探测）",
+        }
     compose_configured = (dest / COMPOSE_REL).is_file()
     docker_enabled = _project_docker_enabled(dest)
     if not docker_enabled and not compose_configured:
@@ -585,33 +591,16 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
     warnings = []
     missing_images: list[str] = []
     if _docker_daemon_ready(docker_bin):
-        base_img = common.parse_base_image(dest / COMPOSE_REL)
-        base_missing = not _docker_image_present(docker_bin, base_img)
-        if base_missing:
-            missing_images.append(base_img)
+        registry = docker_images.collect_base_images(dest)
+        required_specs = docker_images.required_images_for_project(dest, registry)
+        for spec in required_specs:
+            if not _docker_image_present(docker_bin, spec.image):
+                missing_images.append(spec.name)
+        if missing_images:
+            targets = " ".join(missing_images)
             warnings.append(
-                f"本机尚未构建共用基础镜像 `{base_img}`（请先执行 `docker compose -f {COMPOSE_REL} --profile base build base-image`）"
+                f"本机尚未构建项目所需共享基础镜像 ({', '.join(missing_images)})（请在宿主机执行 `awkit docker build-image {targets} --dest .`）"
             )
-        for pid, plug_img, svc in _extract_plugin_base_images(dest):
-            if plug_img == base_img:
-                continue
-            if not _docker_image_present(docker_bin, plug_img):
-                missing_images.append(plug_img)
-                if svc:
-                    if base_missing:
-                        build_hint = (
-                            f"docker compose -f {COMPOSE_REL} --profile base build base-image"
-                            f" && docker compose -f {COMPOSE_REL} --profile base build {svc}"
-                        )
-                    else:
-                        build_hint = f"docker compose -f {COMPOSE_REL} --profile base build {svc}"
-                    warnings.append(
-                        f"插件 `{pid}` 所需基础镜像 `{plug_img}` 尚未在本机构建（请先按顺序执行 `{build_hint}`）"
-                    )
-                else:
-                    warnings.append(
-                        f"插件 `{pid}` 所需基础镜像 `{plug_img}` 尚未在本机构建（请先构建或拉取 `{plug_img}` 后再启动 box）"
-                    )
 
     status = "warn" if warnings else "ok"
     msg = (
@@ -635,6 +624,16 @@ def _doctor_check_docker(dest: Path) -> dict[str, Any]:
 
 
 def _doctor_check_env(dest: Path) -> dict[str, Any]:
+    if is_in_container():
+        return {
+            "status": "ok",
+            "env_path": DOCKER_ENV_REL,
+            "has_env": (dest / DOCKER_ENV_REL).is_file(),
+            "docker_target": "container",
+            "issues": [],
+            "warnings": [],
+            "message": "当前运行在容器内（跳过宿主机 .docker/.env 检查）",
+        }
     if not _project_docker_enabled(dest) and not (dest / COMPOSE_REL).is_file():
         return {
             "status": "ok",
@@ -657,7 +656,7 @@ def _doctor_check_env(dest: Path) -> dict[str, Any]:
             issues.append(f"{DOCKER_ENV_REL} 读取失败: {exc}")
     else:
         warnings.append(
-            f"{DOCKER_ENV_REL} 尚未生成（新克隆项目请运行 `python ai_src/lint.py --sync-plugins` 自动探测并生成本机配置）"
+            f"{DOCKER_ENV_REL} 尚未生成（新克隆项目请运行 `awkit plugin sync --dest .` 自动探测并生成本机配置）"
         )
 
     target = (env_data.get("DOCKER_TARGET") or "local").strip().lower() or "local"
@@ -770,6 +769,9 @@ def _cmd_doctor(argv: list[str]) -> int:
     }
     all_issues: list[str] = []
     all_warnings: list[str] = []
+    ver_warn = check_cli_version_against_project(dest)
+    if ver_warn:
+        all_warnings.append(ver_warn)
     for ck in checks.values():
         all_issues.extend(ck.get("issues", []))
         all_warnings.extend(ck.get("warnings", []))
@@ -821,19 +823,16 @@ def _cmd_plugin_list(argv: list[str]) -> int:
     dest = args.dest.resolve()
     builtin = discover_builtin_plugins()
     is_project = dest.is_dir() and (
-        resolve_manifest_path(dest) is not None or (dest / PROJECT_PLUGINS_REL).is_dir()
+        resolve_manifest_path(dest) is not None
+        or (dest / ".awkit" / "config.json").is_file()
+        or (dest / PROJECT_PLUGINS_REL).is_dir()
     )
     installed = discover_project_plugins(dest) if is_project else None
     installed_meta: dict[str, dict[str, str]] = {}
-    if is_project:
-        mp = resolve_manifest_path(dest)
-        if mp is not None:
-            try:
-                m_obj = json.loads(mp.read_text(encoding="utf-8-sig"))
-                if isinstance(m_obj.get("plugins"), dict):
-                    installed_meta = m_obj["plugins"]
-            except Exception:
-                pass
+    if is_project and installed:
+        for pid in installed:
+            src_kind = "builtin" if (pid in builtin and not (dest / PROJECT_PLUGINS_REL / pid / "plugin.json").is_file()) else "local"
+            installed_meta[pid] = {"source": src_kind}
 
     if args.json:
         payload = {
@@ -871,15 +870,17 @@ def _cmd_plugin_list(argv: list[str]) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
-    print(format_plugins_list(builtin, installed, installed_meta))
+    print(format_plugins_list(builtin, installed))
     return 0
 
 
 def _cmd_plugin_add(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="awkit plugin add", description="向派生项目安装内置插件或本地插件目录")
+    ap = argparse.ArgumentParser(prog="awkit plugin add", description="向派生项目启用内置插件或安装本地插件目录")
     ap.add_argument("spec", help="内置插件 ID（如 report-cn）或本地插件目录路径")
     ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
     ap.add_argument("--force", action="store_true", help="若插件已存在则强制覆盖重装")
+    ap.add_argument("--skills", action="store_true", help="同步导出 .agents/skills/ 技能存根")
+    ap.add_argument("--build-image", action="store_true", help="安装后在宿主机构建插件所需的共享基础镜像")
     args = ap.parse_args(argv)
 
     try:
@@ -888,94 +889,50 @@ def _cmd_plugin_add(argv: list[str]) -> int:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
-    sync = info["sync"]
     dest_res = args.dest.resolve()
-    print(f"[OK] 已安装插件 `{pid}` (v{info['version']}, source={info['source']}) -> {dest_res / PROJECT_PLUGINS_REL / pid}")
-    if sync["written_skills"]:
-        print(f"  - 已同步技能存根: {', '.join(sync['written_skills'])}")
-    if sync["compose_updated"]:
-        print(
-            f"  - 已更新 {COMPOSE_REL} 插件编排区块"
-            f" (box_base_image={sync.get('box_base_image') or '-'}, include={sync['compose_includes']})"
-        )
-    if sync["copied_seeds"]:
-        print(f"  - 已生成种子文件: {', '.join(sync['copied_seeds'])}")
-    if sync["log_tags_added"]:
+    sync = info["sync"]
+    if args.skills:
+        sync = sync_project_plugins(dest_res, sync_skills=True)
+    if info["source"] == "builtin":
+        print(f"[OK] 已启用内置插件 `{pid}` (v{info['version']}) -> .awkit/config.json (enabled_plugins)")
+    else:
+        print(f"[OK] 已安装本地插件 `{pid}` (v{info['version']}) -> {dest_res / PROJECT_PLUGINS_REL / pid}")
+    if sync.get("skills_written"):
+        print(f"  - 已同步技能存根: {', '.join(sync['skills_written'])}")
+    if sync.get("compose_updated"):
+        print(f"  - 已更新 {COMPOSE_REL} 插件编排区块 (box_base_image={sync.get('box_base_image') or '-'})")
+    if sync.get("deps_updated"):
+        print(f"  - 已更新依赖文件插件区块: {', '.join(sync['deps_updated'])}")
+    if sync.get("seeds_copied"):
+        print(f"  - 已生成种子文件: {', '.join(sync['seeds_copied'])}")
+    if sync.get("log_tags_added"):
         print(f"  - 已合并日志标签: {', '.join(sync['log_tags_added'])}")
-    if sync.get("env_updated"):
+    if sync.get("docker_env_updated"):
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
 
-    dinfo = info.get("docker_info") or {}
     has_compose = (dest_res / COMPOSE_REL).is_file()
-    if has_compose:
-        if dinfo.get("affects_docker"):
+    affects_docker = bool(sync.get("compose_updated") or sync.get("deps_updated") or args.build_image)
+    if has_compose and affects_docker:
+        if args.build_image:
+            rc_img = docker_images.cmd_build_image(dest=dest_res, targets=[])
+            if rc_img != 0:
+                return rc_img
+        if not is_in_container():
             compose_cmd = f"docker compose -f {COMPOSE_REL}"
-            base_img = common.parse_base_image(dest_res / COMPOSE_REL)
-            docker_bin = shutil.which("docker")
-            svc_by_img: dict[str, str] = {}
-            for item in dinfo.get("base_services") or []:
-                img = item.get("image", "")
-                if img and img not in svc_by_img:
-                    svc_by_img[img] = item.get("service", "")
-
-            next_steps: list[str] = []
-            base_present: bool | None = None
-
-            def _is_base_present() -> bool:
-                nonlocal base_present
-                if base_present is None:
-                    base_present = bool(docker_bin and _docker_image_present(docker_bin, base_img))
-                return base_present
-
-            plug_bimg = str(dinfo.get("base_image") or "").strip()
-            checked_imgs: set[str] = set()
-            if plug_bimg and plug_bimg != base_img:
-                checked_imgs.add(plug_bimg)
-                plug_present = bool(docker_bin and _docker_image_present(docker_bin, plug_bimg))
-                if not plug_present:
-                    plug_svc = svc_by_img.get(plug_bimg, "")
-                    if plug_svc:
-                        build_cmds: list[str] = []
-                        if not _is_base_present():
-                            build_cmds.append(f"{compose_cmd} --profile base build base-image")
-                        build_cmds.append(f"{compose_cmd} --profile base build {plug_svc}")
-                        next_steps.append(f"构建基础镜像（仅本机首次需要）: {' && '.join(build_cmds)}")
-                    else:
-                        next_steps.append(f"先构建或拉取插件所需基础镜像 `{plug_bimg}`")
-            for item in dinfo.get("base_services") or []:
-                img = str(item.get("image") or "").strip()
-                svc = str(item.get("service") or "").strip()
-                if not img or not svc or img == base_img or img in checked_imgs:
-                    continue
-                checked_imgs.add(img)
-                if not (docker_bin and _docker_image_present(docker_bin, img)):
-                    build_cmds = []
-                    if not _is_base_present():
-                        build_cmds.append(f"{compose_cmd} --profile base build base-image")
-                    build_cmds.append(f"{compose_cmd} --profile base build {svc}")
-                    next_steps.append(f"构建基础镜像（仅本机首次需要）: {' && '.join(build_cmds)}")
-            next_steps.append(f"重建并启动容器: {compose_cmd} up -d --build")
+            registry = docker_images.collect_base_images(dest_res)
+            required_specs = docker_images.required_images_for_project(dest_res, registry)
+            missing = [
+                spec.name for spec in required_specs
+                if docker_images.docker_image_exists(spec.image) is False
+            ]
             print("[INFO] 容器生效下一步:")
-            for idx, step in enumerate(next_steps, 1):
-                print(f"  {idx}) {step}")
-    else:
-        host_steps: list[str] = []
-        if dinfo.get("has_pkg_deps") and (dest_res / PROJECT_PLUGINS_REL / pid / "requirements.txt").is_file():
-            host_steps.append(
-                f"在项目独立虚拟环境中安装插件 Python 依赖: pip install -r {PROJECT_PLUGINS_REL}/{pid}/requirements.txt"
-            )
-        if dinfo.get("base_image") or dinfo.get("compose_file") or dinfo.get("base_services"):
-            host_steps.append(
-                "本机模式下该插件的纯标准库质检与工具可直接使用；如需启用完整容器工具链，可随时执行: awkit upgrade --dest . --docker"
-            )
-        if pid == "remote-docker":
-            host_steps.append(
-                "如需本机 .docker/compose.yml 与 .docker/.env 配合远程编排，可执行: awkit upgrade --dest . --docker"
-            )
-        if host_steps:
-            print("[INFO] 本机模式后续提示:")
-            for idx, step in enumerate(host_steps, 1):
-                print(f"  {idx}) {step}")
+            step = 1
+            if missing:
+                print(f"  {step}) 构建所需基础镜像（仅本机首次需要）: awkit docker build-image {' '.join(missing)} --dest .")
+                step += 1
+            print(f"  {step}) 重建并启动容器: {compose_cmd} up -d --build")
+    elif not has_compose:
+        print(f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明或用 `awkit tools` 查看可用工具。")
     return 0
 
 
@@ -993,26 +950,19 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
         return 1
 
     sync = res["sync"]
-    print(f"[OK] 已卸载插件 `{res['id']}`")
-    if sync["removed_skills"]:
-        print(f"  - 已清理技能存根: {', '.join(sync['removed_skills'])}")
-    if sync["compose_updated"]:
-        print(
-            f"  - 已更新 {COMPOSE_REL} 插件编排区块"
-            f" (box_base_image={sync.get('box_base_image') or '-'}, include={sync['compose_includes']})"
-        )
-    if res["preserved_seeds"]:
-        print(f"  - [INFO] 已保留项目种子文件（如需清理请手动移除）: {', '.join(res['preserved_seeds'])}")
-    if sync.get("env_updated"):
+    print(f"[OK] 已卸载/禁用插件 `{res['removed']}`")
+    if sync.get("skills_removed"):
+        print(f"  - 已清理技能存根: {', '.join(sync['skills_removed'])}")
+    if sync.get("compose_updated"):
+        print(f"  - 已更新 {COMPOSE_REL} 插件编排区块 (box_base_image={sync.get('box_base_image') or '-'})")
+    if sync.get("deps_updated"):
+        print(f"  - 已更新依赖文件插件区块: {', '.join(sync['deps_updated'])}")
+    if sync.get("docker_env_updated"):
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
-    dinfo = res.get("docker_info") or {}
     if (args.dest.resolve() / COMPOSE_REL).is_file() and (
-        sync["compose_updated"] or dinfo.get("has_pkg_deps") or dinfo.get("affects_docker")
+        sync.get("compose_updated") or sync.get("deps_updated")
     ):
-        print(
-            f"[INFO] 提示: 请运行 docker compose -f {COMPOSE_REL} up -d --build 重建 box 容器"
-            "（若存在 .docker/requirements.lock 请先刷新或移除旧锁）。"
-        )
+        print(f"[INFO] 提示: 请运行 docker compose -f {COMPOSE_REL} up -d --build 重建 box 容器。")
     return 0
 
 
@@ -1025,9 +975,9 @@ def _cmd_plugin_new(argv: list[str]) -> int:
     ap.add_argument("--dest", default=Path("."), type=Path, help="输出根目录或目标派生项目目录（默认当前目录）")
     ap.add_argument("--name", default="", help="可选：插件展示名称（默认同 plugin_id）")
     ap.add_argument("--with-check", action="store_true", help="生成示例质检模块 checks/check_<id>.py")
-    ap.add_argument("--with-hook", action="store_true", help="生成示例运行时钩子 scripts/hook_<id>.py（接入 ai_src/hook_bus.py）")
+    ap.add_argument("--with-hook", action="store_true", help="生成示例运行时钩子 scripts/hook_<id>.py（接入 awkit hook）")
     ap.add_argument("--with-docker", action="store_true", help="生成容器增量 Python 依赖文件 requirements.txt")
-    ap.add_argument("--install", action="store_true", help="直接生成到 <dest>/ai_plugins/<id>/ 并在派生项目中同步技能与清单")
+    ap.add_argument("--install", action="store_true", help="直接生成到 <dest>/.awkit/plugins/<id>/ 并在派生项目中同步宿主配置与清单")
     args = ap.parse_args(argv)
 
     try:
@@ -1044,13 +994,13 @@ def _cmd_plugin_new(argv: list[str]) -> int:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
-    print(f"[OK] 已生成插件骨架 `{res['id']}` (v{res['version']}) -> {res['path']}")
+    print(f"[OK] 已生成插件骨架 `{res.get('plugin_id', res.get('id', ''))}` -> {res.get('plugin_dir', res.get('path', ''))}")
     print(f"  - 文件: {', '.join(res['files'])}")
     if res["installed"]:
         sync = res["sync"] or {}
-        print("  - 已安装至项目 ai_plugins/ 并登记至 ai_docs/.kit-manifest.json (source=local)")
-        if sync.get("written_skills"):
-            print(f"  - 已同步技能存根: {', '.join(sync['written_skills'])}")
+        print(f"  - 已安装至项目 {PROJECT_PLUGINS_REL}/")
+        if sync.get("skills_written"):
+            print(f"  - 已同步技能存根: {', '.join(sync['skills_written'])}")
     return 0
 
 
@@ -1090,9 +1040,10 @@ def _cmd_plugin_validate(argv: list[str]) -> int:
 def _cmd_plugin_sync(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit plugin sync",
-        description=f"扫描 ai_plugins/* 并同步技能存根、{COMPOSE_REL} 插件编排区块与缺失种子",
+        description=f"同步活跃插件依赖、{COMPOSE_REL} 插件编排区块与缺失种子（可选 --skills 导出存根）",
     )
     ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--skills", action="store_true", help="同时导出 .agents/skills/ 技能存根")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出同步结果")
     args = ap.parse_args(argv)
 
@@ -1101,7 +1052,7 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
         print(f"[FAIL] 目标项目目录不存在: {dest}", file=sys.stderr)
         return 1
 
-    res = sync_project_plugins(dest)
+    res = sync_project_plugins(dest, sync_skills=args.skills)
     ok = not res["errors"]
     if args.json:
         print(json.dumps({"ok": ok, "dest": str(dest), **res}, ensure_ascii=False, indent=2))
@@ -1114,36 +1065,69 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
         return 1
 
     print(f"[OK] 插件宿主同步完成 ({dest}): plugins={res['plugins'] or ['none']}")
-    if res["written_skills"]:
-        print(f"  - 写入/更新技能存根: {', '.join(res['written_skills'])}")
-    if res["removed_skills"]:
-        print(f"  - 清理过期技能存根: {', '.join(res['removed_skills'])}")
-    if res["compose_updated"]:
-        print(
-            f"  - 更新 {COMPOSE_REL} 插件编排区块"
-            f" (box_base_image={res.get('box_base_image') or '-'}, include={res['compose_includes']})"
-        )
-    if res["copied_seeds"]:
-        print(f"  - 补齐缺失种子文件: {', '.join(res['copied_seeds'])}")
-    if res["log_tags_added"]:
+    if res.get("skills_written"):
+        print(f"  - 写入/更新技能存根: {', '.join(res['skills_written'])}")
+    if res.get("skills_removed"):
+        print(f"  - 清理过期技能存根: {', '.join(res['skills_removed'])}")
+    if res.get("compose_updated"):
+        print(f"  - 更新 {COMPOSE_REL} 插件编排区块 (box_base_image={res.get('box_base_image') or '-'})")
+    if res.get("deps_updated"):
+        print(f"  - 更新依赖文件插件区块: {', '.join(res['deps_updated'])}")
+    if res.get("seeds_copied"):
+        print(f"  - 补齐缺失种子文件: {', '.join(res['seeds_copied'])}")
+    if res.get("log_tags_added"):
         print(f"  - 合并日志标签: {', '.join(res['log_tags_added'])}")
-    if res.get("env_updated"):
+    if res.get("docker_env_updated"):
         print(f"  - 同步本机环境配置: {DOCKER_ENV_REL}")
+    return 0
+
+
+def _cmd_plugin_show(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="awkit plugin show", description="查看插件使用说明 (SKILL.md) 或其他文件")
+    ap.add_argument("plugin_id", help="插件 ID")
+    ap.add_argument("file", nargs="?", default=None, help="可选：插件内相对路径（默认 SKILL.md）")
+    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--list", action="store_true", help="列出该插件内的全部文件及项目覆盖状态")
+    args = ap.parse_args(argv)
+    try:
+        out = show_plugin_doc(args.dest, args.plugin_id, rel_file=args.file, list_files=args.list)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+    print(out)
+    return 0
+
+
+def _cmd_plugin_export(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="awkit plugin export", description="导出内置插件文件至 .awkit/plugins/<id>/ 进行单文件覆盖")
+    ap.add_argument("plugin_id", help="插件 ID")
+    ap.add_argument("file", help="插件内相对路径（如 checks/terms/general.json）")
+    ap.add_argument("--dest", default=Path("."), type=Path, help="目标派生项目目录（默认当前目录）")
+    ap.add_argument("--force", action="store_true", help="若目标覆盖文件已存在则强制覆盖")
+    args = ap.parse_args(argv)
+    try:
+        out_path = export_plugin_file(args.dest, args.plugin_id, args.file, force=args.force)
+    except (FileNotFoundError, FileExistsError, ValueError, OSError) as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+    print(f"[OK] 已导出至 {out_path}")
     return 0
 
 
 def _cmd_plugin(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit plugin",
-        description="管理自包含插件（list / add / remove / new / validate / sync）",
+        description="管理自包含插件（list / add / remove / show / export / new / validate / sync）",
     )
     sub = ap.add_subparsers(dest="subcommand", metavar="<subcommand>")
-    sub.add_parser("list", add_help=False, help="列出内置可用插件与当前项目已安装插件")
-    sub.add_parser("add", add_help=False, help="安装内置插件或本地插件目录至 ai_plugins/<id>/")
-    sub.add_parser("remove", add_help=False, help="卸载 ai_plugins/<id>/ 并清理宿主存根")
+    sub.add_parser("list", add_help=False, help="列出内置可用插件与当前项目已启用插件")
+    sub.add_parser("add", add_help=False, help="启用内置插件或安装本地插件目录")
+    sub.add_parser("remove", add_help=False, help="禁用/卸载插件并清理宿主存根")
+    sub.add_parser("show", add_help=False, help="输出插件 SKILL.md 或指定文件内容")
+    sub.add_parser("export", add_help=False, help="导出内置插件文件到 .awkit/plugins/<id>/ 用于项目定制覆盖")
     sub.add_parser("new", add_help=False, help="按 Plugin Contract v1 生成自定义插件脚手架")
     sub.add_parser("validate", add_help=False, help="按 Plugin Contract v1 校验插件目录")
-    sub.add_parser("sync", add_help=False, help=f"同步 ai_plugins/* 到技能存根与 {COMPOSE_REL} 插件编排区块")
+    sub.add_parser("sync", add_help=False, help=f"同步活跃插件依赖与 {COMPOSE_REL} 插件编排区块")
 
     if not argv:
         ap.print_help()
@@ -1153,6 +1137,8 @@ def _cmd_plugin(argv: list[str]) -> int:
         "list": _cmd_plugin_list,
         "add": _cmd_plugin_add,
         "remove": _cmd_plugin_remove,
+        "show": _cmd_plugin_show,
+        "export": _cmd_plugin_export,
         "new": _cmd_plugin_new,
         "validate": _cmd_plugin_validate,
         "sync": _cmd_plugin_sync,
@@ -1166,25 +1152,119 @@ def _cmd_plugin(argv: list[str]) -> int:
     return 1
 
 
+def _cmd_brief(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="awkit brief", description="输出项目开工状态快照（进展、聚焦、插件、任务、Git、容器）")
+    ap.add_argument("--dest", default=Path("."), type=Path, help="目标项目根目录（默认当前目录）")
+    ap.add_argument("--agents", default=None, type=Path, help="AGENTS.md 路径")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
+    args = ap.parse_args(argv)
+    return lint.run_brief(args.dest, agents=args.agents, as_json=args.json)
+
+
+def _cmd_tools(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="awkit tools", description="输出底座与活跃插件声明的工具总清单")
+    ap.add_argument("--dest", default=Path("."), type=Path, help="目标项目根目录（默认当前目录）")
+    ap.add_argument("--agents", default=None, type=Path, help="AGENTS.md 路径")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
+    args = ap.parse_args(argv)
+    return lint.run_tools(args.dest, agents=args.agents, as_json=args.json)
+
+
+def _cmd_lint(argv: list[str]) -> int:
+    return lint.main(argv, configure_io=False)
+
+
+def _cmd_hook(argv: list[str]) -> int:
+    return hook_bus.main(argv, configure_io=False)
+
+
+def _cmd_run(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="awkit run", description="按活跃插件（含项目单文件覆盖）运行插件内脚本工具")
+    ap.add_argument("plugin_id", help="插件 ID（如 changelog / report-cn）")
+    ap.add_argument("tool", help="工具脚本名（如 log_tool / tex_to_docx，不含 .py 亦可）")
+    ap.add_argument("--dest", default=Path("."), type=Path, help="目标项目根目录（默认当前目录）")
+    ap.add_argument("tool_args", nargs=argparse.REMAINDER, help="透传给插件脚本的参数")
+    args = ap.parse_args(argv)
+    extra = list(args.tool_args)
+    if extra and extra[0] == "--":
+        extra = extra[1:]
+    return run_plugin_tool(args.dest, args.plugin_id, args.tool, extra)
+
+
+def _cmd_docker(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="awkit docker",
+        description="管理宿主机共享基础镜像（build-image / list-images / show-image）",
+    )
+    sub = ap.add_subparsers(dest="subcommand", metavar="<subcommand>")
+    sub.add_parser("build-image", add_help=False, help="在宿主机构建共享基础镜像（core / 插件镜像 / --all）")
+    sub.add_parser("list-images", add_help=False, help="列出可构建的共享基础镜像及本机状态")
+    sub.add_parser("show-image", add_help=False, help="输出基础镜像的 Dockerfile 内容")
+
+    if not argv:
+        ap.print_help()
+        return 0
+
+    subcmd = argv[0]
+    rest = argv[1:]
+    if subcmd == "build-image":
+        bap = argparse.ArgumentParser(prog="awkit docker build-image", description="在宿主机构建共享基础镜像")
+        bap.add_argument("targets", nargs="*", help="镜像名（如 base / report-cn；不传则按 --dest 自动推断）")
+        bap.add_argument("--dest", default=Path("."), type=Path, help="目标项目目录（默认当前目录）")
+        bap.add_argument("--all", action="store_true", help="构建全部已知共享基础镜像")
+        bap.add_argument("--rebuild", action="store_true", help="即使本机已存在镜像也强制重建")
+        bap.add_argument("--no-cache", action="store_true", help="传递 --no-cache 给 docker build")
+        bap.add_argument("--dry-run", action="store_true", help="仅打印将执行的构建计划与命令")
+        bap.add_argument("--apt-mirror", default=None, help="可选：覆盖 APT_MIRROR 构建参数")
+        bap.add_argument("--pip-index-url", default=None, help="可选：覆盖 PIP_INDEX_URL 构建参数")
+        bargs = bap.parse_args(rest)
+        return docker_images.cmd_build_image(
+            dest=bargs.dest,
+            targets=bargs.targets,
+            build_all=bargs.all,
+            rebuild=bargs.rebuild,
+            no_cache=bargs.no_cache,
+            dry_run=bargs.dry_run,
+            apt_mirror=bargs.apt_mirror,
+            pip_index_url=bargs.pip_index_url,
+        )
+    if subcmd == "list-images":
+        lap = argparse.ArgumentParser(prog="awkit docker list-images", description="列出共享基础镜像")
+        lap.add_argument("--dest", default=Path("."), type=Path, help="目标项目目录（默认当前目录）")
+        lap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
+        largs = lap.parse_args(rest)
+        return docker_images.cmd_list_images(dest=largs.dest, as_json=largs.json)
+    if subcmd == "show-image":
+        sap = argparse.ArgumentParser(prog="awkit docker show-image", description="查看基础镜像 Dockerfile")
+        sap.add_argument("name", nargs="?", default="base", help="镜像名（默认 base）")
+        sap.add_argument("--dest", default=Path("."), type=Path, help="目标项目目录（默认当前目录）")
+        sargs = sap.parse_args(rest)
+        return docker_images.cmd_show_image(dest=sargs.dest, name=sargs.name)
+
+    ap.parse_args(argv)
+    ap.print_help()
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     epilog = (
         "常见场景速查（人类与 AI 通用）：\n"
-        "  1. 查看所有内置插件 ID 与简介：\n"
-        "       awkit plugin list\n"
-        "  2. 新建项目（若目录已有旧文件需先归档至 legacy/，追加 --archive-existing；纯本机免容器追加 --no-docker）：\n"
-        "       awkit init --dest <目录> --name <项目名> --plugins <逗号分隔ID|all|none> [--archive-existing] [--no-docker]\n"
-        "  3. 存量目录原地接管（不挪动原有文件）或平滑升级基线：\n"
-        "       awkit upgrade --dest <目录> --adopt [--docker]\n"
-        "       awkit plugin add <插件ID> --dest <目录>\n"
-        "  4. 应用模板后的标准下一步（进入目标项目根目录执行）：\n"
-        "       python ai_src/lint.py --sync-plugins   # 生成本机 .docker/.env 并打印定制 Docker 一行启动命令\n"
-        "       python ai_src/lint.py --brief          # 查看开工快照与已安装插件路由\n"
+        "  1. 开工快照、工具清单与治理体检：\n"
+        "       awkit brief | awkit tools | awkit lint\n"
+        "  2. 新建项目（支持 --plugins / --no-docker / --archive-existing / --build-image）：\n"
+        "       awkit init --dest <目录> --name <项目名> --plugins <逗号分隔ID|all|none>\n"
+        "  3. 存量目录接管、升级或同步检查：\n"
+        "       awkit upgrade --dest <目录> --adopt [--docker] | awkit check --dest <目录>\n"
+        "  4. 插件与共享基础镜像管理：\n"
+        "       awkit plugin list | awkit plugin add <id> | awkit plugin show <id>\n"
+        "       awkit docker list-images | awkit docker build-image --dest .\n"
+        "       awkit run <plugin_id> <tool> [args...]\n"
         "\n"
-        "提示：各子命令均支持 --help 与 --dry-run（预演不落盘）。"
+        "提示：各子命令均支持 --help。"
     )
     ap = argparse.ArgumentParser(
         prog="awkit",
-        description="Agent Workspace Kit 统一短命令 CLI（派生、升级、同步检查、跨项目扫描、健康诊断与插件管理）",
+        description="Agent Workspace Kit 统一短命令 CLI（初始化、升级、开工快照、质检、插件、Docker 镜像与钩子总控）",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1195,7 +1275,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check", add_help=False, help="检查项目与模板基线同步状态（--dest 默认 .）")
     sub.add_parser("scan", add_help=False, help="递归扫描目录下的派生项目并汇总同步状态")
     sub.add_parser("doctor", add_help=False, help="综合项目健康检查（清单/插件/治理/Git/Docker/.docker/.env）")
-    sub.add_parser("plugin", add_help=False, help="插件管理（list / add / remove / new / validate / sync）")
+    sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（进展、插件、任务、Git、容器）")
+    sub.add_parser("lint", add_help=False, help="运行项目治理与插件质检模块")
+    sub.add_parser("tools", add_help=False, help="输出底座与活跃插件声明的工具总清单")
+    sub.add_parser("plugin", add_help=False, help="插件管理（list / add / remove / show / export / new / validate / sync）")
+    sub.add_parser("docker", add_help=False, help="宿主机共享基础镜像管理（build-image / list-images / show-image）")
+    sub.add_parser("run", add_help=False, help="运行活跃插件工具脚本（awkit run <plugin> <tool> ...）")
+    sub.add_parser("hook", add_help=False, help="插件运行时钩子分发总线")
     return ap
 
 
@@ -1213,7 +1299,13 @@ def main(argv: list[str] | None = None) -> int:
         "check": _cmd_check,
         "scan": _cmd_scan,
         "doctor": _cmd_doctor,
+        "brief": _cmd_brief,
+        "lint": _cmd_lint,
+        "tools": _cmd_tools,
         "plugin": _cmd_plugin,
+        "docker": _cmd_docker,
+        "run": _cmd_run,
+        "hook": _cmd_hook,
     }
     cmd = raw_argv[0]
     if cmd in handlers:
