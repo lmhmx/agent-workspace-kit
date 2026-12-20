@@ -237,7 +237,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--input", type=Path, help="输入公式映射 JSON 文件（{key: latex}）")
     ap.add_argument("--latex", help="单条 LaTeX 公式字符串（与 --input 二选一）")
-    ap.add_argument("--output", type=Path, help="输出 OMML 缓存 JSON 路径（--input 时必填）")
+    ap.add_argument("-o", "--out", "--output", dest="output", type=Path, help="输出 OMML 缓存 JSON 路径（--input 时必填）")
     ap.add_argument("--sizes", default="11,12", help="输出字号列表（逗号分隔整数 pt，默认 11,12）")
     ap.add_argument("--color", default="1A1A1A", help="公式 RGB Hex 颜色（默认 1A1A1A）")
     ap.add_argument("--cjk-font", default="微软雅黑", help="公式东亚字体名称（默认 微软雅黑）")

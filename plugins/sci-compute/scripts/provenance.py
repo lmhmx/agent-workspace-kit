@@ -335,8 +335,15 @@ def _cmd_stamp(args: argparse.Namespace) -> int:
             note=args.note,
         )
     except (FileNotFoundError, ValueError, OSError) as exc:
-        print(f"[ERR] {exc}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[ERR] {exc}", file=sys.stderr)
         return 1
+
+    if args.json:
+        print(json.dumps({"ok": True, "target": args.target, "_meta": meta}, ensure_ascii=False, indent=2))
+        return 0
 
     parts = [f"time={meta['generated_at']}"]
     if meta.get("script"):
@@ -403,6 +410,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_stamp.add_argument("--inputs", nargs="*", default=[], help="记录依赖输入文件路径并计算 SHA-256")
     p_stamp.add_argument("--note", default=None, help="可选说明备注")
     p_stamp.add_argument("--dest", default=None, help="项目根目录（默认自动向上定位）")
+    p_stamp.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     p_stamp.set_defaults(func=_cmd_stamp)
 
     p_insp = sub.add_parser("inspect", help="核查 results/ 或指定 JSON 文件的溯源状态")

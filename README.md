@@ -228,8 +228,8 @@ python -m awkit run changelog log_tool -- validate
 
 ## 当前进展
 
-- **当前阶段**：`v0.2.0` 人机协同闭环与决策格式固化（`D049`）
-- **最近完成与验证结论**：完成 `@HUMAN[to be reviewed]` 两态流转（`awkit brief` 自动分流并跳过已勾选 `- [x]` 项）、`decisions.md` 单条上限放宽至 15 行与标准模板固化（支持 `## D001 简短标题`、3 类状态、HTML 注释示例与缺锚点软告警），并补齐 `tasks/` 删除前沉淀与并行分支进展规则；全套回归测试与双基线体检通过。
+- **当前阶段**：`v0.2.0` 插件步骤模块化、CLI 参数统一与 `SKILL.md` 速查表升级（`D050`）
+- **最近完成与验证结论**：完成多插件模块化与接口统一——`docx_polish` 10 项精修支持 `--only`/`--skip`/`--list-steps`/`--json`（`tex_to_docx` 透传），`render_preview` 支持 `--pages`，全插件统一 `-o/--out` 与 `--json` 公约（写入 `PLUGIN_CONTRACT.md`），并升级 `report-cn`/`sci-compute`/`changelog` 的 `SKILL.md` 紧凑参数速查表；回归测试与双基线体检通过。
 - **当前有效交付件**：`template/` 底座、`plugins/` 6 个内置插件、`awkit/` 核心引擎包与更新后的规范/决策文档。
 - **阻塞 / 待决**：无阻塞（改动待按需提交）。
 

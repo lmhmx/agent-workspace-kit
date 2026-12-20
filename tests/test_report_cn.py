@@ -1018,6 +1018,89 @@ class ReportCnTests(unittest.TestCase):
             fresh_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
             self.assertEqual(fresh_lint["warnings"], [])
 
+    def test_plugin_modular_steps_cli_aliases_and_json(self) -> None:
+        """回归验证 docx_polish 分步开关、render_preview 页码解析与多脚本 -o/--json 统一接口。"""
+        with tempfile.TemporaryDirectory(prefix="kit_modular_cli_") as td:
+            root = Path(td)
+            dest = root / "proj"
+            r = _awkit(["init", "--dest", str(dest), "--name", "mod_cli", "--no-docker", "--plugins", "report-cn,sci-compute"])
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+
+            # 1) docx_polish --list-steps --json 与 --only/--skip 校验
+            list_res = _awkit(["run", "report-cn", "docx_polish", "--", "--list-steps", "--json"], cwd=dest)
+            self.assertEqual(list_res.returncode, 0, msg=list_res.stdout + list_res.stderr)
+            steps_data = json.loads(list_res.stdout)
+            self.assertTrue(steps_data["ok"])
+            self.assertIn("table", steps_data["steps"])
+            self.assertIn("page", steps_data["steps"])
+
+            # 2) docx_template 支持 -o 别名与 --json；docx_ooxml 支持 --json
+            tpl_out = dest / "docs" / "templates" / "custom_tpl.docx"
+            tpl_res = _awkit(
+                ["run", "report-cn", "docx_template", "--", "-o", str(tpl_out), "--title", "模块化测试", "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(tpl_res.returncode, 0, msg=tpl_res.stdout + tpl_res.stderr)
+            tpl_json = json.loads(tpl_res.stdout)
+            self.assertTrue(tpl_json["ok"])
+            self.assertTrue(tpl_out.is_file())
+
+            chk_res = _awkit(["run", "report-cn", "docx_ooxml", "--", "check-template", str(tpl_out), "--json"], cwd=dest)
+            self.assertEqual(chk_res.returncode, 0, msg=chk_res.stdout + chk_res.stderr)
+            self.assertTrue(json.loads(chk_res.stdout)["ok"])
+
+            aud_res = _awkit(["run", "report-cn", "docx_ooxml", "--", "audit", str(tpl_out), "--json"], cwd=dest)
+            self.assertEqual(aud_res.returncode, 0, msg=aud_res.stdout + aud_res.stderr)
+            self.assertTrue(json.loads(aud_res.stdout)["ok"])
+
+            # 3) docx_polish --skip table,page --json 成功，未知步骤 fail-closed 返回 1
+            pol_out = dest / ".awkit" / "tmp" / "polished.docx"
+            pol_res = _awkit(
+                ["run", "report-cn", "docx_polish", "--", str(tpl_out), "-o", str(pol_out), "--skip", "table,page", "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(pol_res.returncode, 0, msg=pol_res.stdout + pol_res.stderr)
+            pol_json = json.loads(pol_res.stdout)
+            self.assertTrue(pol_json["ok"], msg=pol_json)
+            self.assertNotIn("table", pol_json["steps"])
+            self.assertNotIn("page", pol_json["steps"])
+            self.assertIn("zwsp", pol_json["steps"])
+
+            bad_step = _awkit(
+                ["run", "report-cn", "docx_polish", "--", str(tpl_out), "--only", "nonexistent_step", "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(bad_step.returncode, 1)
+            self.assertFalse(json.loads(bad_step.stdout)["ok"])
+
+            # 4) render_preview.parse_page_ranges 合法与非法范围
+            import importlib.util
+
+            rp_path = PLUGINS_DIR / "report-cn" / "scripts" / "render_preview.py"
+            spec = importlib.util.spec_from_file_location("_rp_test_mod", rp_path)
+            assert spec is not None and spec.loader is not None
+            rp_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(rp_mod)
+            self.assertEqual(rp_mod.parse_page_ranges("1-3,5,8-10"), [(1, 3), (5, 5), (8, 10)])
+            self.assertEqual(rp_mod.parse_page_ranges(None), [])
+            with self.assertRaises(ValueError):
+                rp_mod.parse_page_ranges("5-2")
+            with self.assertRaises(ValueError):
+                rp_mod.parse_page_ranges("0")
+
+            # 5) sci-compute provenance stamp --json
+            res_fp = dest / "results" / "bench.json"
+            res_fp.parent.mkdir(parents=True, exist_ok=True)
+            res_fp.write_text('{"score": 0.99}\n', encoding="utf-8")
+            st_res = _awkit(
+                ["run", "sci-compute", "provenance", "--", "stamp", str(res_fp), "--note", "模块化测试", "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(st_res.returncode, 0, msg=st_res.stdout + st_res.stderr)
+            st_json = json.loads(st_res.stdout)
+            self.assertTrue(st_json["ok"])
+            self.assertEqual(st_json["_meta"]["note"], "模块化测试")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -282,6 +283,8 @@ def convert_tex_to_docx(
     cn_heading: bool = True,
     toc: bool = True,
     polish: bool = True,
+    polish_only: list[str] | set[str] | str | None = None,
+    polish_skip: list[str] | set[str] | str | None = None,
     pandoc_exe: str | None = None,
     project_root: Path | None = None,
 ) -> dict[str, int]:
@@ -350,7 +353,7 @@ def convert_tex_to_docx(
         cmd.extend(["--lua-filter", str(lua_path), "-o", str(stage_docx)])
         _run_cmd(cmd, cwd=tex_path.parent)
         if polish:
-            return finalize_docx(stage_docx, out_docx)
+            return finalize_docx(stage_docx, out_docx, only=polish_only, skip=polish_skip)
         out_docx.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(stage_docx, out_docx)
         return {}
@@ -370,7 +373,7 @@ def main() -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description="LaTeX -> Word (.docx) 转换编排工具")
     ap.add_argument("--tex", type=Path, required=True, help="输入 LaTeX 主文件")
-    ap.add_argument("--out", type=Path, help="输出 .docx 路径（覆盖 --outdir/--name）")
+    ap.add_argument("-o", "--out", type=Path, help="输出 .docx 路径（覆盖 --outdir/--name）")
     ap.add_argument("--outdir", type=Path, default=Path("docs"), help="输出目录（默认 docs/）")
     ap.add_argument("--name", help="输出文件名前缀（默认当前北京时间 YYYYMMDD-HHMMSS）")
     ap.add_argument("--template", type=Path, help="可选：Pandoc 样式参考模板 .docx")
@@ -380,8 +383,11 @@ def main() -> int:
     ap.add_argument("--no-cn-heading", action="store_true", help="关闭 Lua filter 自动中文标题编号")
     ap.add_argument("--no-toc", action="store_true", help="不自动生成目录")
     ap.add_argument("--no-polish", action="store_true", help="跳过 docx_polish 后处理精修")
+    ap.add_argument("--polish-only", default=None, help="仅执行指定的 docx_polish 精修步骤（逗号分隔）")
+    ap.add_argument("--polish-skip", default=None, help="跳过指定的 docx_polish 精修步骤（逗号分隔）")
     ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在输出文件")
     ap.add_argument("--pandoc", help="显式指定 pandoc 可执行文件路径")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出转换结果")
     args = ap.parse_args()
 
     tex_resolved = args.tex.resolve()
@@ -431,10 +437,28 @@ def main() -> int:
         cn_heading=not args.no_cn_heading,
         toc=not args.no_toc,
         polish=not args.no_polish,
+        polish_only=args.polish_only,
+        polish_skip=args.polish_skip,
         pandoc_exe=args.pandoc,
         project_root=project_root,
     )
     problems = audit_ooxml(out_docx)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": not problems,
+                    "tex": str(tex_resolved),
+                    "out": str(out_docx),
+                    "pdf": str(pdf_out) if args.with_pdf else None,
+                    "stats": stats,
+                    "audit_problems": problems,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 1 if problems else 0
     print(f"[OK] 生成完成 -> {out_docx}: {stats}")
     if problems:
         print(f"[FAIL] OOXML 体检发现 {len(problems)} 处问题: {problems[:5]}", file=sys.stderr)

@@ -9,7 +9,7 @@ description: "科学计算、数值仿真、数据分析与 300 DPI 科研绘图
 
 ## 1. 依赖装配与执行环境
 
-本插件通过 `requirements.txt` 声明 NumPy / SciPy / Pandas / Matplotlib / Seaborn / Plotly / SymPy / OpenPyXL / Jupyter 基础包，`awkit plugin sync` 会自动将其合并到 `.docker/requirements.txt` 插件区块。
+本插件通过 `requirements.txt` 声明 NumPy / SciPy / Pandas / Matplotlib / Seaborn / Plotly / SymPy / OpenPyXL / Jupyter 基础包，`awkit plugin sync` 会自动将其合并到 `.docker/requirements.txt` 插件区块（项目级微调可执行 `awkit plugin export sci-compute requirements.txt`）。
 
 - **Docker 模式（默认，存在 `.docker/compose.yml`）**：
   - `.docker/Dockerfile` 自动收集并装入 `box` 服务镜像；首次添加本插件后重建并启动容器，所有数值计算与绘图脚本一律在容器内执行（遵循 B5，严禁在宿主机直跑 `src/` 业务 Python）：
@@ -20,17 +20,25 @@ description: "科学计算、数值仿真、数据分析与 300 DPI 科研绘图
 - **本机无容器模式（`--no-docker`）**：
   - 在项目独立虚拟环境（`.venv` / `conda`）中运行 `awkit plugin deps --install` 一键安装插件依赖（或运行 `awkit plugin deps -o requirements.txt` 导出受管依赖清单），然后直接执行 `python src/simulate.py`（禁止污染全局 Python 环境）。
 
-## 2. 基线数据同源与轻量溯源
+## 2. 基线数据同源与轻量溯源（`provenance`）
 
 - 所有关键数值计算结果、消融指标与实验基线必须固化至结构化数据文件（如 `results/*.json` 或 `results/*.csv`），记录参数配置与随机种子。
 - 科研插图脚本与下游报告/表格必须读取同一份结构化数据源，禁止在绘图脚本或文档中硬编码手工抄录数字。
-- **按需轻量溯源（`_meta`）**：重要基准 `results/*.json` 可按需运行 `provenance` 工具在顶层写入生成时间、来源脚本、Git 提交与输入文件 SHA-256，便于日后撰写报告或复核数据时溯源核账：
-  ```bash
-  # 为已有 JSON 结果写入/刷新 _meta
-  awkit run sci-compute provenance -- stamp results/exp1.json --script src/sim.py --param dt=0.01 --inputs data/case.csv
-  # 核查 results/ 下各结果文件的溯源与代码/输入新鲜度
-  awkit run sci-compute provenance -- inspect
-  ```
+- **`provenance` 工具参数速查**（完整参数运行 `awkit run sci-compute provenance -- --help`）：
+
+| 子命令 / 接口 | 职责 | 常用参数与说明 |
+|---|---|---|
+| `stamp <target.json>` | 为 JSON 结果写入/刷新顶层 `_meta` | `--script <src/sim.py>`、`--param KEY=VAL`（可重复）、`--inputs <f1 f2...>`（计算 SHA-256）、`--note <备注>`、`--dest <根>`、`--json` |
+| `inspect [target]` | 核查结果溯源与代码/输入新鲜度 | `target`（默认 `results/`，可传单文件或目录）、`--dest <根>`、`--json`；返回 `fresh` / `stale` / `old_commit` / `untracked` |
+| Python API | 脚本内直接落盘并打标 | `record_provenance(target, data, *, script=..., params=..., inputs=..., note=..., root=...)` |
+
+```bash
+# 为已有 JSON 结果写入/刷新 _meta
+awkit run sci-compute provenance -- stamp results/exp1.json --script src/sim.py --param dt=0.01 --inputs data/case.csv --note "基准工况"
+# 核查 results/ 下各结果文件的溯源与新鲜度（支持 --json）
+awkit run sci-compute provenance -- inspect --json
+```
+
 - 过程缓存（`*.npy`、`*.npz`、`*.h5`、`*.mat`、`*.parquet`、`*.pkl`）已由项目根目录 `.gitignore` 统一忽略，中间草稿统一输出至 `.awkit/tmp/`。
 
 ## 3. 300 DPI 科研绘图与无头后端规范

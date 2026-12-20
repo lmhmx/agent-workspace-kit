@@ -5,7 +5,7 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 
 # 中文技术报告与演示文稿交付工作流（report-cn）
 
-撰写、润色、转换或核验任何对外技术报告、学术论文、图表文案及汇报 PPT 前，按以下流程执行；全部可用脚本与命令可通过 `awkit run --list` 动态查询。
+撰写、润色、转换或核验任何对外技术报告、学术论文、图表文案及汇报 PPT 前，按以下流程执行；任意工具完整参数可运行 `awkit run report-cn <tool> -- --help` 查询。
 
 ## 1. 先读写作与去 AI 化规范
 - 必读插件内置规范 [技术报告写作与自检规范](./specs/specification-技术报告写作与自检规范.md)（或项目种子副本 `docs/dev/技术报告写作与自检规范.md`）；第 7 章专有口径以项目副本与 `.awkit/config.json` 为准。
@@ -13,45 +13,41 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 - 研究局限性与待核验项集中单列维护，不散落正文各节末尾。
 
 ## 2. 运行环境与排版基础镜像准备
-- **Docker 模式（默认）**：
-  - 启用本插件后，`awkit plugin sync` 会自动将项目唯一主容器 `box` 切换至排版基础镜像（`common-ai-report:1`，内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖），同时挂载宿主机字体：
-    ```bash
-    awkit docker build report-cn --dest .
-    docker compose -f .docker/compose.yml up -d --build
-    ```
-- **本机无容器模式（`--no-docker`）**：
-  - 写作规范、4 个文档质检模块及纯标准库 OOXML 脚本（`docx_template.py` / `docx_polish.py` / `docx_ooxml.py`）可直接在宿主机运行。
-  - 转换与预览脚本（`tex_to_docx.py` / `latex_to_omml.py` / `render_preview.py`）复用本机已安装的 `pandoc` / `xelatex` / `libreoffice` / `pdftoppm`，也可随时通过 `awkit upgrade --docker` 启用容器化排版环境。
+- **Docker 模式（默认）**：启用本插件后，`awkit plugin sync` 自动将主容器 `box` 切至 `common-ai-report:1`（内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖）并挂载宿主机字体：
+  ```bash
+  awkit docker build report-cn --dest . && docker compose -f .docker/compose.yml up -d --build
+  ```
+- **本机无容器模式（`--no-docker`）**：写作规范、4 个质检模块与纯标准库 OOXML 脚本（`docx_template` / `docx_polish` / `docx_ooxml`）可直接在宿主机运行；转换与预览脚本复用本机已安装的 `pandoc` / `xelatex` / `libreoffice` / `pdftoppm`，或随时 `awkit upgrade --docker` 切回容器模式。
 
-## 3. 文档转换与 OOXML/OMML 精修（建议在 `box` 容器内执行）
-- **生成 Word 样式模板**：
-  `awkit run report-cn docx_template`
-- **LaTeX → Word（含可选 PDF）**：
-  `awkit run report-cn tex_to_docx -- --tex docs/main.tex`（加 `--with-pdf` 同步编译 PDF）
-- **独立 OOXML 精修**：
-  `awkit run report-cn docx_polish -- .awkit/tmp/raw.docx -o docs/out.docx`
-- **OOXML 合规审计 / 模板体检**：
-  `awkit run report-cn docx_ooxml -- audit docs/out.docx`
-- **PPT 原生可编辑 OMML 公式**：
-  `awkit run report-cn latex_to_omml -- --latex "E = mc^2"`
+## 3. 工具与常用参数速查表（建议在 `box` 容器内执行）
 
-## 4. 自动化质检与词表定制
-- 按交付物类型运行自动化红线与术语自检：
-  - `awkit lint --tex docs/main.tex`
-  - `awkit lint --md docs/draft.md`
-  - `awkit lint --docx docs/out.docx`
-  - `awkit lint --pptx docs/slides.pptx`
-- **词表定制方式**：
-  - 在 `.awkit/config.json` 中配置 `options.markdown.banned_terms` / `allowed_terms` / `extra_banned_file`；
-  - 或运行 `awkit plugin export report-cn checks/terms/general.json` 将默认禁用词表导出到 `.awkit/plugins/report-cn/checks/terms/general.json` 进行单文件覆写。
+所有工具均通过 `awkit run report-cn <tool> -- [参数...]` 调用，统一支持 `-o / --out` 与 `--json`（除 `latex_to_omml` 默认输出 JSON）：
 
-## 5. 逐页视觉抽检（禁止仅凭退出码 0 判通过）
-- 导出逐页 PNG：
-  `awkit run report-cn render_preview -- docs/out.docx`
-  （支持 `.docx`/`.pptx`/`.pdf`，默认输出至 `.awkit/tmp/preview/<文件名>/`）。
-- 逐页核查排版断页、公式编号与对齐、图表边界压字及中文字体渲染。
+| 工具名 | 职责 | 常用参数与说明 |
+|---|---|---|
+| `docx_template` | 生成可视化 Word 样式母版 | `-o/--out <路径>`（默认 `docs/templates/样式模板.docx`）、`--title`、`--org`、`--date`、`--overwrite`、`--json` |
+| `tex_to_docx` | LaTeX → Word（可选 PDF） | `--tex <main.tex>`（必填）、`-o/--out`、`--outdir`、`--name`、`--template <style.docx>`、`--bib <.bib>`、`--csl <.csl>`、`--with-pdf`、`--no-cn-heading`、`--no-toc`、`--no-polish`、`--polish-only <步骤>`、`--polish-skip <步骤>`、`--overwrite`、`--json` |
+| `docx_polish` | Word OOXML 分步精修 | `<input.docx>`、`-o/--out <路径>`（默认原地覆盖）、`--only <步骤>`、`--skip <步骤>`、`--list-steps`、`--no-audit`、`--json`；步骤含 `eq,eq_indent,bookmark,table,figure,page,math_space,bib_etal,zwsp,order` |
+| `docx_ooxml` | OOXML 审计与样式母版体检 | 子命令 `audit <docx> [--json]` 或 `check-template <template.docx> [--json]` |
+| `latex_to_omml` | PPT 原生可编辑 OMML 公式 | 单条 `--latex "E=mc^2"` 或批量 `--input <eq.json> -o/--out <omml.json>`；可选 `--sizes 11,12`、`--color 1A1A1A`、`--cjk-font 微软雅黑` |
+| `render_preview` | 导出逐页 PNG 视觉抽检 | `<input.docx\|.pptx\|.pdf>`、`-o/--outdir <目录>`（默认 `.awkit/tmp/preview/<文件名>`）、`--dpi 150`、`--pages 1-3,8`、`--json` |
 
-## 关键环境与避坑提示
+常用示例：
+```bash
+awkit run report-cn docx_template -- --title "XX技术报告" --overwrite
+awkit run report-cn tex_to_docx -- --tex docs/main.tex --template docs/templates/样式模板.docx --bib docs/refs.bib --with-pdf --polish-skip page
+awkit run report-cn docx_polish -- .awkit/tmp/raw.docx -o docs/out.docx --skip table,page --json
+awkit run report-cn render_preview -- docs/out.docx --pages 1-3,10 --dpi 150
+```
+
+## 4. 自动化质检与项目级定制
+- 按交付物类型运行自动化红线与术语自检：`awkit lint --tex docs/main.tex` | `--md docs/draft.md` | `--docx docs/out.docx` | `--pptx docs/slides.pptx`。
+- **参数与单文件覆写定制**：
+  - 词表与阈值优先在 `.awkit/config.json` 配置 `options.markdown`（`banned_terms` / `allowed_terms` / `extra_banned_file`）；
+  - 若需项目级微调词表或任意脚本（如 `docx_template.py`），运行 `awkit plugin show report-cn --list` 查看文件列表后，用 `awkit plugin export report-cn <rel_file>` 导出单文件至 `.awkit/plugins/report-cn/` 覆写。
+
+## 5. 逐页视觉抽检与避坑提示
+- **禁止仅凭退出码 0 判通过**：交付前须用 `render_preview` 导出逐页 PNG（大文档可用 `--pages` 抽检改动页）核查断页、公式对齐、图表压字与中文字体渲染。
 - **宿主机字体**：`box` 自动挂载 `${HOST_FONTS_DIR}` 至 `/usr/local/share/fonts/hostfonts`；XeLaTeX 优先 `fontset=windows`，无宿主机字体时回退 `Noto CJK`。
 - **PyMuPDF 导入**：容器内 `pymupdf` 2.x 统一写 `import pymupdf`，勿用会触发 `FutureWarning` 的 `import fitz`。
 - **Windows 文件锁**：若 `docs/` 下存在 `~$` 锁文件，说明 Word/PowerPoint 正占用目标文件，须先提示用户关闭后再覆盖写入。

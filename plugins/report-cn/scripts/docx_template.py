@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -713,22 +714,37 @@ def _configure_stdio() -> None:
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", type=Path, default=None, help=f"输出样式模板路径（默认 <项目根>/{DEFAULT_OUT}）")
+    ap.add_argument("-o", "--out", type=Path, default=None, help=f"输出样式模板路径（默认 <项目根>/{DEFAULT_OUT}）")
     ap.add_argument("--title", default="技术研究报告标题示例", help="封面主标题示例文本")
     ap.add_argument("--org", default="研发单位名称示例", help="封面单位示例文本")
     ap.add_argument("--date", default="二零二六年十二月", help="封面日期示例文本")
     ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的样式模板")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
 
     out_path = args.out if args.out is not None else (_resolve_project_root() / DEFAULT_OUT)
     if out_path.exists() and not args.overwrite:
-        print(f"[FAIL] 目标样式模板已存在（传 --overwrite 允许覆盖）: {out_path}", file=sys.stderr)
+        msg = f"目标样式模板已存在（传 --overwrite 允许覆盖）: {out_path}"
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg, "out": str(out_path)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {msg}", file=sys.stderr)
         return 1
 
     generate_style_template(out_path, title=args.title, org=args.org, date_text=args.date)
     missing, total = check_template(out_path)
     problems = audit_ooxml(out_path)
-    if missing or problems:
+    ok = not missing and not problems
+    if args.json:
+        print(
+            json.dumps(
+                {"ok": ok, "out": str(out_path), "styles": total, "missing": missing, "audit_problems": problems},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0 if ok else 1
+    if not ok:
         print(f"[FAIL] 生成模板校验未通过: missing={missing}, problems={problems[:5]}", file=sys.stderr)
         return 1
     print(f"[OK] 已生成可视化 Word 样式模板 -> {out_path}（样式数={total}, OOXML 审计通过）")

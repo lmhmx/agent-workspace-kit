@@ -102,9 +102,13 @@
    - `enable` 与 `on_demand` 不可重叠，且全局不得与内置 `governance` 或其他插件重名。
    - `default_options`：按 `plugin_id` 严格隔离作用域的默认参数（仅对本插件检查器生效，优先级：`plugin.default_options < config.json options < plugins.<id> < options.<check_name>`）。
    - `awkit lint` 自动扫描活跃插件 `checks/check_*.py`（优先加载 `.awkit/plugins/<id>/` 中的单文件覆写）。
-2. **`tools`**（动态工具索引）
+2. **`tools`**（动态工具索引与统一 CLI 接口公约）
    - 对象数组，每项包含 `scenario`、`script`（插件内存在的文件相对路径）、`summary`、`usage`。
    - 运行 `awkit run --list [--json]`（或 `awkit brief`）时动态聚合展示，并通过 `awkit run <plugin> <tool> -- [args...]` 统一调度（注入 `AWKIT_PROJECT_ROOT` 与 `PYTHONPATH`，优先解析单文件覆写）。
+   - **插件脚本 CLI 参数公约（推荐遵循）**：
+     - 输出路径统一支持 `-o / --out`（目录输出支持 `-o / --outdir`），覆盖确认统一 `--overwrite`，预演/只读统一 `--dry-run` / `--check`，结构化输出按需支持 `--json`；
+     - 包含多步骤处理的复杂脚本（如 `docx_polish`）应将步骤具名模块化并提供 `--only` / `--skip` / `--list-steps`，使常见项目级小适配通过传参完成而无需 `export` 改源码；
+     - `SKILL.md` 应包含紧凑的“工具与常用参数速查表”（控制在 `skill_max_lines` 上限内），并注明可通过 `-- --help` 查询完整参数。
 3. **`hooks`**（底座运行时钩子事件总线）
    - 键取自 `session-start`、`pre-edit`、`pre-bash`、`stop`，值为插件内 Python 脚本相对路径。
    - **独立于 `agent-hooks` 与防自锁设计**：

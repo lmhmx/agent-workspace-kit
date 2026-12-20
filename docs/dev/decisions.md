@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D049`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 标准化 `decisions.md`/`tasks/`、统一 `@HUMAN` 与 `@HUMAN[to be reviewed]` 两态流转、`awkit run --verify` 按模块/改动路径分别验证、混合模式插件 + 扁平 `.docker/` 单容器 `box`、`reference/` 只读与 `releases/` 只增不改、`sci-compute` 轻量结果溯源）；`D001`–`D035` 为早期演进史。
+> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D050`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 标准化 `decisions.md`/`tasks/`、统一 `@HUMAN` 与 `@HUMAN[to be reviewed]` 两态流转、`awkit run --verify` 按模块/改动路径分别验证、混合模式插件模块化/参数公约 + 扁平 `.docker/` 单容器 `box`、`reference/` 只读与 `releases/` 只增不改、`sci-compute` 轻量结果溯源）；`D001`–`D035` 为早期演进史。
 
 ## D001
 
@@ -300,3 +300,13 @@
   - `template/docs/dev/decisions.md` 固化 3 类状态（`生效` / `已被 DXXX 替代` / `已废弃`）、顶部速查与 HTML 注释示例；`_lint_decisions` 放开 `## D001 简短标题`、剥离 HTML 注释、阻断自替代并对缺 `日期`/`决策` 字段给软告警。
   - `template/AGENTS.md` `B4` 补齐“删除 `tasks/` 前将长期约定沉淀至 `decisions.md`”与“多分支并行进展写各自 `tasks/` 防 `README.md` 冲突”规则。
 - **原因与否决方案**：解决 AI 改完批注后既不能删又反复刷屏的闭环缺口，同时在不新增 `spec-*.md` 文件层的前提下承接复杂接口约定与边界说明。
+
+## D050 内置插件步骤模块化、CLI 参数公约与 `SKILL.md` 速查表升级
+
+- **日期**：2026-12-20 ｜ **状态**：生效
+- **决策**：将 `report-cn` 与 `sci-compute` 等插件脚本按步骤模块化并统一 CLI 参数公约，在 `SKILL.md` 补全紧凑工具参数速查表。
+- **核心约定与边界**：
+  - `docx_polish.py` 10 项精修步骤具名化，新增 `--only` / `--skip` / `--list-steps` / `--json`（`tex_to_docx.py` 同步支持 `--polish-only` / `--polish-skip` 透传）；`render_preview.py` 新增 `--pages` 页码范围渲染。
+  - 跨脚本统一 `-o / --out`（目录 `-o / --outdir`）与 `--json` 输出（覆盖 `docx_template` / `tex_to_docx` / `docx_polish` / `docx_ooxml` / `latex_to_omml` / `render_preview` / `provenance stamp`），公约写入 `PLUGIN_CONTRACT.md`。
+  - `report-cn` / `sci-compute` / `changelog` 的 `SKILL.md` 升级为完整参数速查表（均严守 `≤ 150` 行），让常见小适配通过传参完成，无需频繁 `export` 改源码。
+- **原因与否决方案**：消除剥离内置插件后做小适配必须导出大脚本改源码的摩擦，以及跨脚本参数命名不统一、文档隐藏已有参数导致 AI 误猜的问题。

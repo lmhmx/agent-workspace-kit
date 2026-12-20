@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -303,16 +304,24 @@ def main(argv: list[str] | None = None) -> int:
 
     p_audit = sub.add_parser("audit", help="审计 .docx 的 OOXML 子元素顺序与 tblW 合法性")
     p_audit.add_argument("docx", type=Path, help="待审计 .docx 路径")
+    p_audit.add_argument("--json", action="store_true", help="以 JSON 格式输出审计结果")
 
     p_tpl = sub.add_parser("check-template", help="检查 Word 样式模板是否齐全")
     p_tpl.add_argument("template", type=Path, help="模板 .docx 路径")
+    p_tpl.add_argument("--json", action="store_true", help="以 JSON 格式输出体检结果")
 
     args = ap.parse_args(argv)
     if args.cmd == "audit":
         if not args.docx.exists():
-            print(f"[docx_ooxml] 文件不存在: {args.docx}", file=sys.stderr)
+            if args.json:
+                print(json.dumps({"ok": False, "error": f"文件不存在: {args.docx}"}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[docx_ooxml] 文件不存在: {args.docx}", file=sys.stderr)
             return 2
         problems = audit_ooxml(args.docx)
+        if args.json:
+            print(json.dumps({"ok": not problems, "docx": str(args.docx), "problems": problems}, ensure_ascii=False, indent=2))
+            return 1 if problems else 0
         if problems:
             print(f"[docx_ooxml] 发现 {len(problems)} 项 OOXML 合规问题:", file=sys.stderr)
             for item in problems[:30]:
@@ -322,9 +331,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not args.template.exists():
-        print(f"[docx_ooxml] 模板不存在: {args.template}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"ok": False, "error": f"模板不存在: {args.template}"}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[docx_ooxml] 模板不存在: {args.template}", file=sys.stderr)
         return 2
     missing, total = check_template(args.template)
+    if args.json:
+        print(json.dumps({"ok": not missing, "template": str(args.template), "styles": total, "missing": missing}, ensure_ascii=False, indent=2))
+        return 1 if missing else 0
     print(f"[docx_ooxml] 模板样式数: {total}")
     if missing:
         print(f"[docx_ooxml] 缺失关键样式: {', '.join(missing)}", file=sys.stderr)
