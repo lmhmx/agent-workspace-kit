@@ -369,12 +369,23 @@ def _configure_stdio() -> None:
                 pass
 
 
+def _load_plugin_config() -> dict[str, object]:
+    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def main() -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description="LaTeX -> Word (.docx) 转换编排工具")
     ap.add_argument("--tex", type=Path, required=True, help="输入 LaTeX 主文件")
     ap.add_argument("-o", "--out", type=Path, help="输出 .docx 路径（覆盖 --outdir/--name）")
-    ap.add_argument("--outdir", type=Path, default=Path("docs"), help="输出目录（默认 docs/）")
+    ap.add_argument("--outdir", type=Path, default=None, help="输出目录（默认 docs/）")
     ap.add_argument("--name", help="输出文件名前缀（默认当前北京时间 YYYYMMDD-HHMMSS）")
     ap.add_argument("--template", type=Path, help="可选：Pandoc 样式参考模板 .docx")
     ap.add_argument("--bib", type=Path, help="可选：参考文献库 .bib")
@@ -390,6 +401,7 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出转换结果")
     args = ap.parse_args()
 
+    pcfg = _load_plugin_config()
     tex_resolved = args.tex.resolve()
     if not tex_resolved.is_file():
         raise FileNotFoundError(f"输入 TeX 文件不存在: {tex_resolved}")
@@ -401,7 +413,8 @@ def main() -> int:
         raise FileNotFoundError(f"引用样式 .csl 文件不存在: {csl_resolved}")
 
     project_root = _resolve_project_root(tex_resolved)
-    outdir = args.outdir if args.outdir.is_absolute() else (project_root / args.outdir)
+    raw_outdir = args.outdir if args.outdir is not None else Path(str(pcfg.get("outdir") or "docs"))
+    outdir = raw_outdir if raw_outdir.is_absolute() else (project_root / raw_outdir)
     stamp = args.name or datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
     out_docx = (args.out.resolve() if args.out.is_absolute() else (project_root / args.out).resolve()) if args.out else (outdir / f"{stamp}_{args.tex.stem}.docx")
     pdf_out = out_docx.with_suffix(".pdf") if args.out else (outdir / f"{stamp}_{args.tex.stem}.pdf")
@@ -412,7 +425,14 @@ def main() -> int:
         print(f"[FAIL] 输出 PDF 文件已存在（传 --overwrite 允许覆盖）: {pdf_out}", file=sys.stderr)
         return 1
 
-    tpl_path = args.template.resolve() if args.template else None
+    cfg_tpl = pcfg.get("template")
+    if args.template:
+        tpl_path = args.template.resolve()
+    elif isinstance(cfg_tpl, str) and cfg_tpl.strip():
+        cand_tpl = Path(cfg_tpl.strip())
+        tpl_path = (cand_tpl if cand_tpl.is_absolute() else (project_root / cand_tpl)).resolve()
+    else:
+        tpl_path = None
     if tpl_path is None:
         tpl_names = ("样式模板.docx", "style.docx")
         cand_dirs = (project_root / "docs" / "templates", tex_resolved.parent.parent / "docs" / "templates")
@@ -426,6 +446,12 @@ def main() -> int:
             if tpl_path is not None:
                 break
 
+    eff_polish_only = args.polish_only
+    eff_polish_skip = args.polish_skip
+    if eff_polish_only is None and eff_polish_skip is None:
+        eff_polish_only = pcfg.get("polish_only")
+        eff_polish_skip = pcfg.get("polish_skip")
+
     stats = convert_tex_to_docx(
         tex_path=tex_resolved,
         out_docx=out_docx.resolve(),
@@ -437,8 +463,8 @@ def main() -> int:
         cn_heading=not args.no_cn_heading,
         toc=not args.no_toc,
         polish=not args.no_polish,
-        polish_only=args.polish_only,
-        polish_skip=args.polish_skip,
+        polish_only=eff_polish_only,
+        polish_skip=eff_polish_skip,
         pandoc_exe=args.pandoc,
         project_root=project_root,
     )

@@ -160,15 +160,37 @@ def _configure_stdio() -> None:
                 pass
 
 
+def _load_plugin_config() -> dict[str, object]:
+    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input", type=Path, help="待渲染的 .docx / .pptx / .pdf 文件路径")
     ap.add_argument("-o", "--outdir", type=Path, help="输出目录（默认 .awkit/tmp/preview/<文件名>）")
-    ap.add_argument("--dpi", type=int, default=150, help="渲染分辨率 DPI（默认 150）")
+    ap.add_argument("--dpi", type=int, default=None, help="渲染分辨率 DPI（默认 150）")
     ap.add_argument("--pages", default=None, help="可选页码范围（如 1-3,8；默认渲染全部页面）")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
+
+    pcfg = _load_plugin_config()
+    eff_dpi = args.dpi
+    if eff_dpi is None:
+        cfg_dpi = pcfg.get("dpi")
+        eff_dpi = cfg_dpi if isinstance(cfg_dpi, int) and not isinstance(cfg_dpi, bool) and cfg_dpi > 0 else 150
+    eff_pages = args.pages
+    if eff_pages is None:
+        cfg_pages = pcfg.get("preview_pages") if pcfg.get("preview_pages") is not None else pcfg.get("pages")
+        if isinstance(cfg_pages, str) and cfg_pages.strip():
+            eff_pages = cfg_pages.strip()
 
     if args.input.is_absolute():
         src = args.input
@@ -187,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         else default_dir
     )
     try:
-        pngs = render_to_pngs(src, out_dir, args.dpi, pages=args.pages, quiet=args.json)
+        pngs = render_to_pngs(src, out_dir, eff_dpi, pages=eff_pages, quiet=args.json)
     except (FileNotFoundError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
@@ -202,8 +224,8 @@ def main(argv: list[str] | None = None) -> int:
                     "ok": True,
                     "input": str(src),
                     "outdir": str(out_dir),
-                    "dpi": args.dpi,
-                    "pages": args.pages,
+                    "dpi": eff_dpi,
+                    "pages": eff_pages,
                     "count": len(pngs),
                     "files": [str(p) for p in pngs],
                 },

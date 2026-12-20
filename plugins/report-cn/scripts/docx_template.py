@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -711,16 +712,32 @@ def _configure_stdio() -> None:
                 pass
 
 
+def _load_plugin_config() -> dict[str, object]:
+    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-o", "--out", type=Path, default=None, help=f"输出样式模板路径（默认 <项目根>/{DEFAULT_OUT}）")
-    ap.add_argument("--title", default="技术研究报告标题示例", help="封面主标题示例文本")
-    ap.add_argument("--org", default="研发单位名称示例", help="封面单位示例文本")
-    ap.add_argument("--date", default="二零二六年十二月", help="封面日期示例文本")
+    ap.add_argument("--title", default=None, help="封面主标题示例文本")
+    ap.add_argument("--org", default=None, help="封面单位示例文本")
+    ap.add_argument("--date", default=None, help="封面日期示例文本")
     ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的样式模板")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
+
+    pcfg = _load_plugin_config()
+    eff_title = args.title if args.title is not None else str(pcfg.get("title") or "技术研究报告标题示例")
+    eff_org = args.org if args.org is not None else str(pcfg.get("org") or "研发单位名称示例")
+    eff_date = args.date if args.date is not None else str(pcfg.get("date") or "二零二六年十二月")
 
     out_path = args.out if args.out is not None else (_resolve_project_root() / DEFAULT_OUT)
     if out_path.exists() and not args.overwrite:
@@ -731,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[FAIL] {msg}", file=sys.stderr)
         return 1
 
-    generate_style_template(out_path, title=args.title, org=args.org, date_text=args.date)
+    generate_style_template(out_path, title=eff_title, org=eff_org, date_text=eff_date)
     missing, total = check_template(out_path)
     problems = audit_ooxml(out_path)
     ok = not missing and not problems

@@ -209,6 +209,17 @@ def read_project_config(dest: Path) -> dict[str, Any]:
         return {}
 
 
+def read_plugin_config(dest: Path, plugin_id: str) -> dict[str, Any]:
+    """读取项目 .awkit/config.json 中 plugins.<plugin_id> 的项目级默认配置。"""
+    cfg = read_project_config(dest)
+    plugins_cfg = cfg.get("plugins")
+    if isinstance(plugins_cfg, dict):
+        pcfg = plugins_cfg.get(plugin_id)
+        if isinstance(pcfg, dict):
+            return dict(pcfg)
+    return {}
+
+
 def write_project_config(dest: Path, cfg: dict[str, Any]) -> Path:
     cfg_path = dest / CONFIG_REL
     cfg_path.parent.mkdir(parents=True, exist_ok=True)

@@ -310,3 +310,13 @@
   - 跨脚本统一 `-o / --out`（目录 `-o / --outdir`）与 `--json` 输出（覆盖 `docx_template` / `tex_to_docx` / `docx_polish` / `docx_ooxml` / `latex_to_omml` / `render_preview` / `provenance stamp`），公约写入 `PLUGIN_CONTRACT.md`。
   - `report-cn` / `sci-compute` / `changelog` 的 `SKILL.md` 升级为完整参数速查表（均严守 `≤ 150` 行），让常见小适配通过传参完成，无需频繁 `export` 改源码。
 - **原因与否决方案**：消除剥离内置插件后做小适配必须导出大脚本改源码的摩擦，以及跨脚本参数命名不统一、文档隐藏已有参数导致 AI 误猜的问题。
+
+## D051 项目级插件默认参数透传与 `awkit brief` 工具/配置索引
+
+- **日期**：2026-12-20 ｜ **状态**：生效
+- **决策**：复用 `.awkit/config.json` 的 `plugins.<id>` 命名空间承载项目级插件工具默认参数，并在 `awkit brief` 中补充紧凑的插件工具调用索引与配置/覆写摘要。
+- **核心约定与边界**：
+  - `awkit run` 执行插件脚本时自动注入 `AWKIT_PLUGIN_ID` 与 `AWKIT_PLUGIN_CONFIG_JSON`（来自 `.awkit/config.json` `plugins.<id>`），与 `awkit lint` 的插件检查器共享同一配置区块，不新增顶层配置键。
+  - 遵循 **CLI 显式参数 > `plugins.<id>` 默认值 > 脚本内置默认值**；首批接入 `report-cn`（`polish_only`/`polish_skip`/`title`/`org`/`date`/`outdir`/`template`/`dpi`/`preview_pages`）与 `sci-compute`（`default_note`），公约同步写入 `PLUGIN_CONTRACT.md` 与对应 `SKILL.md`。
+  - `awkit brief` 展示 `[可用插件工具 (awkit run <plugin> <tool>)]` 紧凑索引，并在插件行内标记已生效的 `config` 键与单文件 `override` 计数（JSON 同步输出 `config_keys` 与 `override_count`）。
+- **原因与否决方案**：避免项目固定参数反复写进 `AGENTS.md` 或被迫 `export` 整份脚本，同时让新会话 AI 在 `brief` 阶段即掌握可用工具与项目定制态，无需一次性读取全部 `SKILL.md`。

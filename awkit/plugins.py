@@ -593,9 +593,12 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     pkg_parent = str(Path(__file__).resolve().parent.parent)
     old_pp = os.environ.get("PYTHONPATH", "")
     new_pp = pkg_parent if not old_pp else f"{pkg_parent}{os.pathsep}{old_pp}"
+    plugin_cfg = common.read_plugin_config(dest_res, plugin_id)
     env = {
         **os.environ,
         "AWKIT_PROJECT_ROOT": str(dest_res),
+        "AWKIT_PLUGIN_ID": plugin_id,
+        "AWKIT_PLUGIN_CONFIG_JSON": json.dumps(plugin_cfg, ensure_ascii=False),
         "PYTHONPATH": new_pp,
     }
     res = subprocess.run([sys.executable, str(script_fp), *extra_args], cwd=str(dest_res), env=env, check=False)

@@ -892,6 +892,17 @@ def _configure_stdio() -> None:
                 pass
 
 
+def _load_plugin_config() -> dict[str, Any]:
+    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description="Word (.docx) OOXML 后处理精修工具")
@@ -929,8 +940,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[docx_polish] {msg}", file=sys.stderr)
         return 2
 
+    pcfg = _load_plugin_config()
+    eff_only = args.only
+    eff_skip = args.skip
+    if eff_only is None and eff_skip is None:
+        eff_only = pcfg.get("polish_only")
+        eff_skip = pcfg.get("polish_skip")
+
     try:
-        steps = resolve_polish_steps(only=args.only, skip=args.skip)
+        steps = resolve_polish_steps(only=eff_only, skip=eff_skip)
     except ValueError as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
@@ -939,7 +957,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     out = args.out or args.input
-    stats = finalize_docx(args.input, out, only=args.only, skip=args.skip)
+    stats = finalize_docx(args.input, out, only=eff_only, skip=eff_skip)
     problems = [] if args.no_audit else audit_ooxml(out)
     if args.json:
         print(

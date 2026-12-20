@@ -43,6 +43,7 @@ awkit run report-cn render_preview -- docs/out.docx --pages 1-3,10 --dpi 150
 ## 4. 自动化质检与项目级定制
 - 按交付物类型运行自动化红线与术语自检：`awkit lint --tex docs/main.tex` | `--md docs/draft.md` | `--docx docs/out.docx` | `--pptx docs/slides.pptx`。
 - **参数与单文件覆写定制**：
+  - 项目级默认参数可在 `.awkit/config.json` 的 `plugins.report-cn` 中配置（`awkit run` 自动透传，CLI 显式参数优先）：支持 `polish_only` / `polish_skip`、`title` / `org` / `date`、`outdir` / `template`、`dpi` / `preview_pages`；
   - 词表与阈值优先在 `.awkit/config.json` 配置 `options.markdown`（`banned_terms` / `allowed_terms` / `extra_banned_file`）；
   - 若需项目级微调词表或任意脚本（如 `docx_template.py`），运行 `awkit plugin show report-cn --list` 查看文件列表后，用 `awkit plugin export report-cn <rel_file>` 导出单文件至 `.awkit/plugins/report-cn/` 覆写。
 

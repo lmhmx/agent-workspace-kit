@@ -104,7 +104,8 @@
    - `awkit lint` 自动扫描活跃插件 `checks/check_*.py`（优先加载 `.awkit/plugins/<id>/` 中的单文件覆写）。
 2. **`tools`**（动态工具索引与统一 CLI 接口公约）
    - 对象数组，每项包含 `scenario`、`script`（插件内存在的文件相对路径）、`summary`、`usage`。
-   - 运行 `awkit run --list [--json]`（或 `awkit brief`）时动态聚合展示，并通过 `awkit run <plugin> <tool> -- [args...]` 统一调度（注入 `AWKIT_PROJECT_ROOT` 与 `PYTHONPATH`，优先解析单文件覆写）。
+   - 运行 `awkit run --list [--json]`（或 `awkit brief`）时动态聚合展示，并通过 `awkit run <plugin> <tool> -- [args...]` 统一调度（注入 `AWKIT_PROJECT_ROOT`、`AWKIT_PLUGIN_ID`、`AWKIT_PLUGIN_CONFIG_JSON` 与 `PYTHONPATH`，优先解析单文件覆写）。
+   - **项目级插件默认参数（`.awkit/config.json` `plugins.<id>`）**：`awkit run` 自动读取当前项目 `.awkit/config.json` 中 `plugins.<id>` 字典并以 JSON 写入环境变量 `AWKIT_PLUGIN_CONFIG_JSON` 透传给工具脚本（与 `checks` 共享同一配置命名空间）；插件脚本应遵循 **CLI 显式参数 > `plugins.<id>` 默认值 > 脚本内置默认值** 的优先级，使常见项目级小适配无需 `export` 改源码。
    - **插件脚本 CLI 参数公约（推荐遵循）**：
      - 输出路径统一支持 `-o / --out`（目录输出支持 `-o / --outdir`），覆盖确认统一 `--overwrite`，预演/只读统一 `--dry-run` / `--check`，结构化输出按需支持 `--json`；
      - 包含多步骤处理的复杂脚本（如 `docx_polish`）应将步骤具名模块化并提供 `--only` / `--skip` / `--list-steps`，使常见项目级小适配通过传参完成而无需 `export` 改源码；

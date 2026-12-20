@@ -323,8 +323,25 @@ def inspect_path(
     return records
 
 
+def _load_plugin_config() -> dict[str, Any]:
+    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def _cmd_stamp(args: argparse.Namespace) -> int:
     try:
+        pcfg = _load_plugin_config()
+        eff_note = args.note
+        if eff_note is None:
+            cfg_note = pcfg.get("default_note")
+            if isinstance(cfg_note, str) and cfg_note.strip():
+                eff_note = cfg_note.strip()
         params = _parse_params(args.param)
         meta = stamp_file(
             args.target,
@@ -332,7 +349,7 @@ def _cmd_stamp(args: argparse.Namespace) -> int:
             script=args.script,
             params=params or None,
             inputs=args.inputs,
-            note=args.note,
+            note=eff_note,
         )
     except (FileNotFoundError, ValueError, OSError) as exc:
         if args.json:

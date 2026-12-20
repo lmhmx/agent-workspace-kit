@@ -577,13 +577,26 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
 
     kit_ver = _read_local_kit_version(root, agents_path)
     valid_plugins, plugin_errors = discover_active_plugins(root, kit_version=kit_ver)
+    project_cfg = load_config(root / ".awkit" / "config.json")
+    plugins_cfg_map = project_cfg.get("plugins") if isinstance(project_cfg.get("plugins"), dict) else {}
     plugins_summary: list[dict[str, Any]] = []
-    for pid, (_, pdata, source) in sorted(valid_plugins.items()):
+    for pid, (pdir, pdata, source) in sorted(valid_plugins.items()):
         tool_names = [
             Path(str(t["script"]).strip().replace("\\", "/")).stem
             for t in ((pdata.get("contributions") or {}).get("tools") or [])
             if isinstance(t, dict) and t.get("script")
         ]
+        pcfg = plugins_cfg_map.get(pid)
+        config_keys = sorted(str(k) for k in pcfg.keys()) if isinstance(pcfg, dict) else []
+        ov_count = 0
+        if source == "builtin":
+            ov_dir = root / ".awkit" / "plugins" / pid
+            if ov_dir.is_dir() and ov_dir.resolve() != pdir.resolve() and not (ov_dir / "plugin.json").is_file():
+                ov_count = sum(
+                    1
+                    for fp in ov_dir.rglob("*")
+                    if fp.is_file() and "__pycache__" not in fp.parts and fp.suffix.lower() not in (".pyc", ".pyo")
+                )
         plugins_summary.append(
             {
                 "id": pid,
@@ -591,6 +604,8 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
                 "version": str(pdata.get("version", "")),
                 "source": source,
                 "tools": tool_names,
+                "config_keys": config_keys,
+                "override_count": ov_count,
                 "when": str((pdata.get("activation") or {}).get("when", "")),
                 "show_cmd": f"awkit plugin show {pid}",
             }
@@ -644,12 +659,23 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     if plugins_summary:
         for p in plugins_summary:
             src_tag = f"[{p['source']}] " if p["source"] == "local" else ""
-            tools_tag = f" (tools: {', '.join(p['tools'])})" if p.get("tools") else ""
-            print(f"  - {src_tag}{p['id']}{tools_tag}: {p['when']} -> {p['show_cmd']}")
+            meta_bits: list[str] = []
+            if p.get("config_keys"):
+                meta_bits.append(f"config: {', '.join(p['config_keys'])}")
+            if p.get("override_count"):
+                meta_bits.append(f"override: {p['override_count']}")
+            meta_tag = f" ({'; '.join(meta_bits)})" if meta_bits else ""
+            print(f"  - {src_tag}{p['id']}{meta_tag}: {p['when']} -> {p['show_cmd']}")
     elif not plugin_errors:
         print("  - （无；可按需运行 awkit plugin add <id> 或放入 .awkit/plugins/<id>/）")
     for pname, errs in sorted(plugin_errors.items()):
         print(f"  [WARN] 插件 {pname} 校验失败: {'; '.join(errs)}")
+
+    tool_plugins = [p for p in plugins_summary if p.get("tools")]
+    if tool_plugins:
+        print("[可用插件工具 (awkit run <plugin> <tool>)]")
+        for p in tool_plugins:
+            print(f"  - {p['id']}: {', '.join(p['tools'])}")
 
     if optional_skills:
         print(f"[已导出本地技能存根 ({len(optional_skills)})]")

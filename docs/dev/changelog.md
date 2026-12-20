@@ -40,6 +40,7 @@
 - [M][#arch][#tools][refine] 2026-12-19 18:23 · Gemini · 精简合并 awkit 为 10 项核心命令并接入按需 docs/dev/issues.md 问题与排障台账（refs: D044）
 - [M][#rules][#tools][feat] 2026-12-19 20:08 · Gemini · 新增 sci-compute 轻量结果溯源工具 provenance.py 及 agent-hooks 的 reference/ 只读与 releases/ 只增不改护栏（refs: D046）
 - [M][#arch][#tools][refine] 2026-12-20 00:53 · Gemini · 精简人机协同：移除 AGENTS.local.md 与 issues.md，统一 @HUMAN，新增 run --verify 分别验证（refs: D048）
+- [M][#arch][#tools][feat] 2026-12-20 14:33 · Gemini · 支持 .awkit/config.json plugins.<id> 项目级插件默认参数透传，并在 awkit brief 增补可用插件工具索引与配置/覆写摘要（D051）
 
 ## 近期常规变更（[C]，最近 15 条）
 
@@ -59,4 +60,4 @@
 - [C][#arch][#rules][refine] 2026-12-12 22:23 · Antigravity · 取消插件自动改写 .gitignore，收敛为统一人类维护模板（忽略 deliverables 与通用缓存，保护 reference/handover）（refs: D025）
 - [C][#tools][#tests][fix] 2026-12-12 21:55 · Antigravity · 加固护栏词法解析、插件容错回滚、OOXML/OMML 命名空间、文档质检与日志锁边界（refs: D024）
 
-> 统计：总计 79 条（M=34, C=45）。
+> 统计：总计 80 条（M=35, C=45）。

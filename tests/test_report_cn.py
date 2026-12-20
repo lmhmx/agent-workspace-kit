@@ -1101,6 +1101,75 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(st_json["ok"])
             self.assertEqual(st_json["_meta"]["note"], "模块化测试")
 
+            # 6) .awkit/config.json plugins.<id> 项目级默认参数透传与 CLI 覆写优先 + brief 工具索引
+            cfg_path = dest / ".awkit" / "config.json"
+            cfg_obj = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            cfg_obj["plugins"] = {
+                "report-cn": {
+                    "polish_skip": ["table", "page"],
+                    "title": "项目默认报告标题",
+                    "org": "项目默认单位",
+                },
+                "sci-compute": {
+                    "default_note": "项目默认备注",
+                },
+            }
+            cfg_path.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            # 6a) docx_polish 未传 --skip 时自动应用 config.json 的 polish_skip
+            pol_cfg_out = dest / ".awkit" / "tmp" / "polished_cfg.docx"
+            pol_cfg = _awkit(
+                ["run", "report-cn", "docx_polish", "--", str(tpl_out), "-o", str(pol_cfg_out), "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(pol_cfg.returncode, 0, msg=pol_cfg.stdout + pol_cfg.stderr)
+            pol_cfg_json = json.loads(pol_cfg.stdout)
+            self.assertNotIn("table", pol_cfg_json["steps"])
+            self.assertNotIn("page", pol_cfg_json["steps"])
+            self.assertIn("zwsp", pol_cfg_json["steps"])
+
+            # 6b) 显式传 --only 时覆盖 config.json 的 polish_skip
+            pol_cli = _awkit(
+                ["run", "report-cn", "docx_polish", "--", str(tpl_out), "-o", str(pol_cfg_out), "--only", "table", "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(pol_cli.returncode, 0, msg=pol_cli.stdout + pol_cli.stderr)
+            self.assertEqual(json.loads(pol_cli.stdout)["steps"], ["table"])
+
+            # 6c) docx_template 自动应用 config.json 的 title/org
+            tpl_cfg_out = dest / ".awkit" / "tmp" / "style_cfg.docx"
+            tpl_cfg = _awkit(
+                ["run", "report-cn", "docx_template", "--", "-o", str(tpl_cfg_out), "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(tpl_cfg.returncode, 0, msg=tpl_cfg.stdout + tpl_cfg.stderr)
+            with zipfile.ZipFile(tpl_cfg_out, "r") as zf:
+                doc_xml = zf.read("word/document.xml").decode("utf-8")
+            self.assertIn("项目默认报告标题", doc_xml)
+            self.assertIn("项目默认单位", doc_xml)
+
+            # 6d) provenance stamp 未传 --note 时应用 default_note，显式 --note 覆盖
+            st_cfg = _awkit(
+                ["run", "sci-compute", "provenance", "--", "stamp", str(res_fp), "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(st_cfg.returncode, 0, msg=st_cfg.stdout + st_cfg.stderr)
+            self.assertEqual(json.loads(st_cfg.stdout)["_meta"]["note"], "项目默认备注")
+
+            # 6e) awkit brief 文本与 JSON 均展示工具索引及 config_keys
+            brief_txt = _awkit(["brief", "--dest", str(dest)], cwd=dest)
+            self.assertEqual(brief_txt.returncode, 0, msg=brief_txt.stdout + brief_txt.stderr)
+            self.assertIn("[可用插件工具 (awkit run <plugin> <tool>)]", brief_txt.stdout)
+            self.assertIn("report-cn: ", brief_txt.stdout)
+            self.assertIn("config: org, polish_skip, title", brief_txt.stdout)
+
+            brief_js = _awkit(["brief", "--dest", str(dest), "--json"], cwd=dest)
+            self.assertEqual(brief_js.returncode, 0, msg=brief_js.stdout + brief_js.stderr)
+            brief_data = json.loads(brief_js.stdout)
+            rc_entry = next(p for p in brief_data["plugins"] if p["id"] == "report-cn")
+            self.assertEqual(rc_entry["config_keys"], ["org", "polish_skip", "title"])
+            self.assertIn("docx_polish", rc_entry["tools"])
+
 
 if __name__ == "__main__":
     unittest.main()
