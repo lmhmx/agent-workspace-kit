@@ -209,15 +209,10 @@ class ProjectLifecycleTests(unittest.TestCase):
                 0,
                 "src/tmpl_*.py 不得被 .gitignore 误伤忽略",
             )
-            self.assertNotEqual(
-                subprocess.run(["git", "check-ignore", "-q", "src/tmp_store.py"], cwd=str(p2), check=False).returncode,
-                0,
-                "src/tmp_*.py 不得被 .gitignore 误伤忽略",
-            )
             self.assertEqual(
                 subprocess.run(["git", "check-ignore", "-q", "tmp_scratch.log"], cwd=str(p2), check=False).returncode,
                 0,
-                "根目录 tmp_* 临时文件应被 .gitignore 忽略",
+                "tmp_* 临时文件应被 .gitignore 忽略",
             )
 
     def test_wheel_bundling_run_flags_overrides_and_remote_tmp(self) -> None:

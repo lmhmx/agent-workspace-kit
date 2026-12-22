@@ -1,6 +1,6 @@
 # agent-workspace-kit（自解释项目模板与轻量 AI 辅助工具箱）
 
-面向人机协同的极简项目模板（不依赖任何外部工具即可独立运行）与纯 Python 3.11+ 零依赖辅助工具箱 `awkit`（`init` / `brief` / `lint` / `plugin` / `docker` / `run`）。
+面向单人开发者与 AI 协同的极简项目模板（不依赖任何外部工具即可独立运行）与纯 Python 3.11+ 零依赖辅助工具箱 `awkit`（`init` / `brief` / `lint` / `plugin` / `docker` / `run`）。
 
 > **核心定位**：
 > - **模板独立自洽**：派生出的项目只是一套清晰的 Markdown 约定与可选 `.docker/` 编排，不用 `awkit` 也能由人或 AI 顺畅开发。
