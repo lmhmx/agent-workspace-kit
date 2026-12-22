@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.2.0` 基线）**：直接查阅 **`D036`–`D050`**（10 命令正交 `awkit` CLI 与 `/opt/awkit` 离线预装、`Part A` 置顶 + `Part B` 受管、`.awkit/` 极简配置 + `docs/dev/` 标准化 `decisions.md`/`tasks/`、统一 `@HUMAN` 与 `@HUMAN[to be reviewed]` 两态流转、`awkit run --verify` 按模块/改动路径分别验证、混合模式插件模块化/参数公约 + 扁平 `.docker/` 单容器 `box`、`reference/` 只读与 `releases/` 只增不改、`sci-compute` 轻量结果溯源）；`D001`–`D035` 为早期演进史。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D054`**（6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、全项目 `@HUMAN` 扫描、`reference/` 只读与 `releases/` 只增不改检查、`.gitattributes` 跨平台换行统一）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -339,3 +339,13 @@
   - 新增 `awkit docker init` 子命令，支持任何已有项目随时按需生成 `.docker/`（保护已有 `.docker/` 防误覆写，传 `--force` 时保留 `.docker/.env` 用户私有配置）并自动同步已启用插件的 `BASE_IMAGE`、字体卷与依赖清单。
   - 移除 `--no-docker` 遗留开关（按 D036 原则不保留冗余兼容参数），并净化 `template/README.md` 与 `template/AGENTS.md` 中的默认 `.docker/` 引用。
 - **原因与否决方案**：不强制不使用 Docker 的项目携带 `.docker/` 文件与说明，同时保留一键启用容器化与多插件协同的完整能力。
+
+## D054 方向 A 模板打磨与 `brief`/`lint` 缺陷修复
+
+- **日期**：2026-12-22 ｜ **状态**：生效
+- **决策**：面向个人与小团队科研、工程攻关及技术交付场景打磨 `template/` 与 `awkit` 核心链路，修复全项目 `@HUMAN` 扫描与初始化 `decisions.md` 覆盖缺陷。
+- **核心约定与边界**：
+  - 模板新增 `.gitattributes` 统一 LF/二进制规则，精简 `.gitignore`（移除 `*.new`、收窄 `/tmp_*`）；`AGENTS.md`/`README.md` 补齐 `tests/` 归属、复杂改动先对齐方案、`A3` 节制更新、`.env.example` 与多人 `@HUMAN` 署名提示。
+  - `creator.py` 初始化 `decisions.md` 改为保留模板头追加 `D001`；`lint.py` 改为全项目扫描 `@HUMAN`（优先未处理待办、跳 `AGENTS.md`/HTML 注释、报告截断计数）并通用化交接提醒。
+  - `check_governance.py` 增加 `reference/` 只读与 `releases/` 只增不改的 Git 工作区轻量只读检查。
+- **原因与否决方案**：暂不引入多人大型团队分支/分文件 ADR 仪式税，优先补齐跨平台、测试落位与防误改底线。

@@ -76,14 +76,18 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
             root_files = {p.name for p in dest.iterdir() if p.is_file()}
-            self.assertEqual(root_files, {".gitignore", "AGENTS.md", "README.md"})
+            self.assertEqual(root_files, {".gitattributes", ".gitignore", "AGENTS.md", "README.md"})
             self.assertFalse((dest / "ai_src").exists())
             self.assertFalse((dest / "ai_docs").exists())
             self.assertFalse((dest / ".docker").exists())
             self.assertFalse((dest / ".agents").exists())
             self.assertFalse((dest / ".awkit" / "manifest.json").exists())
             self.assertTrue((dest / ".awkit" / "config.json").is_file())
-            self.assertTrue((dest / "docs" / "dev" / "decisions.md").is_file())
+            decisions_p = dest / "docs" / "dev" / "decisions.md"
+            self.assertTrue(decisions_p.is_file())
+            decisions_txt = decisions_p.read_text(encoding="utf-8")
+            for marker in ("状态取值", "单条 ≤ 15 行", "当前生效速查", "<!-- 标准格式与示例", "## D001 初始化项目骨架"):
+                self.assertIn(marker, decisions_txt)
 
             for fp in dest.rglob("*"):
                 if fp.is_file() and "__pycache__" not in fp.parts:
@@ -205,10 +209,15 @@ class ProjectLifecycleTests(unittest.TestCase):
                 0,
                 "src/tmpl_*.py 不得被 .gitignore 误伤忽略",
             )
+            self.assertNotEqual(
+                subprocess.run(["git", "check-ignore", "-q", "src/tmp_store.py"], cwd=str(p2), check=False).returncode,
+                0,
+                "src/tmp_*.py 不得被 .gitignore 误伤忽略",
+            )
             self.assertEqual(
                 subprocess.run(["git", "check-ignore", "-q", "tmp_scratch.log"], cwd=str(p2), check=False).returncode,
                 0,
-                "tmp_* 临时文件应被 .gitignore 忽略",
+                "根目录 tmp_* 临时文件应被 .gitignore 忽略",
             )
 
     def test_wheel_bundling_run_flags_overrides_and_remote_tmp(self) -> None:
@@ -229,6 +238,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertIn("awkit/docker_base/project_template/compose.yml", names)
             self.assertIn("awkit/docker_base/project_template/Dockerfile", names)
             self.assertFalse(any(n.startswith("awkit/_bundled/template/.docker/") for n in names))
+            self.assertIn("awkit/_bundled/template/.gitattributes", names)
             self.assertIn("awkit/_bundled/template/AGENTS.md", names)
             self.assertIn("awkit/_bundled/plugins/report-cn/plugin.json", names)
             self.assertTrue(any(n.endswith(".dist-info/METADATA") for n in names))

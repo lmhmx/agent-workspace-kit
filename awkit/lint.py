@@ -443,7 +443,27 @@ def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
     return items
 
 
-_HUMAN_NOTE_SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules", ".awkit", "dist", "build"}
+_HUMAN_NOTE_SKIP_DIRS = {
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "node_modules",
+    ".awkit",
+    ".docker",
+    ".devcontainer",
+    ".agents",
+    ".github",
+    "dist",
+    "build",
+    "htmlcov",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "reference",
+    "releases",
+    "legacy",
+}
 _HUMAN_NOTE_SKIP_FILES = {"docs/dev/changelog.md", "docs/dev/decisions.md"}
 _HUMAN_NOTE_EXTS = {".md", ".txt", ".py", ".js", ".ts", ".tsx", ".jsx", ".tex", ".yml", ".yaml", ".toml", ".sh", ".ps1", ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".java", ".r", ".m"}
 _HUMAN_REVIEW_RE = re.compile(r"@HUMAN\[\s*to[- ]be[- ]reviewed\s*\]", re.IGNORECASE)
@@ -451,47 +471,51 @@ _HUMAN_TAG_RE = re.compile(r"@HUMAN\b")
 _MD_CHECKED_ITEM_RE = re.compile(r"^\s*[-*+]\s+\[[xX]\]\s+")
 
 
-def _collect_brief_human_notes(root: Path, limit: int = 15) -> list[dict[str, Any]]:
-    """扫描 README.md、src/ 与 docs/ 中带 @HUMAN / @HUMAN[to be reviewed] 的人类介入批注。"""
+def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """全项目扫描带 @HUMAN / @HUMAN[to be reviewed] 的人类介入批注，优先保留未处理待办。"""
     targets: list[Path] = []
-    readme_p = root / "README.md"
-    if readme_p.is_file():
-        targets.append(readme_p)
-    for folder in ("src", "docs"):
-        base = root / folder
-        if not base.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in _HUMAN_NOTE_SKIP_DIRS)
-            for fn in sorted(filenames):
-                fp = Path(dirpath) / fn
-                if fp.suffix.lower() in _HUMAN_NOTE_EXTS:
-                    targets.append(fp)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _HUMAN_NOTE_SKIP_DIRS and not d.endswith(".egg-info")
+        )
+        for fn in sorted(filenames):
+            if fn == "AGENTS.md":
+                continue
+            fp = Path(dirpath) / fn
+            if fp.suffix.lower() in _HUMAN_NOTE_EXTS:
+                targets.append(fp)
 
-    hits: list[dict[str, Any]] = []
+    open_hits: list[dict[str, Any]] = []
+    review_hits: list[dict[str, Any]] = []
     for fp in targets:
-        if len(hits) >= limit:
-            break
         try:
             rel = fp.relative_to(root).as_posix()
             if rel in _HUMAN_NOTE_SKIP_FILES or fp.stat().st_size > 262144:
                 continue
-            raw_lines = fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+            raw_text = fp.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
         is_md = fp.suffix.lower() == ".md"
+        if is_md:
+            # 保留换行数以确保行号准确
+            raw_text = re.sub(
+                r"<!--[\s\S]*?-->",
+                lambda m: "\n" * m.group(0).count("\n"),
+                raw_text,
+            )
+        raw_lines = raw_text.splitlines()
         in_fence = False
         for lineno, line in enumerate(raw_lines, 1):
             stripped = line.strip()
-            if stripped.startswith("```"):
+            if is_md and stripped.startswith("```"):
                 in_fence = not in_fence
                 continue
             if in_fence:
                 continue
             if is_md and _MD_CHECKED_ITEM_RE.match(line):
                 continue
-            # 跳过反引号内的语法说明（如 `@HUMAN`）
-            no_code = re.sub(r"`[^`]*`", "", line)
+            # Markdown 跳过任意反引号内文本；代码文件仅跳过 `@HUMAN...` 语法说明
+            no_code = re.sub(r"`[^`]*`", "", line) if is_md else re.sub(r"`@HUMAN[^`]*`", "", line)
             if _HUMAN_REVIEW_RE.search(no_code):
                 status = "to_be_reviewed"
             elif _HUMAN_TAG_RE.search(no_code):
@@ -499,10 +523,21 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> list[dict[str, An
             else:
                 continue
             snippet = stripped[:100] + ("…" if len(stripped) > 100 else "")
-            hits.append({"file": rel, "line": lineno, "text": snippet, "status": status})
-            if len(hits) >= limit:
-                break
-    return hits
+            item = {"file": rel, "line": lineno, "text": snippet, "status": status}
+            if status == "open":
+                open_hits.append(item)
+            else:
+                review_hits.append(item)
+
+    combined = open_hits + review_hits
+    hits = combined[:limit]
+    truncated = max(0, len(combined) - len(hits))
+    meta = {
+        "open": len(open_hits),
+        "to_be_reviewed": len(review_hits),
+        "truncated": truncated,
+    }
+    return hits, meta
 
 
 def _collect_brief_verify(root: Path) -> tuple[list[dict[str, Any]], str | None]:
@@ -527,13 +562,14 @@ def _collect_optional_skills(root: Path) -> list[str]:
 def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     if not dirty_paths:
         return False
+    meta_files = {"README.md", "AGENTS.md", ".gitignore", ".gitattributes"}
+    meta_prefixes = (".awkit/", "docs/dev/", ".docker/", ".devcontainer/", ".agents/")
     has_work = any(
-        p.startswith(("src/", "awkit/", "plugins/", "template/"))
-        or (p.startswith("docs/") and not p.startswith("docs/dev/"))
+        p not in meta_files and not p.startswith(meta_prefixes)
         for p in dirty_paths
     )
     has_handoff = any(
-        p in ("README.md", "AGENTS.md")
+        p in ("README.md", "AGENTS.md") or p.startswith("docs/dev/tasks/")
         for p in dirty_paths
     )
     return has_work and not has_handoff
@@ -577,7 +613,7 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
 
     git_info = _collect_brief_git(root)
     tasks = _collect_brief_tasks(root)
-    human_notes = _collect_brief_human_notes(root)
+    human_notes, human_notes_meta = _collect_brief_human_notes(root)
     verify_items, verify_error = _collect_brief_verify(root)
     completed_tasks = [tt["file"] for tt in tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
@@ -589,6 +625,11 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         "root": str(root),
         "readme_status": readme_status,
         "human_notes": human_notes,
+        "human_notes_truncated": human_notes_meta["truncated"],
+        "human_notes_total": {
+            "open": human_notes_meta["open"],
+            "to_be_reviewed": human_notes_meta["to_be_reviewed"],
+        },
         "verify": verify_items,
         "verify_error": verify_error,
         "plugins": plugins_summary,
@@ -654,6 +695,11 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
             print(f"[待人类验收 @HUMAN[to be reviewed] ({len(review_notes)})]")
             for hn in review_notes:
                 print(f"  - {hn['file']}:L{hn['line']} -> {hn['text']}")
+        if human_notes_meta["truncated"] > 0:
+            print(
+                f"  [提示] @HUMAN 批注已截断显示（省略 {human_notes_meta['truncated']} 条；"
+                f"总计待办={human_notes_meta['open']}, 待验收={human_notes_meta['to_be_reviewed']}）"
+            )
 
     if verify_items:
         vnames = ", ".join(v["name"] for v in verify_items)

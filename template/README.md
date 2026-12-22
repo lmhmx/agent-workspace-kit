@@ -29,7 +29,7 @@
 - **运行与验证**：`python src/<script>.py`（按项目实际补充测试与构建命令）
 
 ## 目录结构与协作速查
-- `src/`：正式源码（按需可建 `data/`、`results/` 存放持久实验数据与计算基准结果，`reference/` 存放只读外部资料，`releases/` 存放对外定稿冻结归档）
+- `src/`：正式源码（按需可建 `tests/` 存放测试、`data/` 与 `results/` 存放持久实验数据与计算基准结果，`reference/` 存放只读外部资料，`releases/` 存放对外定稿冻结归档）
 - `docs/`：正式文档（报告、开发文档、说明文档；`docs/dev/` 存放关键决策 `decisions.md`、长期开发规范及按需阶段任务 `tasks/`）
 - `AGENTS.md`：AI 协作规范与本项目操作约定
 - `.awkit/`：可选工具配置（`config.json` 与不入库的 `tmp/`；自定义插件或单文件覆写按需存于 `.awkit/plugins/`，不依赖 `awkit` 也可直接开发）
@@ -40,7 +40,7 @@
 | 项目长期规则与人工红线（AI 禁删改） | `AGENTS.md` `A1`（行首加 `- @HUMAN`） |
 | 已拍板架构决策、核心约定与关键否决方案 | `docs/dev/decisions.md`（建议单条 ≤ 15 行，带简短标题与状态） |
 | 复杂阶段任务拆解或并行分支进展（做完即删） | `docs/dev/tasks/<slug>.md`（删前将长期约定沉淀至 `decisions.md`） |
-| 代码或文档中的临时批注与修改指令 | 就地写 `@HUMAN: ...`（AI 改完后标为 `@HUMAN[to be reviewed]` 待人类验收删除） |
+| 代码或文档中的临时批注与修改指令 | 就地写 `@HUMAN: ...`（多人可附署名如 `@HUMAN(alice)`；AI 改完后标为 `@HUMAN[to be reviewed]` 待人类验收删除） |
 
 ---
 > **AI 协作与可选提速**：AI 协作规范见 [AGENTS.md](AGENTS.md)。本项目不强依赖任何外部工具即可直接由人或 AI 维护；若当前环境已安装 `awkit`，可使用 `awkit brief` / `awkit run --verify --changed` / `awkit lint` / `awkit run --list` 辅助提速。

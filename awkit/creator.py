@@ -58,7 +58,7 @@ from .plugins import (
 )
 
 TEXT_EXTS = {".md", ".yml", ".yaml", ".py", ".json", ".txt"}
-SPECIAL_TEXT_NAMES = {".gitignore", ".dockerignore", "Dockerfile", "Dockerfile.dockerignore"}
+SPECIAL_TEXT_NAMES = {".gitignore", ".gitattributes", ".dockerignore", "Dockerfile", "Dockerfile.dockerignore"}
 BJ_TZ = get_tz()
 
 
@@ -411,16 +411,24 @@ def _write_initial_decisions(
             f"基于模板 v{ctx.tpl_version}（本机无容器模式，插件：{plugins_desc}）初始化 `{ctx.name}`，"
             f"采用独立虚拟环境与 `AGENTS.md` + `docs/dev/` 协作体系{archive_note}。"
         )
-    decisions_txt = (
-        "# 关键决策记录\n\n"
-        "> 建议追加式记录关键决策与否决方案，编号 `D001` 起。\n\n"
+    decisions_file = ctx.dest_resolved / DECISIONS_REL
+    decisions_file.parent.mkdir(parents=True, exist_ok=True)
+    d001_entry = (
         "## D001 初始化项目骨架\n\n"
         f"- **日期**：{ctx.today} ｜ **状态**：生效\n"
         f"- **决策**：{d001_decision}\n"
         "- **原因**：隔离运行环境、固化依赖并保障人机协作与插件工具扩展一致性。\n"
     )
-    decisions_file = ctx.dest_resolved / DECISIONS_REL
-    decisions_file.parent.mkdir(parents=True, exist_ok=True)
+    if decisions_file.is_file():
+        existing_txt = decisions_file.read_text(encoding="utf-8-sig").rstrip()
+        decisions_txt = f"{existing_txt}\n\n{d001_entry}"
+    else:
+        decisions_txt = (
+            "# 关键决策记录（ADR）\n\n"
+            "> 追加式记录，编号 `D001` 起，单条 ≤ 15 行；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。\n"
+            "> **当前生效速查**（条目较多时维护）：暂无。\n\n"
+            f"{d001_entry}"
+        )
     decisions_file.write_text(decisions_txt, encoding="utf-8", newline="\n")
 
 

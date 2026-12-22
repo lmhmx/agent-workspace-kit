@@ -41,7 +41,7 @@ awkit docker init --dest ./my_proj
 my_proj/
 ├── README.md           # 项目概况、当前进展、未来规划与当前任务（人 & AI 共读）
 ├── AGENTS.md           # AI 协作规范（Part A 本项目规范 + Part B 通用约定）
-├── .gitignore          # 人类维护的 git 规则
+├── .gitignore          # 人类维护的 git 规则（含 .gitattributes 跨平台换行约定）
 ├── .docker/            # 可选容器编排（默认不生成；通过 --docker 或 awkit docker init 按需生成）
 ├── .awkit/             # 可选工具配置（config.json 与 gitignored tmp/；plugins/ 按需生成）
 ├── docs/dev/           # decisions.md、长期开发规范与按需阶段任务 tasks/
@@ -72,7 +72,7 @@ my_proj/
 |---|---|
 | `awkit init` | 一次性生成项目骨架（默认纯本机模式；支持 `--plugins`、`--docker`、`--devcontainer`、`--archive-existing`、`--git`） |
 | `awkit brief` | 纯只读开工快照（`README.md`、`@HUMAN` 两态批注、`verify`、`plugins`、Git、容器） |
-| `awkit lint` | 纯只读体检（极简 `.gitignore` 密钥与断链检查 + 已启用插件的按需业务检查） |
+| `awkit lint` | 纯只读体检（极简 `.gitignore` 密钥、断链与 `reference`/`releases` 只读冻结检查 + 已启用插件的按需业务检查） |
 | `awkit plugin` | 插件管理（`list` / `add` / `remove` / `show` / `export` / `deps` / `new` / `validate` / `sync`） |
 | `awkit docker` | 项目容器编排与宿主机共享基础镜像管理（`init` / `build` / `list` / `show`，构建 `base` 时自动离线打包本地 `awkit` 进 `/opt/awkit`） |
 | `awkit run` | 调度插件工具脚本（`awkit run <plugin> <tool>` / `--list`）与分模块业务验证（`awkit run --verify <name> \| --changed`） |

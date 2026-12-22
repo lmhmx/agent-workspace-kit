@@ -33,7 +33,7 @@ Level 3 · 领域编排层（6 项独立小工具命令，彼此解耦）
 Level 2 · 单源运行时与支撑层（禁止依赖 Level 3/4）
   ├── plugin_runtime.py                 # 插件契约校验、冲突检测、混合发现与宿主同步单源
   ├── verify.py                         # 按模块/按 Git 改动路径分别执行的业务验证调度器
-  └── lint_checks/                      # LintContext 与极简 check_governance.py（密钥+断链）
+  └── lint_checks/                      # LintContext 与极简 check_governance.py（密钥、断链与 reference/releases 保护）
 
 Level 1 · 最底层原语（禁止依赖同包其他模块）
   └── common.py                         # 路径常量、哈希、桥接/配置读写、资源路径与向上寻根
@@ -47,7 +47,7 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 |---|---|---|
 | **项目配置** | `.awkit/config.json` | 声明 `enabled_plugins`、可选 `verify`、质检开关与插件参数 |
 | **混合插件解析** | 内置 `plugins/` + `.awkit/plugins/<id>/` | 本地同名相对路径自动覆写内置单文件；本地目录名须与 `id` 一致且禁止抢注未启用内置 ID |
-| **极简治理边界** | `awkit/lint_checks/check_governance.py` | 仅校验 `.gitignore` 密钥兜底与核心文档相对路径断链，不校验排版格式、字数、日期或哈希 |
+| **极简治理边界** | `awkit/lint_checks/check_governance.py` | 校验 `.gitignore` 密钥兜底、核心文档相对路径断链，以及 `reference/` 只读与 `releases/` 只增不改；不校验排版格式、字数、日期或哈希 |
 | **退出码契约** | 全局 CLI | `0` 成功；`1` 参数/校验/质检/运行失败 |
 
 ---

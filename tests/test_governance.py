@@ -281,6 +281,78 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(lint_data["issues"], [])
             self.assertEqual(lint_data["warnings"], [])
 
+    def test_protected_dirs_and_brief_human_scan_prioritization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "prot_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(dest), "--name", "prot_proj", "--plugins", "none"]).returncode,
+                0,
+            )
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "t@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Tester"], cwd=dest).returncode, 0)
+
+            (dest / "reference").mkdir(parents=True, exist_ok=True)
+            (dest / "releases").mkdir(parents=True, exist_ok=True)
+            (dest / "reference" / "spec.txt").write_text("orig\n# @HUMAN: ignore me\n", encoding="utf-8")
+            (dest / "releases" / "v1.txt").write_text("frozen\n# @HUMAN: ignore me\n", encoding="utf-8")
+            self.assertEqual(_run(["git", "add", "-A"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "init"], cwd=dest).returncode, 0)
+
+            # 1) releases/ 新增未跟踪文件允许通过（0 issues, 0 warnings）；reference/ 新增给软告警（exit 0）
+            (dest / "releases" / "v2.txt").write_text("new batch\n", encoding="utf-8")
+            rel_ok = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(rel_ok["ok"], msg=rel_ok)
+            self.assertEqual(rel_ok["issues"], [])
+            self.assertEqual(rel_ok["warnings"], [])
+
+            (dest / "reference" / "new_ref.txt").write_text("new ref\n", encoding="utf-8")
+            ref_warn_res = _awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"])
+            self.assertEqual(ref_warn_res.returncode, 0, msg=ref_warn_res.stdout + ref_warn_res.stderr)
+            ref_warn = json.loads(ref_warn_res.stdout)
+            self.assertTrue(ref_warn["ok"])
+            self.assertTrue(any("reference/" in w for w in ref_warn["warnings"]), msg=ref_warn)
+            (dest / "reference" / "new_ref.txt").unlink()
+            (dest / "releases" / "v2.txt").unlink()
+
+            # 2) 修改已提交的 releases/ 或 reference/ 文件均阻断（exit 1）
+            (dest / "releases" / "v1.txt").write_text("tampered\n", encoding="utf-8")
+            rel_bad = _awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"])
+            self.assertEqual(rel_bad.returncode, 1)
+            self.assertTrue(any("releases/" in i for i in json.loads(rel_bad.stdout)["issues"]))
+            self.assertEqual(_run(["git", "checkout", "--", "releases/v1.txt"], cwd=dest).returncode, 0)
+
+            (dest / "reference" / "spec.txt").unlink()
+            ref_bad = _awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"])
+            self.assertEqual(ref_bad.returncode, 1)
+            self.assertTrue(any("reference/" in i for i in json.loads(ref_bad.stdout)["issues"]))
+            self.assertEqual(_run(["git", "checkout", "--", "reference/spec.txt"], cwd=dest).returncode, 0)
+
+            # 3) brief 全项目 @HUMAN 扫描：覆盖 tests/、跳过 AGENTS.md 与 reference/releases、优先 open 并报告截断
+            (dest / "tests").mkdir(parents=True, exist_ok=True)
+            review_lines = "\n".join(f"# @HUMAN[to be reviewed]: item {i}" for i in range(16))
+            (dest / "tests" / "test_app.py").write_text(
+                review_lines + "\n# @HUMAN(alice): 确认边界输入\n",
+                encoding="utf-8",
+            )
+            brief_j = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(brief_j["handoff_reminder"])
+            self.assertEqual(brief_j["human_notes_total"], {"open": 1, "to_be_reviewed": 16})
+            self.assertEqual(brief_j["human_notes_truncated"], 2)
+            self.assertEqual(len(brief_j["human_notes"]), 15)
+            self.assertEqual(brief_j["human_notes"][0]["file"], "tests/test_app.py")
+            self.assertEqual(brief_j["human_notes"][0]["status"], "open")
+            self.assertFalse(any(h["file"].startswith(("reference/", "releases/")) or h["file"] == "AGENTS.md" for h in brief_j["human_notes"]))
+
+            brief_txt = _awkit(["brief", "--dest", str(dest)]).stdout
+            self.assertIn("已截断显示", brief_txt)
+
+            # 4) 更新 docs/dev/tasks/ 后 handoff_reminder 清除
+            (dest / "docs" / "dev" / "tasks").mkdir(parents=True, exist_ok=True)
+            (dest / "docs" / "dev" / "tasks" / "feat.md").write_text("# Feat\n- [ ] wip\n", encoding="utf-8")
+            brief_j2 = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
+            self.assertFalse(brief_j2["handoff_reminder"])
+
 
 if __name__ == "__main__":
     unittest.main()

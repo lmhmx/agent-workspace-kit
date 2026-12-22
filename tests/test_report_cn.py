@@ -55,9 +55,9 @@ class ReportCnTests(unittest.TestCase):
                 self.assertFalse(PLACEHOLDER_RE.search(txt), f"存在未替换占位符或插槽: {fp}")
 
             tpl_ver, series = _tpl_version_and_series()
-            # 干净的 3 文件项目根目录 + 底座 Dockerfile 通过 ARG BASE_IMAGE 动态继承 + .docker/compose.yml 自动切换 box 底座镜像与字体卷
+            # 干净的 4 文件项目根目录 + 底座 Dockerfile 通过 ARG BASE_IMAGE 动态继承 + .docker/compose.yml 自动切换 box 底座镜像与字体卷
             root_files = {p.name for p in dest.iterdir() if p.is_file()}
-            self.assertEqual(root_files, {".gitignore", "AGENTS.md", "README.md"}, f"派生项目根目录存在多余文件: {root_files}")
+            self.assertEqual(root_files, {".gitattributes", ".gitignore", "AGENTS.md", "README.md"}, f"派生项目根目录存在多余文件: {root_files}")
             self.assertFalse((dest / "compose.yml").exists())
             self.assertFalse((dest / ".env").exists())
             proj_df = (dest / ".docker" / "Dockerfile").read_text(encoding="utf-8")

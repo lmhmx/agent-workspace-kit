@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""极简治理检查（L2）：仅校验 .gitignore 密钥兜底与核心文档相对路径断链，不检查排版格式、字数或哈希。"""
+"""极简治理检查（L2）：校验 .gitignore 密钥兜底、核心文档相对路径断链，以及 reference/ 只读与 releases/ 只增不改保护。"""
 from __future__ import annotations
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from awkit.lint_checks import LintContext
 
 NAME = "governance"
-DESCRIPTION = "检查 .gitignore 敏感密钥兜底忽略规则与核心文档相对链接断链"
+DESCRIPTION = "检查 .gitignore 敏感密钥兜底、核心文档断链及 reference/releases 只读冻结保护"
 
 _LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
 
@@ -74,6 +75,67 @@ def _check_doc_links(root: Path) -> list[str]:
     return [f"核心文档相对链接断链 {len(broken)} 处: {broken[:5]}"] if broken else []
 
 
+def _parse_porcelain_entry(line: str) -> tuple[str, str, str]:
+    x = line[0]
+    y = line[1]
+    raw = line[3:].strip()
+    if " -> " in raw:
+        raw = raw.split(" -> ")[-1].strip()
+    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1]
+    return x, y, raw.replace("\\", "/")
+
+
+def _check_protected_dirs(root: Path) -> tuple[list[str], list[str]]:
+    if not (root / "reference").exists() and not (root / "releases").exists():
+        return [], []
+    try:
+        res = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall", "--", "reference", "releases"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return [], []
+    if res.returncode != 0:
+        return [], []
+
+    ref_bad: list[str] = []
+    ref_new: list[str] = []
+    rel_bad: list[str] = []
+    for line in res.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        x, y, rel = _parse_porcelain_entry(line)
+        xy = f"{x}{y}"
+        is_modified = (x in "MDRT") or (y in "MDRT")
+        is_new = xy == "??" or x == "A"
+        if rel == "reference" or rel.startswith("reference/"):
+            if is_modified:
+                ref_bad.append(rel)
+            elif is_new:
+                ref_new.append(rel)
+        elif rel == "releases" or rel.startswith("releases/"):
+            if is_modified:
+                rel_bad.append(rel)
+
+    issues: list[str] = []
+    warnings: list[str] = []
+    if ref_bad:
+        issues.append(f"reference/ 为只读原始资料目录，禁止修改或删除已入库文件: {ref_bad[:5]}")
+    if rel_bad:
+        issues.append(f"releases/ 为对外定稿冻结目录（仅允许追加新批次），禁止改写或删除已有文件: {rel_bad[:5]}")
+    if ref_new:
+        warnings.append(f"reference/ 存在新增未提交文件（若为人类新增原始资料请忽略，AI 严禁写入）: {ref_new[:5]}")
+    return issues, warnings
+
+
 def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     issues = _check_gitignore(ctx.root) + _check_doc_links(ctx.root)
-    return issues, []
+    prot_issues, prot_warnings = _check_protected_dirs(ctx.root)
+    issues.extend(prot_issues)
+    return issues, prot_warnings

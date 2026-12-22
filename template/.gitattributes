@@ -1,0 +1,35 @@
+# 跨平台换行符统一（默认 LF，仅 Windows 批处理用 CRLF，二进制直通）
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+Dockerfile text eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 常见办公文档、图片、压缩包与科研二进制产物
+*.docx binary
+*.pptx binary
+*.xlsx binary
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.zip binary
+*.gz binary
+*.whl binary
+*.npy binary
+*.npz binary
+*.h5 binary
+*.mat binary
+*.parquet binary
+*.pkl binary
