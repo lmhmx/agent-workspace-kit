@@ -74,10 +74,6 @@
     },
     "workspace_seeds": {
       "specs/specification-技术报告写作与自检规范.md": "docs/dev/技术报告写作与自检规范.md"
-    },
-    "log_tags": {
-      "report": "技术报告、论文与排版文档（docs/）",
-      "ppt": "汇报演示文稿与专用图表"
     }
   }
 }

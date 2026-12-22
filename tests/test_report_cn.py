@@ -39,6 +39,7 @@ class ReportCnTests(unittest.TestCase):
                     str(dest),
                     "--name",
                     "doc_proj",
+                    "--docker",
                     "--plugins",
                     "report-cn",
                     "--title",
@@ -69,7 +70,7 @@ class ReportCnTests(unittest.TestCase):
 
             self.assertTrue((dest / ".docker" / ".env").is_file())
             self.assertIn("HOST_FONTS_DIR=", (dest / ".docker" / ".env").read_text(encoding="utf-8"))
-            self.assertTrue((dest / ".awkit" / "manifest.json").is_file())
+            self.assertFalse((dest / ".awkit" / "manifest.json").exists())
 
             plug_root = PLUGINS_DIR / "report-cn"
             for rel in (
@@ -87,9 +88,10 @@ class ReportCnTests(unittest.TestCase):
             ):
                 self.assertTrue((plug_root / rel).is_file(), f"缺少 report-cn 插件文件: {rel}")
 
-            # 零侵入验证：AGENTS.md 不注入插件内容，由 awkit tools 动态汇总
+            # 零侵入验证：AGENTS.md 不注入插件内容，由 awkit run --list 动态汇总
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn(f"> **模板基线** 🔒：`v{tpl_ver}`\n", dest_agents)
+            self.assertIn("# Part A", dest_agents)
+            self.assertIn("# Part B", dest_agents)
             self.assertNotIn("common-ai-", dest_agents)
             self.assertTrue((dest / "docs" / "dev" / "技术报告写作与自检规范.md").is_file())
 
@@ -1023,7 +1025,7 @@ class ReportCnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="kit_modular_cli_") as td:
             root = Path(td)
             dest = root / "proj"
-            r = _awkit(["init", "--dest", str(dest), "--name", "mod_cli", "--no-docker", "--plugins", "report-cn,sci-compute"])
+            r = _awkit(["init", "--dest", str(dest), "--name", "mod_cli", "--plugins", "report-cn,sci-compute"])
             self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
 
             # 1) docx_polish --list-steps --json 与 --only/--skip 校验

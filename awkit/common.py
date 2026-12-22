@@ -35,15 +35,14 @@ def _resolve_kit_roots(pkg_dir: Path | None = None) -> tuple[Path, Path, Path]:
 
 REPO_ROOT, TEMPLATE_DIR, PLUGINS_DIR = _resolve_kit_roots()
 DOCKER_BASE_DIR = Path(__file__).resolve().parent / "docker_base"
+DOCKER_PROJECT_TEMPLATE_DIR = DOCKER_BASE_DIR / "project_template"
 
 AWKIT_DIR_REL = ".awkit"
-MANIFEST_REL = ".awkit/manifest.json"
 CONFIG_REL = ".awkit/config.json"
 PROJECT_PLUGINS_REL = ".awkit/plugins"
 PROJECT_TASKS_REL = "docs/dev/tasks"
 TMP_DIR_REL = ".awkit/tmp"
 DECISIONS_REL = "docs/dev/decisions.md"
-CHANGELOG_MD_REL = "docs/dev/changelog.md"
 DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
 
 STANDARD_DIRS = (
@@ -53,25 +52,6 @@ STANDARD_DIRS = (
     ".awkit/tmp",
 )
 GITKEEP_DIRS = ("src", "docs")
-
-BASE_MANAGED_FILES: tuple[str, ...] = (
-    ".docker/compose.yml",
-    ".docker/Dockerfile.dockerignore",
-    ".docker/README.md",
-)
-
-DOCKER_SEED_FILES: tuple[str, ...] = (
-    ".docker/Dockerfile",
-    ".docker/requirements.txt",
-    ".docker/apt-packages.txt",
-)
-
-
-def managed_files_for_project(docker_enabled: bool = True) -> tuple[str, ...]:
-    """返回指定运行模式下的受管文件清单（docker_enabled=False 时排除 .docker/*）。"""
-    if docker_enabled:
-        return BASE_MANAGED_FILES
-    return tuple(p for p in BASE_MANAGED_FILES if not p.startswith(".docker/"))
 
 
 BRIDGE_SPECS: dict[str, tuple[str, str]] = {
@@ -92,7 +72,6 @@ BRIDGE_SPECS: dict[str, tuple[str, str]] = {
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DIR_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 LEFTOVER_RE = re.compile(r"\{\{(?:PROJECT_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|KIT_VERSION)\}\}")
-PART_B_RE = re.compile(r"(<!--\s*KIT:PART-B BEGIN[^>]*-->.*?<!--\s*KIT:PART-B END\s*-->)", re.DOTALL)
 _SCP_REMOTE_RE = re.compile(
     r"^(?P<user>[^/@:\s]+)(?::(?P<password>[^/@\s]*))?@(?P<host>[A-Za-z0-9._-]+):(?P<path>[^\s]+)$"
 )
@@ -142,8 +121,8 @@ def get_tz() -> timezone:
 
 
 def parse_base_image(compose_path: Path | None = None) -> str:
-    """从 template/.docker/compose.yml 的 BASE_IMAGE 读取默认基础镜像名，找不到时回退 common-ai-base:1。"""
-    target = compose_path or (TEMPLATE_DIR / COMPOSE_REL)
+    """从 awkit/docker_base/project_template/compose.yml 的 BASE_IMAGE 读取默认基础镜像名，找不到时回退 common-ai-base:1。"""
+    target = compose_path or (DOCKER_PROJECT_TEMPLATE_DIR / "compose.yml")
     if not target.is_file():
         return "common-ai-base:1"
     return str(plugin_runtime.parse_default_base_image_from_compose(target.read_text(encoding="utf-8-sig")))
@@ -167,34 +146,6 @@ def parse_kit_version() -> str:
     if not raw or _parse_semver(raw) is None:
         raise RuntimeError(f"已安装分发包 {DIST_NAME!r} 的版本号非合法语义化版本: {raw!r}")
     return raw
-
-
-def check_cli_version_against_project(dest: Path) -> str | None:
-    """比对当前 awkit 版本与项目 .awkit/manifest.json 的 kit_version；若 CLI 更旧则返回告警。"""
-    mp = resolve_manifest_path(dest)
-    if mp is None:
-        return None
-    try:
-        data = json.loads(mp.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    proj_ver = str(data.get("kit_version") or "").strip()
-    proj_sv = _parse_semver(proj_ver)
-    if proj_sv is None:
-        return None
-    try:
-        cli_ver = parse_kit_version()
-        cli_sv = _parse_semver(cli_ver)
-    except Exception:
-        return None
-    if cli_sv is not None and cli_sv < proj_sv:
-        return (
-            f"[WARN] 当前 awkit 版本 (v{cli_ver}) 低于项目基线 (v{proj_ver})，"
-            "请升级当前环境中的 awkit（或在宿主机重建容器镜像以同步 /opt/awkit）。"
-        )
-    return None
 
 
 def read_project_config(dest: Path) -> dict[str, Any]:
@@ -322,10 +273,6 @@ def get_kit_source(repo_root: Path | None = None) -> str:
     return ""
 
 
-def normalize_compose_for_hash(text: str) -> str:
-    return str(plugin_runtime.normalize_compose_for_hash(text))
-
-
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
@@ -335,52 +282,6 @@ def sha256_file(path: Path) -> str:
         return sha256_text(path.read_text(encoding="utf-8"))
     except UnicodeDecodeError:
         return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def sha256_managed_file(path: Path, rel: str) -> str:
-    if rel == COMPOSE_REL:
-        return sha256_text(normalize_compose_for_hash(path.read_text(encoding="utf-8-sig")))
-    return sha256_file(path)
-
-
-def extract_part_b(agents_text: str) -> tuple[str, int, int] | None:
-    m = PART_B_RE.search(agents_text)
-    if not m:
-        return None
-    return m.group(1), m.start(1), m.end(1)
-
-
-def find_sec0_end(agents_text: str) -> int:
-    """定位 `0. 阅读须知` 的结束偏移（新结构下 `# Part A` 之前）。"""
-    candidates: list[int] = []
-    m = PART_B_RE.search(agents_text)
-    if m:
-        candidates.append(m.start(1))
-    m_pa = re.search(r"^# Part A\b", agents_text, re.MULTILINE)
-    if m_pa:
-        candidates.append(m_pa.start())
-    m_pb = re.search(r"^# Part B\b", agents_text, re.MULTILINE)
-    if m_pb:
-        candidates.append(m_pb.start())
-    return min(candidates) if candidates else len(agents_text)
-
-
-def extract_sec0_normalized(agents_text: str) -> str:
-    head = agents_text[: find_sec0_end(agents_text)]
-    head = re.sub(r"^> \*\*模板基线\*\*.*$", "> **模板基线**", head, count=1, flags=re.MULTILINE)
-    return head.replace("\r\n", "\n").strip()
-
-
-def splice_agents_managed(
-    cur_agents: str,
-    new_agents: str,
-    new_pb: tuple[str, int, int],
-    cur_pb: tuple[str, int, int],
-) -> str:
-    """在保留用户 Part A 的前提下，更新 AGENTS.md 的 `0. 阅读须知` 与受管 `Part B`（KIT:PART-B）。"""
-    new_sec0_end = find_sec0_end(new_agents)
-    cur_sec0_end = find_sec0_end(cur_agents)
-    return new_agents[:new_sec0_end] + cur_agents[cur_sec0_end : cur_pb[1]] + new_pb[0] + cur_agents[cur_pb[2] :]
 
 
 def _parse_semver(ver: str) -> tuple[int, int, int] | None:
@@ -448,120 +349,3 @@ def append_lines(path: Path, lines: list[str]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(old + sep + extra, encoding="utf-8", newline="\n")
     return to_add
-
-
-def build_plugins_manifest_map(
-    dest: Path,
-    active_plugins: dict[str, tuple[Path, dict[str, Any], str]] | None = None,
-    *,
-    builtin_plugins_dir: Path | None = None,
-) -> dict[str, dict[str, str]]:
-    """构造清单 schema v3 的 plugins.<id> = {version, source, digest} 摘要映射。"""
-    active = (
-        active_plugins
-        if active_plugins is not None
-        else plugin_runtime.discover_active_plugins(dest, builtin_plugins_dir or PLUGINS_DIR)[0]
-    )
-    out: dict[str, dict[str, str]] = {}
-    for pid, (pdir, pdata, src_kind) in sorted(active.items()):
-        entry_meta: dict[str, str] = {
-            "version": str(pdata.get("version", "")),
-            "source": str(src_kind),
-            "digest": plugin_runtime.sha256_dir(pdir),
-        }
-        if src_kind == "builtin":
-            ov_dir = dest / PROJECT_PLUGINS_REL / pid
-            if ov_dir.is_dir() and not (ov_dir / "plugin.json").is_file():
-                has_ov_file = any(
-                    fp.is_file() and "__pycache__" not in fp.parts and fp.suffix.lower() not in (".pyc", ".pyo")
-                    for fp in ov_dir.rglob("*")
-                )
-                if has_ov_file:
-                    entry_meta["override_digest"] = plugin_runtime.sha256_dir(ov_dir)
-        out[pid] = entry_meta
-    return out
-
-
-def build_manifest(
-    dest: Path,
-    kit_version: str,
-    kit_commit: str,
-    project_name: str,
-    project_title: str,
-    project_desc: str,
-    base_image: str,
-    enabled_plugins: list[str] | None = None,
-    bridges: list[str] | None = None,
-    part_b_override: str | None = None,
-    resolved_conflicts: dict[str, dict] | None = None,
-    devcontainer: bool = False,
-    applied_migrations: list[str] | None = None,
-    kit_source: str | None = None,
-    docker: bool = True,
-    plugins_meta: dict[str, dict[str, str]] | None = None,
-) -> dict:
-    agents_txt = (dest / "AGENTS.md").read_text(encoding="utf-8-sig")
-    pb = extract_part_b(agents_txt)
-    part_b_hash = sha256_text(pb[0]) if pb else ""
-    sec0_hash = sha256_text(extract_sec0_normalized(agents_txt))
-
-    docker_enabled = bool(docker)
-    managed_hashes: dict[str, str] = {}
-    for rel in managed_files_for_project(docker_enabled):
-        fp = dest / rel
-        if fp.is_file():
-            managed_hashes[rel] = sha256_managed_file(fp, rel)
-
-    eff_plugins_meta = plugins_meta if plugins_meta is not None else build_plugins_manifest_map(dest)
-    if enabled_plugins is None:
-        eff_enabled = sorted(eff_plugins_meta.keys())
-    else:
-        eff_enabled = sorted(set(enabled_plugins) | set(eff_plugins_meta.keys()))
-
-    manifest: dict = {
-        "schema_version": 3,
-        "kit_version": kit_version,
-        "kit_commit": kit_commit,
-    }
-    clean_source = sanitize_git_remote(kit_source or "")
-    if clean_source:
-        manifest["kit_source"] = clean_source
-
-    manifest.update(
-        {
-            "docker": docker_enabled,
-            "project": {
-                "name": project_name,
-                "title": project_title,
-                "desc": project_desc,
-                "base_image": base_image if docker_enabled else "",
-            },
-            "enabled_plugins": eff_enabled,
-            "plugins": eff_plugins_meta,
-            "bridges": list(bridges or []),
-            "devcontainer": bool(devcontainer),
-            "applied_migrations": list(dict.fromkeys(applied_migrations or [])),
-            "part_b": {
-                "sha256": part_b_hash,
-                "sec0_sha256": sec0_hash,
-                "override": part_b_override,
-            },
-            "managed": managed_hashes,
-            "upgrade_status": "complete",
-            "pending_conflicts": [],
-            "resolved_conflicts": dict(resolved_conflicts or {}),
-        }
-    )
-    return manifest
-
-
-def resolve_manifest_path(dest: Path) -> Path | None:
-    cur = dest / MANIFEST_REL
-    return cur if cur.is_file() else None
-
-
-def write_manifest(dest: Path, manifest: dict) -> Path:
-    mp = dest / MANIFEST_REL
-    mp.parent.mkdir(parents=True, exist_ok=True)
-    mp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return mp

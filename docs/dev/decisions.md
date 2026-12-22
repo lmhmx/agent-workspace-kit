@@ -320,3 +320,22 @@
   - 遵循 **CLI 显式参数 > `plugins.<id>` 默认值 > 脚本内置默认值**；首批接入 `report-cn`（`polish_only`/`polish_skip`/`title`/`org`/`date`/`outdir`/`template`/`dpi`/`preview_pages`）与 `sci-compute`（`default_note`），公约同步写入 `PLUGIN_CONTRACT.md` 与对应 `SKILL.md`。
   - `awkit brief` 展示 `[可用插件工具 (awkit run <plugin> <tool>)]` 紧凑索引，并在插件行内标记已生效的 `config` 键与单文件 `override` 计数（JSON 同步输出 `config_keys` 与 `override_count`）。
 - **原因与否决方案**：避免项目固定参数反复写进 `AGENTS.md` 或被迫 `export` 整份脚本，同时让新会话 AI 在 `brief` 阶段即掌握可用工具与项目定制态，无需一次性读取全部 `SKILL.md`。
+
+## D052 路径 B 彻底瘦身：模板独立自洽与 `awkit` 回归轻量工具箱
+
+- **日期**：2026-12-22 ｜ **状态**：生效
+- **决策**：实施路径 B 解耦重构：使 `template/` 彻底脱离 `awkit` 独立可用，将 `awkit` 收口为 6 项松耦合小工具（`init` / `brief` / `lint` / `plugin` / `docker` / `run`），内置插件精简为 4 个（`report-cn`、`sci-compute`、`remote-docker`、`vscode-devcontainer`）。
+- **核心约定与边界**：
+  - 移除 `.awkit/manifest.json`、Part B 哈希防篡改锁、`upgrader`/`migrations`/`scan`/`doctor` 与 `hook_bus`/`agent-hooks`/`changelog`/`pre-commit`；`AGENTS.md` 与 `decisions.md` 回归自由编辑。
+  - `check_governance.py` 采用 L2 极简门禁（≤ 80 行），仅校验 `.gitignore` 密钥兜底与核心文档断链，移除所有格式/字数/日期/自举检查。
+- **原因与否决方案**：消除重型治理引擎带来的版本错配、强耦合与高维护摩擦，让不用 `awkit` 与不用 AI 的协作者都能无门槛使用项目模板。
+
+## D053 模板去除默认 `.docker/`，容器编排改为按需启用（`--docker` / `awkit docker init`）
+
+- **日期**：2026-12-22 ｜ **状态**：生效
+- **决策**：将 `.docker/` 容器模板从 `template/.docker/` 迁入 `awkit/docker_base/project_template/`，使 `template/` 与默认 `awkit init` 保持纯本机轻量骨架，容器编排改为按需显式启用（`awkit init --docker` 或后续 `awkit docker init`）。
+- **核心约定与边界**：
+  - `awkit init` 默认不生成 `.docker/`；传入 `--docker`、`--devcontainer` 或 `--build-image` 时通过 `awkit/docker_images.py:init_project_docker` 生成 `.docker/`、`.docker/.env` 并同步已启用插件。
+  - 新增 `awkit docker init` 子命令，支持任何已有项目随时按需生成 `.docker/`（保护已有 `.docker/` 防误覆写，传 `--force` 时保留 `.docker/.env` 用户私有配置）并自动同步已启用插件的 `BASE_IMAGE`、字体卷与依赖清单。
+  - 移除 `--no-docker` 遗留开关（按 D036 原则不保留冗余兼容参数），并净化 `template/README.md` 与 `template/AGENTS.md` 中的默认 `.docker/` 引用。
+- **原因与否决方案**：不强制不使用 Docker 的项目携带 `.docker/` 文件与说明，同时保留一键启用容器化与多插件协同的完整能力。

@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Plugin Contract v1 单一真源运行时（纯标准库，供 `plugins` / `lint` / `upgrader` 共享）。
+"""Plugin Contract v1 单一真源运行时（纯标准库，供 `plugins` / `lint` / `creator` 共享）。
 
 核心职责与不变量：
 - 契约校验：`validate_plugin_dir()` 强制路径防穿越（`safe_rel_posix` / `resolve_within_dir`），
-  按 6 类扩展点分治校验（`checks`/`tools`/`hooks`/`docker`/`workspace_seeds`/`log_tags`）。
+  按 4 类扩展点分治校验（`checks`/`tools`/`docker`/`workspace_seeds`）。
 - 混合发现与单文件覆写：`discover_active_plugins()` 合并内置插件与 `.awkit/plugins/<id>/`
   本地插件（禁止抢注未启用内置 ID）；`resolve_plugin_file()` 优先命中本地单文件覆写。
-- 幂等宿主同步：`sync_plugins()` 通过注释锚点块更新 `.docker/` 依赖、compose 区块、`.env`、
-  `workspace_seeds` 与 `log_schema.json`；`normalize_compose_for_hash()` 剥离插件受管块，
-  确保插件切换不触发受管文件误冲突。
+- 幂等宿主同步：`sync_plugins()` 通过注释锚点块更新 `.docker/` 依赖、compose 区块、`.env`
+  与 `workspace_seeds`。
 """
 from __future__ import annotations
 
@@ -24,9 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-LOG_TAG_RE = re.compile(r"^[a-z0-9_-]+$")
 DOCKER_IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{0,127}$")
-HOOK_EVENTS: tuple[str, ...] = ("session-start", "pre-edit", "pre-bash", "stop")
 
 COMPOSE_REL = ".docker/compose.yml"
 DOCKER_ENV_REL = ".docker/.env"
@@ -118,25 +115,6 @@ def sha256_dir(plugin_dir: Path) -> str:
         h.update(content)
         h.update(b"\0")
     return h.hexdigest()
-
-
-def normalize_compose_for_hash(text: str) -> str:
-    """将 .docker/compose.yml 中的插件受管区块归一为空标记对，避免 sync_plugins 触发误报漂移。"""
-    norm = text.lstrip("\ufeff").replace("\r\n", "\n")
-    norm = BOX_BASE_IMAGE_RE.sub(
-        lambda m: f"{m.group(1)}{BOX_BASE_IMAGE_BEGIN}\n{m.group(1)}{BOX_BASE_IMAGE_END}",
-        norm,
-    )
-    norm = BOX_VOLUMES_RE.sub(
-        lambda m: f"{m.group(1)}{BOX_VOLUMES_BEGIN}\n{m.group(1)}{BOX_VOLUMES_END}",
-        norm,
-    )
-    return norm
-
-
-def parse_kit_version_from_agents(agents_text: str) -> str | None:
-    m = re.search(r"\*\*模板基线\*\*[^`]*`v(\d+\.\d+\.\d+)`", agents_text)
-    return m.group(1) if m else None
 
 
 def parse_semver(ver: str) -> tuple[int, int, int] | None:
@@ -488,21 +466,6 @@ def _validate_tools_contribution(plugin_dir: Path, tools: Any, errs: list[str]) 
             errs.append(f"contributions.tools[{idx}].script 文件不存在: {item.get('script')!r}")
 
 
-def _validate_hooks_contribution(plugin_dir: Path, hooks: Any, errs: list[str]) -> None:
-    if not isinstance(hooks, dict):
-        errs.append("contributions.hooks 必须为 JSON 对象")
-        return
-    for ev, rel in hooks.items():
-        if ev not in HOOK_EVENTS:
-            errs.append(f"contributions.hooks 包含未知事件 {ev!r}（仅支持 {list(HOOK_EVENTS)}）")
-            continue
-        htarget, herr = resolve_within_dir(plugin_dir, rel, f"contributions.hooks.{ev}")
-        if herr:
-            errs.append(herr)
-        elif htarget is None or not htarget.is_file():
-            errs.append(f"contributions.hooks.{ev} 脚本不存在: {rel!r}")
-
-
 def _validate_docker_contribution(plugin_dir: Path, docker_cfg: Any, errs: list[str]) -> None:
     if not isinstance(docker_cfg, dict):
         errs.append("contributions.docker 必须为 JSON 对象")
@@ -586,20 +549,8 @@ def _validate_workspace_seeds_contribution(plugin_dir: Path, seeds: Any, errs: l
         elif norm_dst and (
             norm_dst == ".git"
             or norm_dst.startswith(".git/")
-            or norm_dst == ".awkit/manifest.json"
         ):
             errs.append(f"contributions.workspace_seeds 禁止写入受保护路径: {dst_rel!r}")
-
-
-def _validate_log_tags_contribution(log_tags: Any, errs: list[str]) -> None:
-    if not isinstance(log_tags, dict):
-        errs.append("contributions.log_tags 必须为 JSON 对象")
-        return
-    for k, v in log_tags.items():
-        if not isinstance(k, str) or not LOG_TAG_RE.match(k):
-            errs.append(f"contributions.log_tags 非法标签名: {k!r}")
-        if not isinstance(v, str) or not v.strip():
-            errs.append(f"contributions.log_tags[{k!r}] 说明必须为非空字符串")
 
 
 def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], errs: list[str]) -> None:
@@ -607,14 +558,10 @@ def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], err
         _validate_checks_contribution(plugin_dir, contributions["checks"], errs)
     if contributions.get("tools") is not None:
         _validate_tools_contribution(plugin_dir, contributions["tools"], errs)
-    if contributions.get("hooks") is not None:
-        _validate_hooks_contribution(plugin_dir, contributions["hooks"], errs)
     if contributions.get("docker") is not None:
         _validate_docker_contribution(plugin_dir, contributions["docker"], errs)
     if contributions.get("workspace_seeds") is not None:
         _validate_workspace_seeds_contribution(plugin_dir, contributions["workspace_seeds"], errs)
-    if contributions.get("log_tags") is not None:
-        _validate_log_tags_contribution(contributions["log_tags"], errs)
 
 
 def resolve_plugin_file(root: Path, plugin_id: str, plugin_dir: Path, rel_path: str) -> Path | None:
@@ -1088,14 +1035,14 @@ def _rmdir_if_empty(path: Path) -> None:
 
 
 def _is_raw_template_root(root: Path) -> bool:
-    agents_path = root / "AGENTS.md"
-    if not agents_path.is_file():
+    readme_path = root / "README.md"
+    if not readme_path.is_file():
         return False
     try:
-        txt = agents_path.read_text(encoding="utf-8-sig")
+        txt = readme_path.read_text(encoding="utf-8-sig")
     except OSError:
         return False
-    return ("{{" + "KIT_VERSION}}") in txt
+    return ("{{" + "PROJECT_NAME}}") in txt
 
 
 def sync_plugins(
@@ -1128,14 +1075,12 @@ def sync_plugins(
             "deps_updated": [],
             "box_base_image": "",
             "seeds_copied": [],
-            "log_tags_added": [],
             "docker_env_updated": False,
         }
 
     skills_written: list[str] = []
     skills_removed: list[str] = []
     seeds_copied: list[str] = []
-    log_tags_added: list[str] = []
     deps_updated: list[str] = []
     compose_updated = False
     docker_env_updated = False
@@ -1220,33 +1165,7 @@ def sync_plugins(
             shutil.copy2(src_fp, dst_fp)
             seeds_copied.append(norm_dst)
 
-    # 4. Merge contributions.log_tags into .awkit/log_schema.json if present
-    log_schema_path = root / ".awkit" / "log_schema.json"
-    if log_schema_path.is_file():
-        try:
-            schema = json.loads(log_schema_path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError) as exc:
-            extra_errors.append(f".awkit/log_schema.json 解析失败: {exc}")
-        else:
-            if isinstance(schema, dict):
-                tags_map = schema.setdefault("tags", {})
-                if isinstance(tags_map, dict):
-                    changed_tags = False
-                    for _, (_, pdata) in sorted(valid_plugins.items()):
-                        ptags = (pdata.get("contributions") or {}).get("log_tags") or {}
-                        for k, desc in ptags.items():
-                            if k not in tags_map:
-                                tags_map[k] = desc
-                                log_tags_added.append(k)
-                                changed_tags = True
-                    if changed_tags:
-                        log_schema_path.write_text(
-                            json.dumps(schema, ensure_ascii=False, indent=2) + "\n",
-                            encoding="utf-8",
-                            newline="\n",
-                        )
-
-    # 5. Ensure self-documenting .docker/.env exists and sync host-detected vars (skip inside container)
+    # 4. Ensure self-documenting .docker/.env exists and sync host-detected vars (skip inside container)
     if docker_dir.is_dir() and not _is_raw_template_root(root) and not _is_in_container():
         env_path = root / DOCKER_ENV_REL
         old_env_txt = env_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if env_path.is_file() else None
@@ -1293,13 +1212,12 @@ def sync_plugins(
         "deps_updated": deps_updated,
         "box_base_image": box_base_image,
         "seeds_copied": seeds_copied,
-        "log_tags_added": log_tags_added,
         "docker_env_updated": docker_env_updated,
     }
 
 
 def check_plugins_sync_status(root: Path, *, kit_version: str | None = None) -> list[str]:
-    """检查 .docker/ 依赖与 compose.yml 区块（及可选技能存根）是否与已启用插件同步，返回漂移告警列表。"""
+    """检查 .docker/ 依赖与 compose.yml 区块是否与已启用插件同步，返回漂移告警列表。"""
     valid_plugins, _ = discover_installed_plugins(root, kit_version=kit_version)
     warnings: list[str] = []
 
@@ -1323,16 +1241,5 @@ def check_plugins_sync_status(root: Path, *, kit_version: str | None = None) -> 
             )
             if old_dep != new_dep:
                 warnings.append(f"{dep_rel} 插件依赖区块未同步（请运行 awkit plugin sync）")
-
-    manifest_path = root / ".awkit" / "manifest.json"
-    if manifest_path.is_file() and not _is_raw_template_root(root):
-        try:
-            m_obj = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
-            m_obj = None
-        if isinstance(m_obj, dict):
-            m_ep = sorted(str(x) for x in (m_obj.get("enabled_plugins") or []) if isinstance(x, str))
-            if m_ep != sorted(valid_plugins.keys()):
-                warnings.append(".awkit/config.json 的已启用插件与 .awkit/manifest.json 未同步（请运行 awkit plugin sync）")
 
     return warnings

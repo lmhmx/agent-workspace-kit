@@ -19,16 +19,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run pure-stdlib regression tests
         run: python tests/test_template.py -v -j auto
-      - name: Sanity-check awkit CLI and management-project sync
+      - name: Sanity-check awkit CLI
         run: |
           python -m awkit plugin list
-          python -m awkit upgrade --dest . --check
+          python -m awkit brief
       - name: Lint management and template baselines
         run: |
           python -m awkit lint
           python -m awkit lint --dest template
-      - name: Validate management changelog
-        run: python -m awkit run changelog log_tool -- validate
 
   package-smoke:
     strategy:
@@ -73,12 +71,12 @@ jobs:
                   ).stdout
               )
               builtin_ids = sorted(p["id"] for p in plist["builtin"])
-              assert builtin_ids == ["agent-hooks", "changelog", "remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"], builtin_ids
+              assert builtin_ids == ["remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"], builtin_ids
 
               # Docker 模式 + 全部内置插件：验证 wheel 正确打包所有点文件与插件
               demo_docker = tmp_path / "demo_docker"
               subprocess.run(
-                  [str(awkit), "init", "--dest", str(demo_docker), "--name", "demo_docker", "--plugins", "all"],
+                  [str(awkit), "init", "--dest", str(demo_docker), "--name", "demo_docker", "--docker", "--plugins", "all"],
                   cwd=tmp,
                   check=True,
               )
@@ -87,7 +85,6 @@ jobs:
                   "AGENTS.md",
                   "README.md",
                   ".awkit/config.json",
-                  ".awkit/manifest.json",
                   "docs/dev/decisions.md",
                   ".docker/compose.yml",
                   ".docker/Dockerfile",
@@ -95,7 +92,6 @@ jobs:
                   ".docker/README.md",
               ):
                   assert (demo_docker / rel).is_file(), f"missing bundled file: {rel}"
-              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_docker), "--check"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "lint", "--dest", str(demo_docker), "--only", "governance"], cwd=demo_docker, check=True)
 
               imgs = json.loads(
@@ -110,27 +106,25 @@ jobs:
               subprocess.run([str(awkit), "docker", "build", "--dest", str(demo_docker), "--dry-run"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "brief", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "run", "--list", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "plugin", "show", "changelog", "--dest", str(demo_docker)], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "run", "changelog", "log_tool", "--dest", str(demo_docker), "--", "validate"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "plugin", "show", "report-cn", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "run", "report-cn", "docx_ooxml", "--dest", str(demo_docker), "--", "--help"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "export", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
 
-              # 本机无容器模式：验证 doctor、plugin deps、hook install、子目录向上寻根与 Docker 对称切换
+              # 默认纯本机模式：验证 plugin deps、子目录向上寻根，以及 awkit docker init 按需补装
               demo_host = tmp_path / "demo_host"
               subprocess.run(
-                  [str(awkit), "init", "--dest", str(demo_host), "--name", "demo_host", "--no-docker", "--plugins", "sci-compute,changelog,agent-hooks"],
+                  [str(awkit), "init", "--dest", str(demo_host), "--name", "demo_host", "--plugins", "sci-compute"],
                   cwd=tmp,
                   check=True,
               )
+              assert not (demo_host / ".docker").exists(), "default init should not create .docker/"
               subprocess.run([str(awkit), "plugin", "deps", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "hook", "install", "claude", "--dest", str(demo_host)], cwd=tmp, check=True)
-              assert (demo_host / ".claude" / "settings.json").is_file()
-              subprocess.run([str(awkit), "hook", "uninstall", "claude", "--dest", str(demo_host)], cwd=tmp, check=True)
               (demo_host / "src").mkdir(exist_ok=True)
               subprocess.run([str(awkit), "brief", "--json"], cwd=demo_host / "src", check=True)
-              subprocess.run([str(awkit), "doctor", "--dest", str(demo_host)], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--check"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--docker"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "upgrade", "--dest", str(demo_host), "--no-docker"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "lint", "--dest", str(demo_host)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "docker", "init", "--dest", str(demo_host)], cwd=tmp, check=True)
+              assert (demo_host / ".docker" / "compose.yml").is_file()
+              assert "numpy" in (demo_host / ".docker" / "requirements.txt").read_text(encoding="utf-8")
 
   docker-smoke:
     runs-on: ubuntu-latest

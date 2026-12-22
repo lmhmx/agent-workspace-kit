@@ -17,7 +17,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = REPO_ROOT / "template"
 PLUGINS_DIR = REPO_ROOT / "plugins"
 AWKIT_DIR = REPO_ROOT / "awkit"
-LOG_TOOL = PLUGINS_DIR / "changelog" / "scripts" / "log_tool.py"
 LINT_TOOL = AWKIT_DIR / "lint.py"
 
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
@@ -33,9 +32,9 @@ def _ensure_scripts_on_path() -> None:
 
 
 def _tpl_image_major() -> str:
-    txt = (TEMPLATE_DIR / ".docker" / "compose.yml").read_text(encoding="utf-8")
+    txt = (AWKIT_DIR / "docker_base" / "project_template" / "compose.yml").read_text(encoding="utf-8")
     m = re.search(r"common-ai-base:([A-Za-z0-9._-]+)", txt)
-    assert m is not None, "无法从 template/.docker/compose.yml 解析 common-ai-base 镜像标签"
+    assert m is not None, "无法从 awkit/docker_base/project_template/compose.yml 解析 common-ai-base 镜像标签"
     return m.group(1)
 
 

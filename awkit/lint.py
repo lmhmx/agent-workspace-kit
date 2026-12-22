@@ -28,7 +28,6 @@ from .common import (
     CONFIG_REL,
     PROJECT_PLUGINS_REL,
     PROJECT_TASKS_REL,
-    check_cli_version_against_project,
     configure_stdio,
     is_in_container,
     resolve_default_dest,
@@ -37,7 +36,6 @@ from .lint_checks import LintContext, resolve_path
 from .plugin_runtime import (
     COMPOSE_REL,
     discover_active_plugins,
-    parse_kit_version_from_agents,
     read_docker_env,
     resolve_plugin_file,
 )
@@ -47,16 +45,6 @@ from .verify import list_verify_specs
 sys.modules.setdefault("lint_checks", awkit_lint_checks)
 
 BUILTIN_CHECKS_DIR = Path(__file__).resolve().parent / "lint_checks"
-
-
-def _read_local_kit_version(root: Path, agents_path: Path | None = None) -> str | None:
-    ap = agents_path or (root / "AGENTS.md")
-    if not ap.is_file():
-        return None
-    try:
-        return parse_kit_version_from_agents(ap.read_text(encoding="utf-8-sig"))
-    except OSError:
-        return None
 
 
 def _load_check_file(
@@ -369,25 +357,6 @@ def _collect_brief_git(root: Path) -> dict[str, Any]:
     }
 
 
-def _collect_brief_events(root: Path, limit: int = 3) -> list[dict[str, Any]]:
-    ev_path = root / ".awkit" / "events.jsonl"
-    if not ev_path.is_file():
-        return []
-    indexed_events: list[tuple[str, int, dict[str, Any]]] = []
-    for idx, raw in enumerate(ev_path.read_text(encoding="utf-8-sig").splitlines()):
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            obj = json.loads(raw)
-            if isinstance(obj, dict):
-                indexed_events.append((str(obj.get("ts", "")), idx, obj))
-        except json.JSONDecodeError:
-            continue
-    indexed_events.sort(key=lambda item: (item[0], item[1]))
-    return [item[2] for item in indexed_events[-limit:]]
-
-
 def _collect_brief_container(root: Path) -> dict[str, Any]:
     configured = (root / COMPOSE_REL).is_file()
     if is_in_container():
@@ -564,19 +533,14 @@ def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
         for p in dirty_paths
     )
     has_handoff = any(
-        p in ("README.md", "AGENTS.md", ".awkit/events.jsonl", "docs/dev/changelog.md")
+        p in ("README.md", "AGENTS.md")
         for p in dirty_paths
     )
     return has_work and not has_handoff
 
 
 def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
-    ver_warn = check_cli_version_against_project(root)
-    if ver_warn and not as_json:
-        print(ver_warn, file=sys.stderr)
-
-    kit_ver = _read_local_kit_version(root, agents_path)
-    valid_plugins, plugin_errors = discover_active_plugins(root, kit_version=kit_ver)
+    valid_plugins, plugin_errors = discover_active_plugins(root)
     project_cfg = load_config(root / ".awkit" / "config.json")
     plugins_cfg_map = project_cfg.get("plugins") if isinstance(project_cfg.get("plugins"), dict) else {}
     plugins_summary: list[dict[str, Any]] = []
@@ -618,13 +582,11 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     completed_tasks = [tt["file"] for tt in tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
-    has_changelog = "changelog" in valid_plugins or (root / ".awkit" / "events.jsonl").is_file()
     readme_status = _extract_readme_status(root / "README.md")
     optional_skills = _collect_optional_skills(root)
     payload = {
         "ok": not plugin_errors and verify_error is None,
         "root": str(root),
-        "version_warning": ver_warn,
         "readme_status": readme_status,
         "human_notes": human_notes,
         "verify": verify_items,
@@ -635,7 +597,6 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         "tasks": tasks,
         "completed_tasks": completed_tasks,
         "git": git_info,
-        "recent_events": _collect_brief_events(root, limit=3),
         "container": _collect_brief_container(root),
         "handoff_reminder": handoff_hint,
     }
@@ -737,19 +698,8 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     else:
         print("[容器] 未启用（本机模式，按项目独立虚拟环境运行）")
 
-    if has_changelog:
-        evs = payload["recent_events"]
-        print(f"[最近事件 ({len(evs)})]")
-        if evs:
-            for ev in reversed(evs):
-                print(f"  - [{ev.get('level')}][{ev.get('action')}] {ev.get('ts')} · {ev.get('tool')} · {ev.get('summary')}")
-        else:
-            print("  - （暂无事件）")
     if handoff_hint:
-        if has_changelog:
-            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md 与 .awkit/events.jsonl 尚未更新（阶段收工时请记得同步）。")
-        else:
-            print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")
+        print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")
     if completed_tasks:
         print(f"[提醒] 以下任务清单已全部完成，建议直接删除（位于 {PROJECT_TASKS_REL}/）: {', '.join(completed_tasks)}")
     return 0
@@ -772,8 +722,7 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     root = resolve_default_dest(fast_args.dest)
     agents_path = resolve_path(root, fast_args.agents) if fast_args.agents is not None else (root / "AGENTS.md")
 
-    kit_ver = _read_local_kit_version(root, agents_path)
-    valid_plugins, _plugin_errors = discover_active_plugins(root, kit_version=kit_ver)
+    valid_plugins, _plugin_errors = discover_active_plugins(root)
     checks, load_errors, check_plugins = discover_checks(BUILTIN_CHECKS_DIR, root=root, plugins=valid_plugins)
 
     ap = argparse.ArgumentParser(prog="awkit lint", description=__doc__)

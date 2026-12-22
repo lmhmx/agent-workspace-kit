@@ -9,8 +9,10 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass, replace
@@ -18,7 +20,21 @@ from pathlib import Path
 from typing import Any
 
 from . import common, plugin_runtime
-from .common import COMPOSE_REL, DOCKER_BASE_DIR, is_in_container, read_docker_env
+from .common import (
+    COMPOSE_REL,
+    DEVCONTAINER_REL,
+    DOCKER_BASE_DIR,
+    DOCKER_ENV_REL,
+    DOCKER_PROJECT_TEMPLATE_DIR,
+    LEFTOVER_RE,
+    NAME_RE,
+    detect_host_fonts_dir,
+    detect_host_uid_gid,
+    is_in_container,
+    read_docker_env,
+    write_devcontainer_file,
+    write_docker_env,
+)
 
 
 @dataclass(frozen=True)
@@ -273,7 +289,7 @@ def build_local_awkit_wheel(dest_dir: Path) -> Path:
                 continue
             if rel.parts[:2] == ("docker_base", "_awkit_dist") and fp.suffix.lower() == ".whl":
                 continue
-            if arc_prefix == "awkit/_bundled/template" and rel.as_posix() == ".docker/.env":
+            if rel.parts[:3] == ("docker_base", "project_template", ".env"):
                 continue
             items.append((f"{arc_prefix}/{rel.as_posix()}", fp))
         return items
@@ -383,7 +399,7 @@ def cmd_build_image(
                     spec.context,
                     tmp_ctx,
                     dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.whl"),
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.whl", "project_template"),
                 )
                 build_local_awkit_wheel(tmp_ctx / "_awkit_dist")
                 eff_spec = replace(spec, dockerfile=tmp_ctx / spec.dockerfile.name, context=tmp_ctx)
@@ -533,3 +549,159 @@ def inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict
             "recommended_command": f"awkit docker build {targets} --dest . && {up_cmd}",
         }
     return {"status": "ready", "mode": "local", "missing_images": [], "recommended_command": up_cmd}
+
+
+def _infer_project_name(dest: Path) -> str:
+    """将目录名规整为合法的 Compose 项目名（匹配 NAME_RE）。"""
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", dest.name.lower())
+    cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned).strip("-_")
+    if not cleaned or not NAME_RE.match(cleaned):
+        return "workspace"
+    return cleaned
+
+
+def init_project_docker(
+    dest: Path,
+    *,
+    project_name: str | None = None,
+    force: bool = False,
+    devcontainer: bool = False,
+    title: str | None = None,
+    sync_plugins: bool = True,
+) -> dict[str, Any]:
+    """为项目目录初始化或重建 .docker/ 容器编排，并按需同步已启用插件与 .devcontainer。"""
+    dest_res = dest.resolve()
+    if not dest_res.is_dir():
+        raise ValueError(f"目标项目目录不存在: {dest_res}")
+    if not DOCKER_PROJECT_TEMPLATE_DIR.is_dir():
+        raise FileNotFoundError(f"未找到容器模板目录: {DOCKER_PROJECT_TEMPLATE_DIR}")
+
+    if project_name is not None:
+        name = project_name.strip()
+        if not NAME_RE.match(name):
+            raise ValueError(f"非法 --name {project_name!r}（须以小写字母或数字开头，仅含 a-z/0-9/_/-）")
+    else:
+        name = _infer_project_name(dest_res)
+
+    docker_dir = dest_res / ".docker"
+    if docker_dir.exists() and not force:
+        existing_non_env = [p.name for p in docker_dir.iterdir() if p.name != ".env"]
+        if (docker_dir / "compose.yml").exists() or existing_non_env:
+            raise FileExistsError(f"目标目录已存在容器配置 {docker_dir}（如需覆盖重置请传 --force）")
+
+    shutil.copytree(
+        DOCKER_PROJECT_TEMPLATE_DIR,
+        docker_dir,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".env"),
+    )
+
+    leftovers: list[str] = []
+    for fp in sorted(docker_dir.rglob("*")):
+        if not fp.is_file() or fp.name == ".env":
+            continue
+        txt = fp.read_text(encoding="utf-8-sig")
+        rendered = txt.replace("{{PROJECT_NAME}}", name)
+        fp.write_text(rendered, encoding="utf-8", newline="\n")
+        hits = LEFTOVER_RE.findall(rendered)
+        if hits:
+            leftovers.append(f"{fp.relative_to(dest_res)}: {sorted(set(hits))}")
+    if leftovers:
+        raise RuntimeError(f"容器模板存在未替换占位符: {leftovers}")
+
+    active, _ = plugin_runtime.discover_active_plugins(dest_res, common.PLUGINS_DIR)
+    needs_host_fonts = any(
+        bool((pdata.get("contributions") or {}).get("docker", {}).get("needs_host_fonts"))
+        for _, pdata, _ in active.values()
+    )
+    uid_gid = detect_host_uid_gid()
+    fonts_dir = detect_host_fonts_dir() if needs_host_fonts else ""
+    write_docker_env(
+        dest_res,
+        fonts_dir=fonts_dir or None,
+        uid_gid=uid_gid if uid_gid != (0, 0) else None,
+    )
+
+    dc_path = write_devcontainer_file(dest_res, title or name) if devcontainer else None
+
+    sync_res: dict[str, Any] = {}
+    if sync_plugins:
+        sync_res = plugin_runtime.sync_plugins(
+            dest_res,
+            builtin_plugins_dir=common.PLUGINS_DIR,
+            kit_version=common.parse_kit_version(),
+            sync_skills=False,
+        )
+        raw_errs = sync_res.get("errors") or {}
+        flat_errs: list[str] = []
+        if isinstance(raw_errs, dict):
+            for k, v in raw_errs.items():
+                if isinstance(v, list):
+                    flat_errs.extend(f"{k}: {item}" for item in v)
+                else:
+                    flat_errs.append(f"{k}: {v}")
+        sync_res["errors"] = flat_errs
+        if flat_errs:
+            raise RuntimeError("插件同步校验失败:\n  - " + "\n  - ".join(flat_errs))
+
+    return {
+        "docker_dir": str(docker_dir),
+        "project_name": name,
+        "devcontainer": str(dc_path) if dc_path else None,
+        "sync": sync_res,
+        "bootstrap": inspect_docker_bootstrap(dest_res),
+    }
+
+
+def cmd_init_docker(
+    *,
+    dest: Path,
+    project_name: str | None = None,
+    title: str | None = None,
+    devcontainer: bool = False,
+    force: bool = False,
+    build_image: bool = False,
+) -> int:
+    """为现有项目按需生成 .docker/ 容器编排并同步已启用插件。"""
+    dest_res = dest.resolve()
+    try:
+        res = init_project_docker(
+            dest_res,
+            project_name=project_name,
+            force=force,
+            devcontainer=devcontainer,
+            title=title,
+            sync_plugins=True,
+        )
+    except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
+    print(f"[OK] 已生成容器配置 (.docker/) [name={res['project_name']}]: {res['docker_dir']}")
+    print(f"  - 已生成/更新本机环境配置: {DOCKER_ENV_REL}")
+    if res.get("devcontainer"):
+        print(f"  - 已生成 Dev Container 桥接: {DEVCONTAINER_REL}")
+    sync = res.get("sync") or {}
+    if sync.get("compose_updated"):
+        print(f"  - 已同步 {COMPOSE_REL} 插件编排区块 (box_base_image={sync.get('box_base_image') or '-'})")
+    if sync.get("deps_updated"):
+        print(f"  - 已同步依赖文件插件区块: {', '.join(sync['deps_updated'])}")
+
+    if build_image:
+        rc_img = cmd_build_image(dest=dest_res, targets=[])
+        if rc_img != 0:
+            return rc_img
+
+    bootstrap = res.get("bootstrap") or {}
+    st = bootstrap.get("status", "")
+    rec_cmd = bootstrap.get("recommended_command", "")
+    if st == "ready" and rec_cmd:
+        print(f"[DOCKER] 本机已具备所需基础镜像，可直接启动：\n  {rec_cmd}")
+    elif st == "missing_base_images":
+        missing_str = ", ".join(bootstrap.get("missing_images") or [])
+        print(f"[DOCKER] 本机缺少基础镜像 ({missing_str})，请先在宿主机构建：\n  {rec_cmd}")
+    elif st == "docker_cli_unavailable":
+        print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 .docker/README.md 构建并启动容器。")
+    elif st == "remote":
+        print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
+    return 0

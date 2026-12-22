@@ -11,7 +11,7 @@
 ## 当前进展
 <!-- 人 / AI 协作区：AI 在阶段收工时覆盖更新最近完成、验证结论与阻塞；无需改动「项目概况」与「未来规划与当前任务」。 -->
 - **当前阶段**：初始化完成，待开展首批任务
-- **最近完成与验证结论**：通过模板完成项目初始化，基线治理自检待运行。
+- **最近完成与验证结论**：通过模板完成项目初始化，待补充首批开发与验证。
 - **当前有效交付件**：尚无业务交付件。
 - **阻塞 / 待决**：无阻塞；按需准备运行环境并补充项目约定。
 
@@ -25,24 +25,22 @@
 
 ## 快速开始
 - **环境要求**：Python 3.11+（按需补充其他外部工具，如 TeX、Pandoc、LibreOffice 等）
-- **准备环境**：在目标环境（如 `.venv` / `conda` 或已配置好的工作区）中安装项目依赖；如需使用本仓库可选的容器环境，见 `.docker/README.md`
-- **运行方式**：`python src/<script>.py`
-- **状态快照、验证与体检**：`awkit brief` | `awkit run --verify --changed` | `awkit lint`
+- **准备环境**：在目标环境（如 `.venv` / `conda` 或已配置好的工作区）中安装项目依赖
+- **运行与验证**：`python src/<script>.py`（按项目实际补充测试与构建命令）
 
 ## 目录结构与协作速查
 - `src/`：正式源码（按需可建 `data/`、`results/` 存放持久实验数据与计算基准结果，`reference/` 存放只读外部资料，`releases/` 存放对外定稿冻结归档）
 - `docs/`：正式文档（报告、开发文档、说明文档；`docs/dev/` 存放关键决策 `decisions.md`、长期开发规范及按需阶段任务 `tasks/`）
 - `AGENTS.md`：AI 协作规范与本项目操作约定
-- `.awkit/`：工作区工具配置（`config.json`、`manifest.json`，及不入库的 `tmp/`；自定义插件或单文件覆写按需存于 `.awkit/plugins/`，内置插件由 `awkit` 提供）
-- `.docker/`：可选的容器环境配置
+- `.awkit/`：可选工具配置（`config.json` 与不入库的 `tmp/`；自定义插件或单文件覆写按需存于 `.awkit/plugins/`，不依赖 `awkit` 也可直接开发）
 
 | 人类想写什么 / 介入什么 | 写在哪里 |
 |---|---|
 | 项目目标、当前任务、阻塞与待拍板项 | `README.md`（需重点介入可标 `@HUMAN`） |
 | 项目长期规则与人工红线（AI 禁删改） | `AGENTS.md` `A1`（行首加 `- @HUMAN`） |
-| 已拍板架构决策、核心约定与关键否决方案 | `docs/dev/decisions.md`（单条 ≤ 15 行，带简短标题与状态） |
+| 已拍板架构决策、核心约定与关键否决方案 | `docs/dev/decisions.md`（建议单条 ≤ 15 行，带简短标题与状态） |
 | 复杂阶段任务拆解或并行分支进展（做完即删） | `docs/dev/tasks/<slug>.md`（删前将长期约定沉淀至 `decisions.md`） |
 | 代码或文档中的临时批注与修改指令 | 就地写 `@HUMAN: ...`（AI 改完后标为 `@HUMAN[to be reviewed]` 待人类验收删除） |
 
 ---
-> **AI 协作与工具**：AI 执行规范见 [AGENTS.md](AGENTS.md)；常用命令与插件工具运行 `awkit --help` 或 `awkit run --list`。
+> **AI 协作与可选提速**：AI 协作规范见 [AGENTS.md](AGENTS.md)。本项目不强依赖任何外部工具即可直接由人或 AI 维护；若当前环境已安装 `awkit`，可使用 `awkit brief` / `awkit run --verify --changed` / `awkit lint` / `awkit run --list` 辅助提速。

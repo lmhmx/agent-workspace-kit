@@ -1,6 +1,6 @@
 ---
 name: remote-docker
-description: "远程 Linux 服务器 Docker 原位协作工作流（首选直接登录服务器同机 local 模式，亦支持本地控制桩跨机经 SSH 原位操控 remote-ssh 模式，含长任务 ps/kill 与单向 fetch 预览及防误跑护栏）。Use when code and Docker live exclusively on a remote Linux/GPU server."
+description: "远程 Linux 服务器 Docker 原位协作工作流（首选直接登录服务器同机 local 模式，亦支持本地控制桩跨机经 SSH 原位操控 remote-ssh 模式，含长任务 ps/kill 与单向 fetch 预览）。Use when code and Docker live exclusively on a remote Linux/GPU server."
 ---
 
 # 远程服务器 Docker 原位协作（remote-docker）
@@ -16,12 +16,11 @@ description: "远程 Linux 服务器 Docker 原位协作工作流（首选直接
   - 服务器 IP、密码与私钥严禁提交入库；连接别名放 `~/.ssh/config`，项目级变量存于已 `.gitignore` 的 `.docker/.env`（顶部自带格式说明；全新 clone 后运行 `awkit plugin sync` 即可自动生成）。
   - **人类**维护模式与连接变量，脚本原位合并宿主机探测项；**AI 严禁直接读写 `.docker/.env`**（缺配置时直接告知人类需补全的变量名）。
 - **零全局 Docker 污染**：
-  - 严禁执行 `docker context use` 切换本机全局上下文。
-  - `DOCKER_TARGET=remote-ssh` 下，`hook_remote_guard.py` 通过 `awkit hook` 自动阻断 `docker context use` 与本地误跑 `docker compose up/down/exec/run/build/start/stop/restart/rm/pull/create`。
+  - 严禁执行 `docker context use` 切换本机全局上下文；`DOCKER_TARGET=remote-ssh` 下禁止在本地误跑 `docker compose up/down/exec/run/build`。
 
 ## 2. 模式一（首选）：直接连接远程工作区同机工作（`DOCKER_TARGET=local`）
 
-当你的 AI 会话或编辑器直接打开远程服务器目录时，会话、Git 与 Docker 已在同一台机器内，天然零副本单源且 `awkit brief` / `awkit hook` 全部原位生效。**强烈推荐优先采用此模式**，保持默认 `DOCKER_TARGET=local` 直接执行标准命令：
+当你的 AI 会话或编辑器直接打开远程服务器目录时，会话、Git 与 Docker 已在同一台机器内，天然零副本单源且 `awkit brief` 原位生效。**强烈推荐优先采用此模式**，保持默认 `DOCKER_TARGET=local` 直接执行标准命令：
 
 ```bash
 # 新服务器首次 git clone 后：自动生成 .docker/.env（含 HOST_UID/HOST_GID）

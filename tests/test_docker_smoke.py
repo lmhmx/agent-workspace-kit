@@ -76,7 +76,7 @@ class DockerSmokeTests(unittest.TestCase):
         """验证 common-ai-base:1 构建、.docker/Dockerfile.dockerignore 白名单与 .awkit/plugins/*/requirements.txt 自动汇总安装。"""
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "smoke_proj"
-            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_proj", "--plugins", "none"])
+            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_proj", "--docker", "--plugins", "none"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
 
@@ -170,7 +170,7 @@ class DockerSmokeTests(unittest.TestCase):
             dir_a = tmp_dir / "iso_alpha"
             dir_b = tmp_dir / "iso_beta"
             for dest, proj_name in ((dir_a, "iso_alpha"), (dir_b, "iso_beta")):
-                res = _awkit_cmd(["init", "--dest", str(dest), "--name", proj_name, "--plugins", "none"])
+                res = _awkit_cmd(["init", "--dest", str(dest), "--name", proj_name, "--docker", "--plugins", "none"])
                 self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
             try:
@@ -219,7 +219,7 @@ class DockerSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             dest = tmp_dir / "smoke_rc_cfg"
-            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_rc_cfg", "--plugins", "report-cn"])
+            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_rc_cfg", "--docker", "--plugins", "report-cn"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
 
@@ -253,7 +253,7 @@ class DockerSmokeTests(unittest.TestCase):
     def test_report_cn_unified_box_layered_build_and_fonts_hook(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "smoke_report_cn"
-            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_report_cn", "--plugins", "report-cn"])
+            res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_report_cn", "--docker", "--plugins", "report-cn"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
             try:

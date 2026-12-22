@@ -15,11 +15,8 @@ from . import common, plugin_runtime
 from .common import (
     COMPOSE_REL,
     CONFIG_REL,
-    MANIFEST_REL,
     PROJECT_PLUGINS_REL,
     read_project_config,
-    resolve_manifest_path,
-    write_manifest,
     write_project_config,
 )
 
@@ -27,10 +24,8 @@ _DEFAULT_PLUGINS_DIR = common.PLUGINS_DIR
 PLUGINS_DIR = _DEFAULT_PLUGINS_DIR
 
 PLUGIN_ID_RE = plugin_runtime.PLUGIN_ID_RE
-HOOK_EVENTS = plugin_runtime.HOOK_EVENTS
 SKILL_STUB_MARKER = plugin_runtime.PLUGIN_SKILL_MARKER_PREFIX
 
-normalize_compose_for_hash = plugin_runtime.normalize_compose_for_hash
 discover_active_plugins = plugin_runtime.discover_active_plugins
 discover_installed_plugins = plugin_runtime.discover_installed_plugins
 check_plugin_conflicts = plugin_runtime.check_plugin_conflicts
@@ -52,23 +47,6 @@ def _effective_plugins_dir(plugins_dir: Path | None = None) -> Path:
 
 
 def _resolve_project_kit_version(dest: Path) -> str | None:
-    agents_p = dest / "AGENTS.md"
-    if agents_p.is_file():
-        try:
-            ver = plugin_runtime.parse_kit_version_from_agents(agents_p.read_text(encoding="utf-8-sig"))
-            if ver:
-                return ver
-        except OSError:
-            pass
-    mp = resolve_manifest_path(dest)
-    if mp is not None:
-        try:
-            m_obj = json.loads(mp.read_text(encoding="utf-8-sig"))
-            ver = str(m_obj.get("kit_version", "")).strip() if isinstance(m_obj, dict) else ""
-            if ver and plugin_runtime.parse_semver(ver) is not None:
-                return ver
-        except Exception:
-            pass
     try:
         return common.parse_kit_version()
     except Exception:
@@ -240,31 +218,6 @@ def inspect_plugins_health(dest: Path, *, kit_version: str | None = None) -> dic
     }
 
 
-def _update_manifest_plugins(dest: Path, *, sync_docker_hashes: bool = True) -> None:
-    mp = resolve_manifest_path(dest)
-    if mp is None:
-        return
-    try:
-        manifest = json.loads(mp.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return
-    if not isinstance(manifest, dict):
-        return
-    active, errs = discover_active_plugins(
-        dest, _effective_plugins_dir(), kit_version=_resolve_project_kit_version(dest)
-    )
-    if errs:
-        return
-    plugins_meta = common.build_plugins_manifest_map(dest, active, builtin_plugins_dir=_effective_plugins_dir())
-    manifest["enabled_plugins"] = sorted(plugins_meta.keys())
-    manifest["plugins"] = plugins_meta
-    if sync_docker_hashes:
-        managed = manifest.get("managed")
-        if isinstance(managed, dict) and COMPOSE_REL in managed and (dest / COMPOSE_REL).is_file():
-            managed[COMPOSE_REL] = common.sha256_managed_file(dest / COMPOSE_REL, COMPOSE_REL)
-    write_manifest(dest, manifest)
-
-
 def sync_project_plugins(
     dest: Path,
     *,
@@ -290,7 +243,6 @@ def sync_project_plugins(
     if not flat_errs:
         from . import docker_images
 
-        _update_manifest_plugins(dest.resolve())
         res["docker_bootstrap"] = docker_images.inspect_docker_bootstrap(dest.resolve(), kit_version=eff_ver)
     return res
 
@@ -357,7 +309,6 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
     if sync_res["errors"]:
         raise RuntimeError("插件同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
 
-    _update_manifest_plugins(dest_res)
     return pid, {"source": src_kind, "version": str(pdata["version"]), "sync": sync_res}
 
 
@@ -391,7 +342,6 @@ def remove_plugin(dest: Path, plugin_id: str, *, force: bool = False) -> dict[st
     if sync_res["errors"]:
         raise RuntimeError("插件卸载同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
 
-    _update_manifest_plugins(dest_res)
     return {"removed": plugin_id, "overrides_preserved": overrides_preserved, "sync": sync_res}
 
 
@@ -501,7 +451,6 @@ def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool
         raise FileExistsError(f"目标覆写文件已存在（如需覆盖请传 --force）: {dst_fp}")
     dst_fp.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_fp, dst_fp)
-    _update_manifest_plugins(dest_res)
     return dst_fp
 
 
@@ -543,7 +492,7 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     kit_ver = _resolve_project_kit_version(dest_res)
     active, errs = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
     builtin = discover_builtin_plugins()
-    is_project = (dest_res / common.CONFIG_REL).is_file() or common.resolve_manifest_path(dest_res) is not None
+    is_project = (dest_res / common.CONFIG_REL).is_file()
     if plugin_id in active:
         pdir, pdata, _ = active[plugin_id]
     elif plugin_id in errs:
@@ -611,7 +560,6 @@ def scaffold_new_plugin(
     *,
     name: str = "",
     with_check: bool = False,
-    with_hook: bool = False,
     with_docker: bool = False,
     install: bool = False,
 ) -> dict[str, Any]:
@@ -624,10 +572,10 @@ def scaffold_new_plugin(
     if not dest_res.is_dir():
         raise ValueError(f"目标目录不存在: {dest_res}")
 
-    is_project = (dest_res / COMPOSE_REL).is_file() or (dest_res / MANIFEST_REL).is_file()
+    is_project = (dest_res / CONFIG_REL).is_file() or (dest_res / COMPOSE_REL).is_file()
     if install and not is_project:
         raise ValueError(
-            f"--install 仅支持在派生项目根目录使用（未检测到 {COMPOSE_REL} 或 {MANIFEST_REL}）: {dest_res}"
+            f"--install 仅支持在派生项目根目录使用（未检测到 {CONFIG_REL} 或 {COMPOSE_REL}）: {dest_res}"
         )
 
     target_dir = (dest_res / PROJECT_PLUGINS_REL / pid) if install else (dest_res / pid)
@@ -646,17 +594,6 @@ def scaffold_new_plugin(
             "enable": [check_name],
             "default_options": {},
         }
-    if with_hook:
-        hook_rel = f"scripts/hook_{safe_id}.py"
-        contributions["hooks"] = {"pre-edit": hook_rel}
-        contributions["tools"] = [
-            {
-                "scenario": f"自测 {display_name} 运行时钩子",
-                "script": hook_rel,
-                "summary": f"{display_name} pre-edit 钩子脚本（由 awkit hook 调度）",
-                "usage": f"awkit run {pid} hook_{safe_id} pre-edit --path src/example.py",
-            }
-        ]
     if with_docker:
         contributions["docker"] = {
             "requirements_file": "requirements.txt",
@@ -687,8 +624,6 @@ def scaffold_new_plugin(
     ]
     if with_check:
         skill_lines.append(f"- 质检模块：`{check_name}`（`awkit lint --only {check_name}`）")
-    if with_hook:
-        skill_lines.append(f"- 运行时钩子：`scripts/hook_{safe_id}.py`（通过 `awkit hook` 调度）")
     if with_docker:
         skill_lines.append("- Docker 依赖：`requirements.txt`（`awkit plugin sync` 自动合并至 `.docker/requirements.txt`）")
 
@@ -720,32 +655,6 @@ def scaffold_new_plugin(
         )
         created_files.append(f"checks/check_{safe_id}.py")
 
-    if with_hook:
-        hk_fp = target_dir / "scripts" / f"hook_{safe_id}.py"
-        hk_fp.parent.mkdir(parents=True, exist_ok=True)
-        hk_fp.write_text(
-            "#!/usr/bin/env python3\n"
-            "# -*- coding: utf-8 -*-\n"
-            f'"""{display_name} 运行时钩子示例（纯标准库）。"""\n'
-            "from __future__ import annotations\n\n"
-            "import argparse\n"
-            "import sys\n\n\n"
-            "def main(argv: list[str] | None = None) -> int:\n"
-            "    ap = argparse.ArgumentParser()\n"
-            '    ap.add_argument("event", choices=["session-start", "pre-edit", "pre-bash", "stop"])\n'
-            '    ap.add_argument("--root", default=".")\n'
-            '    ap.add_argument("--format", default="auto")\n'
-            '    ap.add_argument("--path", default="")\n'
-            '    ap.add_argument("--cmd", default="")\n'
-            "    _ = ap.parse_args(argv)\n"
-            "    return 0\n\n\n"
-            'if __name__ == "__main__":\n'
-            "    raise SystemExit(main())\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        created_files.append(f"scripts/hook_{safe_id}.py")
-
     if with_docker:
         req_fp = target_dir / "requirements.txt"
         req_fp.write_text(f"# {pid} 增量 Python 依赖\n", encoding="utf-8", newline="\n")
@@ -756,7 +665,6 @@ def scaffold_new_plugin(
         sync_res = sync_project_plugins(dest_res, kit_version=_resolve_project_kit_version(dest_res))
         if sync_res["errors"]:
             raise RuntimeError("插件安装后同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
-        _update_manifest_plugins(dest_res)
 
     return {
         "plugin_id": pid,

@@ -21,10 +21,6 @@
     "docker": {
       "requirements_file": "requirements.txt",
       "needs_host_fonts": false
-    },
-    "log_tags": {
-      "calc": "数值计算、仿真模型与基准数据（src/、results/）",
-      "plot": "科研图表绘制、可视化脚本与图像产出"
     }
   }
 }

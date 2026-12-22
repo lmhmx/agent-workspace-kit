@@ -1,24 +1,6 @@
 {
-  "enabled_plugins": [
-    "agent-hooks",
-    "changelog"
-  ],
   "enabled": [
     "governance"
   ],
-  "disabled": [],
-  "targets": {},
-  "options": {
-    "governance": {
-      "part_a_max_lines": 55,
-      "part_a_a1_max_lines": 18,
-      "part_a_a2_max_lines": 12,
-      "part_a_a3_max_lines": 10,
-      "a3_max_items": 8,
-      "a4_max_rows": 12,
-      "nested_agents_skip_dirs": [
-        "template"
-      ]
-    }
-  }
+  "enabled_plugins": []
 }
