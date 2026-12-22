@@ -189,35 +189,6 @@ def resolve_plugin_specs(
     return result
 
 
-def inspect_plugins_health(dest: Path, *, kit_version: str | None = None) -> dict[str, Any]:
-    eff_ver = kit_version or _resolve_project_kit_version(dest)
-    active, plugin_errors = discover_active_plugins(dest, _effective_plugins_dir(), kit_version=eff_ver)
-    valid_plugins = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active.items()}
-    conflict_errors = check_plugin_conflicts(
-        [(pid, pdir, pdata) for pid, (pdir, pdata) in sorted(valid_plugins.items())],
-        root=dest,
-    )
-    drift_warnings = check_plugins_sync_status(dest, kit_version=eff_ver) if not plugin_errors else []
-    flat_errors: list[str] = []
-    for k, errs in sorted(plugin_errors.items()):
-        if isinstance(errs, list):
-            flat_errors.extend(f"{k}: {e}" for e in errs)
-        else:
-            flat_errors.append(f"{k}: {errs}")
-    flat_errors.extend(conflict_errors)
-    out_of_sync = list(drift_warnings)
-    return {
-        "ok": not flat_errors and not out_of_sync,
-        "plugins": sorted(valid_plugins.keys()),
-        "errors": flat_errors,
-        "out_of_sync": out_of_sync,
-        "valid_plugins": valid_plugins,
-        "plugin_errors": plugin_errors,
-        "conflict_errors": conflict_errors,
-        "drift_warnings": drift_warnings,
-    }
-
-
 def sync_project_plugins(
     dest: Path,
     *,
@@ -433,6 +404,78 @@ def collect_project_python_deps(dest: Path) -> tuple[list[str], list[str]]:
     return dep_lines, pkg_specs
 
 
+def manage_project_python_deps(
+    dest: Path,
+    *,
+    out: Path | None = None,
+    install: bool = False,
+    python_exe: Path | None = None,
+    capture_output: bool = False,
+) -> dict[str, Any]:
+    """汇总、按需导出或安装活跃插件声明的 Python 依赖。"""
+    dest_res = dest.resolve()
+    dep_lines, pkg_specs = collect_project_python_deps(dest_res)
+    target_py = resolve_target_python(dest_res, python_exe)
+
+    out_written: str | None = None
+    if out is not None:
+        out_fp = out if out.is_absolute() else (dest_res / out)
+        old_txt = out_fp.read_text(encoding="utf-8-sig") if out_fp.is_file() else "# 项目 Python 依赖清单\n"
+        new_txt = plugin_runtime.apply_dep_file_plugin_block(old_txt, dep_lines)
+        out_fp.parent.mkdir(parents=True, exist_ok=True)
+        out_fp.write_text(new_txt, encoding="utf-8", newline="\n")
+        out_written = str(out_fp.resolve())
+
+    if install and pkg_specs:
+        if capture_output:
+            res = subprocess.run(
+                [target_py, "-m", "pip", "install", *pkg_specs],
+                cwd=str(dest_res),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode != 0:
+                return {
+                    "ok": False,
+                    "dest": str(dest_res),
+                    "python": target_py,
+                    "lines": dep_lines,
+                    "packages": pkg_specs,
+                    "out_file": out_written,
+                    "installed": False,
+                    "exit_code": res.returncode,
+                    "error": ((res.stderr or "") + "\n" + (res.stdout or "")).strip()[-800:],
+                }
+        else:
+            res = subprocess.run([target_py, "-m", "pip", "install", *pkg_specs], cwd=str(dest_res), check=False)
+            if res.returncode != 0:
+                return {
+                    "ok": False,
+                    "dest": str(dest_res),
+                    "python": target_py,
+                    "lines": dep_lines,
+                    "packages": pkg_specs,
+                    "out_file": out_written,
+                    "installed": False,
+                    "exit_code": res.returncode,
+                    "error": "",
+                }
+
+    return {
+        "ok": True,
+        "dest": str(dest_res),
+        "python": target_py,
+        "lines": dep_lines,
+        "packages": pkg_specs,
+        "out_file": out_written,
+        "installed": bool(install),
+        "exit_code": 0,
+    }
+
+
 def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool = False) -> Path:
     """从内置插件导出单个资源文件至项目 .awkit/plugins/<id>/<file> 以便项目级覆写。"""
     dest_res = dest.resolve()
@@ -550,7 +593,8 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
         "AWKIT_PLUGIN_CONFIG_JSON": json.dumps(plugin_cfg, ensure_ascii=False),
         "PYTHONPATH": new_pp,
     }
-    res = subprocess.run([sys.executable, str(script_fp), *extra_args], cwd=str(dest_res), env=env, check=False)
+    target_py = sys.executable if common.is_in_container() else resolve_target_python(dest_res)
+    res = subprocess.run([target_py, str(script_fp), *extra_args], cwd=str(dest_res), env=env, check=False)
     return res.returncode
 
 

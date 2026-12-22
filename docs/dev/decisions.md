@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D055`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、全项目 `@HUMAN` 扫描、`reference/` 只读与 `releases/` 只增不改检查、`.gitattributes` 跨平台换行统一）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D056`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查与 `init --in-place`）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -358,3 +358,13 @@
   - 坚持单人视角极简一体化设计（`README.md` 承载当前进展与任务、单文件 `docs/dev/decisions.md`、`AGENTS.md` `A3` 主动沉淀、纯 `@HUMAN` 批注），不为多人并行引入拆分与仪式税。
   - 若项目需要多人协作，由用户自行将本工具与外部协作工具（Git 分支/PR、Issue 看板等）配合使用，本工具不集成多人协作功能。
 - **原因与否决方案**：聚焦个人高效开发与低心智负担；否决内置 `--team` 模式或拆分单文件进度/决策架构，后续演进无需再考虑多人协作需求。
+
+## D056 全仓架构审计收口：过期文档清理、`brief` 注释级扫描、`--in-place` 与死代码清理
+
+- **日期**：2026-12-22 ｜ **状态**：生效
+- **决策**：清理插件 `SKILL.md` 与 CLI 中残留的 D052/D053 过期指令，修复 `brief` 源码字面量误报与 `.docker/` 同步漂移漏检，补齐单人老项目 `--in-place` 原位接入、根 `requirements.txt` 合并及虚拟环境感知 `awkit run`。
+- **核心约定与边界**：
+  - `lint.py` 仅从源码注释区提取 `@HUMAN` 批注（跳过字符串字面量与正则）；`check_governance.py` 接入 `check_plugins_sync_status` 告警 `.docker/` 漂移。
+  - `awkit init --in-place` 仅补齐缺失模板文件并合并 `enabled_plugins`，不覆写已有文件；`awkit run` 在宿主机优先解析 `.venv` 解释器；Docker 构建自动去重合并根目录 `requirements.txt`。
+  - 清理 `common.py`/`plugins.py`/`plugin_runtime.py` 中 D052 裁撤后的无用函数，并将 `plugin deps` 编排逻辑下沉出 `cli.py`。
+- **原因与否决方案**：消除过期文档对 AI 的误导、提升既有项目接入与本机/容器切换体验并保持核心引擎精简。

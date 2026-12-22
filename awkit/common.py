@@ -3,7 +3,6 @@
 """模板派生与升级共用的公共引擎（纯标准库，直接复用 awkit.plugin_runtime）。"""
 from __future__ import annotations
 
-import hashlib
 import importlib.metadata
 import json
 import os
@@ -11,7 +10,6 @@ import re
 import subprocess
 import sys
 import tomllib
-import urllib.parse
 from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -72,9 +70,6 @@ BRIDGE_SPECS: dict[str, tuple[str, str]] = {
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DIR_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 LEFTOVER_RE = re.compile(r"\{\{(?:PROJECT_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|KIT_VERSION)\}\}")
-_SCP_REMOTE_RE = re.compile(
-    r"^(?P<user>[^/@:\s]+)(?::(?P<password>[^/@\s]*))?@(?P<host>[A-Za-z0-9._-]+):(?P<path>[^\s]+)$"
-)
 
 COMPOSE_REL: str = plugin_runtime.COMPOSE_REL
 DOCKER_ENV_REL: str = plugin_runtime.DOCKER_ENV_REL
@@ -216,74 +211,6 @@ def get_kit_commit() -> str:
     return "unknown"
 
 
-def sanitize_git_remote(url: str) -> str:
-    raw = (url or "").strip()
-    if not raw:
-        return ""
-    if "://" in raw:
-        parsed = urllib.parse.urlsplit(raw)
-        scheme = parsed.scheme.lower()
-        if scheme not in ("http", "https", "ssh", "git"):
-            return ""
-        host = parsed.hostname
-        if not host:
-            return ""
-        hostport = f"[{host}]" if ":" in host else host
-        try:
-            port = parsed.port
-        except ValueError:
-            return ""
-        if port is not None:
-            hostport = f"{hostport}:{port}"
-        return urllib.parse.urlunsplit((scheme, hostport, parsed.path, "", ""))
-
-    m_scp = _SCP_REMOTE_RE.match(raw)
-    if m_scp:
-        host = m_scp.group("host")
-        path = m_scp.group("path")
-        if len(host) <= 1 or "\\" in path:
-            return ""
-        if m_scp.group("password") is not None:
-            return f"{host}:{path}"
-        return f"{m_scp.group('user')}@{host}:{path}"
-
-    return ""
-
-
-def get_kit_source(repo_root: Path | None = None) -> str:
-    root = repo_root or REPO_ROOT
-    if (root / ".git").exists():
-        try:
-            res = subprocess.run(
-                ["git", "-C", str(root), "remote", "get-url", "origin"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-        except OSError:
-            res = None
-        if res is not None and res.returncode == 0 and res.stdout.strip():
-            return sanitize_git_remote(res.stdout.strip())
-    if repo_root is None:
-        raw_url = _read_direct_url_info().get("url")
-        if isinstance(raw_url, str) and raw_url.strip():
-            return sanitize_git_remote(raw_url)
-    return ""
-
-
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    try:
-        return sha256_text(path.read_text(encoding="utf-8"))
-    except UnicodeDecodeError:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _parse_semver(ver: str) -> tuple[int, int, int] | None:
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)", ver.strip().lstrip("v"))
     if not m:
@@ -334,18 +261,3 @@ def write_devcontainer_file(dest: Path, project_title: str) -> Path:
     fp.parent.mkdir(parents=True, exist_ok=True)
     fp.write_text(build_devcontainer_json(project_title), encoding="utf-8", newline="\n")
     return fp
-
-
-def append_lines(path: Path, lines: list[str]) -> list[str]:
-    if not lines:
-        return []
-    old = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
-    existing_set = {l.strip() for l in old.splitlines() if l.strip()}
-    to_add = [l for l in lines if not l.strip() or l.strip() not in existing_set]
-    if not any(l.strip() for l in to_add):
-        return []
-    sep = "\n" if old and not old.endswith("\n") else ""
-    extra = ("\n" if old.strip() else "") + "\n".join(to_add) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(old + sep + extra, encoding="utf-8", newline="\n")
-    return to_add

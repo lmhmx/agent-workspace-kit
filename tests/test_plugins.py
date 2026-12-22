@@ -380,6 +380,28 @@ class PluginsTests(unittest.TestCase):
             r_bad = _awkit(["run", "sci-compute", "provenance", "--dest", str(dest), "--", "stamp", "results/arr.json"])
             self.assertNotEqual(r_bad.returncode, 0)
 
+    def test_run_plugin_tool_uses_project_venv_python_on_host(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import plugins as kit_plugins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "venv_run_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(dest), "--name", "venv_run_proj", "--plugins", "sci-compute"]).returncode,
+                0,
+            )
+            fake_venv_py = dest / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+            fake_venv_py.parent.mkdir(parents=True, exist_ok=True)
+            fake_venv_py.write_text("", encoding="utf-8")
+
+            with mock.patch.object(kit_plugins.common, "is_in_container", return_value=False), mock.patch.object(
+                kit_plugins.subprocess, "run", return_value=mock.Mock(returncode=0)
+            ) as mock_run:
+                rc = kit_plugins.run_plugin_tool(dest, "sci-compute", "provenance", ["--help"])
+            self.assertEqual(rc, 0)
+            called_cmd = mock_run.call_args[0][0]
+            self.assertEqual(Path(called_cmd[0]).resolve(), fake_venv_py.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

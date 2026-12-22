@@ -44,7 +44,7 @@ awkit run vscode-devcontainer setup_devcontainer -- --check
 - **保留全部人工定制**：
   - 若 `.devcontainer/devcontainer.json` 已存在，完整保留原有扩展列表、设置与自定义字段，仅确保 `dockerComposeFile` 包含 `../.docker/compose.override.yml`；
   - 若 `.docker/compose.override.yml` 已存在，保留原有 GPU/端口/网络配置并做块级安全合并，若遇到不支持的流式 YAML 或 `docker compose config -q` 校验不通过，自动回滚并打印手动合并片段。
-- **本机无容器模式（`--no-docker`）**：项目未启用 `.docker/compose.yml` 时脚本直接报错退出，不做任何写入。
+- **本机无容器模式（未启用 `.docker/`）**：项目未启用 `.docker/compose.yml` 时脚本直接报错退出，不做任何写入。
 
 ## 4. 常见排坑
 

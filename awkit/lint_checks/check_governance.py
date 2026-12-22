@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from awkit.lint_checks import LintContext
+from awkit.plugin_runtime import check_plugins_sync_status
 
 NAME = "governance"
 DESCRIPTION = "检查 .gitignore 敏感密钥兜底、核心文档断链及 reference/releases 只读冻结保护"
@@ -138,4 +139,5 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
     issues = _check_gitignore(ctx.root) + _check_doc_links(ctx.root)
     prot_issues, prot_warnings = _check_protected_dirs(ctx.root)
     issues.extend(prot_issues)
-    return issues, prot_warnings
+    sync_warnings = check_plugins_sync_status(ctx.root)
+    return issues, [*prot_warnings, *sync_warnings]

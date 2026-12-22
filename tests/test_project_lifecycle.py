@@ -44,10 +44,6 @@ class ProjectLifecycleTests(unittest.TestCase):
             "",
         )
         self.assertEqual(kit_common.detect_host_uid_gid(system="Windows"), (0, 0))
-        self.assertEqual(
-            kit_common.sanitize_git_remote("https://user:secret@github.com/org/repo.git?token=abc"),
-            "https://github.com/org/repo.git",
-        )
         self.assertEqual(kit_common.COMPOSE_REL, ".docker/compose.yml")
         self.assertEqual(kit_common.DOCKER_ENV_REL, ".docker/.env")
 
@@ -166,6 +162,39 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue((exist_dest / "CLAUDE.md").is_file())
             self.assertTrue((exist_dest / ".docker" / "compose.yml").is_file())
             self.assertTrue((exist_dest / ".devcontainer" / "devcontainer.json").is_file())
+
+            # --in-place 与 --archive-existing 互斥；--in-place 原位补齐不覆盖已有文件
+            both_bad = _awkit(
+                ["init", "--dest", str(exist_dest), "--name", "existing_proj", "--in-place", "--archive-existing"]
+            )
+            self.assertEqual(both_bad.returncode, 1)
+
+            inplace_dest = Path(tmp) / "inplace_proj"
+            (inplace_dest / "src").mkdir(parents=True, exist_ok=True)
+            (inplace_dest / "README.md").write_text("# My Existing Project\n", encoding="utf-8")
+            (inplace_dest / "src" / "existing.py").write_text("TAG = '{{PROJECT_NAME}}'\n", encoding="utf-8")
+            inp_res = _awkit(
+                ["init", "--dest", str(inplace_dest), "--name", "inplace_proj", "--in-place", "--plugins", "all"]
+            )
+            self.assertEqual(inp_res.returncode, 0, msg=inp_res.stdout + inp_res.stderr)
+            self.assertFalse((inplace_dest / "legacy").exists())
+            self.assertEqual((inplace_dest / "README.md").read_text(encoding="utf-8"), "# My Existing Project\n")
+            self.assertEqual((inplace_dest / "src" / "existing.py").read_text(encoding="utf-8"), "TAG = '{{PROJECT_NAME}}'\n")
+            self.assertTrue((inplace_dest / "AGENTS.md").is_file())
+            self.assertTrue((inplace_dest / ".gitattributes").is_file())
+            self.assertTrue((inplace_dest / ".gitignore").is_file())
+            self.assertTrue((inplace_dest / ".awkit" / "config.json").is_file())
+            self.assertTrue((inplace_dest / "docs" / "dev" / "decisions.md").is_file())
+            self.assertIn("remote-docker", inp_res.stdout)
+            self.assertIn("vscode-devcontainer", inp_res.stdout)
+
+            # Dockerfile.dockerignore 与 Dockerfile 自动合并根目录 requirements.txt
+            _ensure_scripts_on_path()
+            from awkit import common as kit_common
+            dignore = (kit_common.DOCKER_PROJECT_TEMPLATE_DIR / "Dockerfile.dockerignore").read_text(encoding="utf-8")
+            dfile = (kit_common.DOCKER_PROJECT_TEMPLATE_DIR / "Dockerfile").read_text(encoding="utf-8")
+            self.assertIn("!requirements.txt", dignore)
+            self.assertIn("/tmp/kit-ctx/requirements.txt", dfile)
 
     def test_awkit_cli_docker_images_and_upward_dest(self) -> None:
         pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))

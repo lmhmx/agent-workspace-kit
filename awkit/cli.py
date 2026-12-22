@@ -30,14 +30,13 @@ from .common import (
 from .plugin_runtime import COMPOSE_REL, DOCKER_ENV_REL, sha256_dir
 from .plugins import (
     PROJECT_PLUGINS_REL,
-    collect_project_python_deps,
     discover_builtin_plugins,
     export_plugin_file,
     format_plugins_list,
     install_plugin,
     list_project_plugin_tools,
+    manage_project_python_deps,
     remove_plugin,
-    resolve_target_python,
     run_plugin_tool,
     scaffold_new_plugin,
     show_plugin_doc,
@@ -180,10 +179,16 @@ def _cmd_plugin_add(argv: list[str]) -> int:
                 f"请回到宿主机执行 `awkit plugin sync && docker compose -f {COMPOSE_REL} up -d --build`（或 Rebuild Container）使其生效。"
             )
     elif not has_compose:
-        print(
-            f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明或用 `awkit run --list` 查看可用工具；"
-            "如需启用容器环境可运行 `awkit docker init`。"
-        )
+        if pid in ("remote-docker", "vscode-devcontainer"):
+            print(
+                f"[WARN] 插件 `{pid}` 依赖 .docker/ 容器编排；当前为纯本机模式，"
+                "请运行 `awkit docker init` 启用容器编排后再配合使用。"
+            )
+        else:
+            print(
+                f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明或用 `awkit run --list` 查看可用工具；"
+                "如需启用容器环境可运行 `awkit docker init`。"
+            )
     return 0
 
 
@@ -399,8 +404,13 @@ def _cmd_plugin_deps(argv: list[str]) -> int:
 
     dest = resolve_default_dest(args.dest)
     try:
-        dep_lines, pkg_specs = collect_project_python_deps(dest)
-        target_py = resolve_target_python(dest, args.python)
+        res = manage_project_python_deps(
+            dest,
+            out=args.out,
+            install=args.install,
+            python_exe=args.python,
+            capture_output=args.json,
+        )
     except (ValueError, FileNotFoundError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "dest": str(dest), "error": str(exc)}, ensure_ascii=False, indent=2))
@@ -408,60 +418,35 @@ def _cmd_plugin_deps(argv: list[str]) -> int:
             print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
-    out_written: str | None = None
-    if args.out is not None:
-        out_fp = args.out if args.out.is_absolute() else (dest / args.out)
-        old_txt = out_fp.read_text(encoding="utf-8-sig") if out_fp.is_file() else "# 项目 Python 依赖清单\n"
-        new_txt = plugin_runtime.apply_dep_file_plugin_block(old_txt, dep_lines)
-        out_fp.parent.mkdir(parents=True, exist_ok=True)
-        out_fp.write_text(new_txt, encoding="utf-8", newline="\n")
-        out_written = str(out_fp.resolve())
-
-    installed_rc = 0
-    if args.install and pkg_specs:
+    if not res["ok"]:
         if args.json:
-            res = subprocess.run(
-                [target_py, "-m", "pip", "install", *pkg_specs],
-                cwd=str(dest),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-        else:
-            res = subprocess.run([target_py, "-m", "pip", "install", *pkg_specs], cwd=str(dest), check=False)
-        installed_rc = res.returncode
-        if installed_rc != 0:
-            if args.json:
-                err_out = ((res.stderr or "") + "\n" + (res.stdout or "")).strip()[-800:]
-                print(
-                    json.dumps(
-                        {
-                            "ok": False,
-                            "dest": str(dest),
-                            "python": target_py,
-                            "packages": pkg_specs,
-                            "exit_code": installed_rc,
-                            "error": err_out,
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    )
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "dest": res["dest"],
+                        "python": res["python"],
+                        "packages": res["packages"],
+                        "exit_code": res["exit_code"],
+                        "error": res.get("error", ""),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
                 )
-            return installed_rc
+            )
+        return int(res["exit_code"] or 1)
 
     if args.json:
         print(
             json.dumps(
                 {
                     "ok": True,
-                    "dest": str(dest),
-                    "python": target_py,
-                    "lines": dep_lines,
-                    "packages": pkg_specs,
-                    "out_file": out_written,
-                    "installed": bool(args.install),
+                    "dest": res["dest"],
+                    "python": res["python"],
+                    "lines": res["lines"],
+                    "packages": res["packages"],
+                    "out_file": res["out_file"],
+                    "installed": res["installed"],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -469,11 +454,14 @@ def _cmd_plugin_deps(argv: list[str]) -> int:
         )
         return 0
 
+    dep_lines = res["lines"]
+    pkg_specs = res["packages"]
+    out_written = res["out_file"]
     if out_written:
         print(f"[OK] 已将插件 Python 依赖区块写入: {out_written}（共 {len(pkg_specs)} 项依赖）")
     if args.install:
         if pkg_specs:
-            print(f"[OK] 已在目标 Python 环境 ({target_py}) 中安装 {len(pkg_specs)} 项插件依赖。")
+            print(f"[OK] 已在目标 Python 环境 ({res['python']}) 中安装 {len(pkg_specs)} 项插件依赖。")
         else:
             print("[INFO] 当前活跃插件未声明额外 Python 依赖。")
     if not out_written and not args.install:
@@ -590,8 +578,8 @@ def _cmd_run(argv: list[str]) -> int:
         prog="awkit run",
         description="运行活跃插件脚本工具，或经 --verify 按模块运行项目业务验证项",
     )
-    ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 changelog / report-cn；省略或传 --list 时列出可用插件工具）")
-    ap.add_argument("tool", nargs="?", help="工具脚本名（如 log_tool / tex_to_docx，不含 .py 亦可）")
+    ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 report-cn / sci-compute；省略或传 --list 时列出可用插件工具）")
+    ap.add_argument("tool", nargs="?", help="工具脚本名（如 tex_to_docx / provenance，不含 .py 亦可）")
     ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
     ap.add_argument("--verify", action="store_true", help="切换为按模块业务验证模式（awkit run --verify <name> | --changed | --all | --list）")
     ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")

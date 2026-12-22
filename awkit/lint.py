@@ -464,11 +464,88 @@ _HUMAN_NOTE_SKIP_DIRS = {
     "releases",
     "legacy",
 }
-_HUMAN_NOTE_SKIP_FILES = {"docs/dev/changelog.md", "docs/dev/decisions.md"}
+_HUMAN_NOTE_SKIP_FILES = {"docs/dev/decisions.md"}
 _HUMAN_NOTE_EXTS = {".md", ".txt", ".py", ".js", ".ts", ".tsx", ".jsx", ".tex", ".yml", ".yaml", ".toml", ".sh", ".ps1", ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".java", ".r", ".m"}
+_HASH_COMMENT_EXTS = {".py", ".sh", ".ps1", ".yml", ".yaml", ".toml", ".r"}
+_C_COMMENT_EXTS = {".js", ".ts", ".tsx", ".jsx", ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".java"}
+_PCT_COMMENT_EXTS = {".tex", ".m"}
 _HUMAN_REVIEW_RE = re.compile(r"@HUMAN\[\s*to[- ]be[- ]reviewed\s*\]", re.IGNORECASE)
 _HUMAN_TAG_RE = re.compile(r"@HUMAN\b")
 _MD_CHECKED_ITEM_RE = re.compile(r"^\s*[-*+]\s+\[[xX]\]\s+")
+
+
+def _extract_code_comment(line: str, ext: str, in_block_comment: bool) -> tuple[str, bool]:
+    """从单行源码中提取注释文本，跳过字符串字面量与正则，避免假阳性。"""
+    if ext in _HASH_COMMENT_EXTS:
+        quote: str | None = None
+        escaped = False
+        for idx, ch in enumerate(line):
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and quote is not None:
+                escaped = True
+                continue
+            if quote is not None:
+                if ch == quote:
+                    quote = None
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                continue
+            if ch == "#":
+                return line[idx:], False
+        return "", False
+
+    if ext in _PCT_COMMENT_EXTS:
+        for idx, ch in enumerate(line):
+            if ch == "%" and (idx == 0 or line[idx - 1] != "\\"):
+                return line[idx:], False
+        return "", False
+
+    if ext in _C_COMMENT_EXTS:
+        parts: list[str] = []
+        i = 0
+        n = len(line)
+        quote = None
+        escaped = False
+        while i < n:
+            if in_block_comment:
+                end_idx = line.find("*/", i)
+                if end_idx == -1:
+                    parts.append(line[i:])
+                    return " ".join(parts), True
+                parts.append(line[i : end_idx + 2])
+                in_block_comment = False
+                i = end_idx + 2
+                continue
+            ch = line[i]
+            if escaped:
+                escaped = False
+                i += 1
+                continue
+            if quote is not None:
+                if ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+                i += 1
+                continue
+            if line.startswith("//", i):
+                parts.append(line[i:])
+                break
+            if line.startswith("/*", i):
+                in_block_comment = True
+                i += 2
+                continue
+            i += 1
+        return " ".join(parts), in_block_comment
+
+    return line, False
 
 
 def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -495,7 +572,9 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[s
             raw_text = fp.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
-        is_md = fp.suffix.lower() == ".md"
+        ext = fp.suffix.lower()
+        is_md = ext == ".md"
+        is_text_doc = ext in (".md", ".txt")
         if is_md:
             # 保留换行数以确保行号准确
             raw_text = re.sub(
@@ -505,6 +584,7 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[s
             )
         raw_lines = raw_text.splitlines()
         in_fence = False
+        in_block_comment = False
         for lineno, line in enumerate(raw_lines, 1):
             stripped = line.strip()
             if is_md and stripped.startswith("```"):
@@ -514,11 +594,17 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[s
                 continue
             if is_md and _MD_CHECKED_ITEM_RE.match(line):
                 continue
-            # Markdown 跳过任意反引号内文本；代码文件仅跳过 `@HUMAN...` 语法说明
-            no_code = re.sub(r"`[^`]*`", "", line) if is_md else re.sub(r"`@HUMAN[^`]*`", "", line)
-            if _HUMAN_REVIEW_RE.search(no_code):
+            if is_text_doc:
+                # Markdown / txt 跳过反引号内语法说明
+                candidate = re.sub(r"`[^`]*`", "", line) if is_md else line
+            else:
+                comment_txt, in_block_comment = _extract_code_comment(line, ext, in_block_comment)
+                if not comment_txt:
+                    continue
+                candidate = re.sub(r"`@HUMAN[^`]*`", "", comment_txt)
+            if _HUMAN_REVIEW_RE.search(candidate):
                 status = "to_be_reviewed"
-            elif _HUMAN_TAG_RE.search(no_code):
+            elif _HUMAN_TAG_RE.search(candidate):
                 status = "open"
             else:
                 continue

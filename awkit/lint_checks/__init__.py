@@ -48,8 +48,6 @@ from ..plugin_runtime import (  # noqa: F401
     resolve_within_dir,
     safe_rel_posix,
     sha256_dir,
-    sha256_file,
-    sha256_norm,
     static_check_name,
     sync_plugins,
     validate_plugin_dir,

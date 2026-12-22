@@ -198,7 +198,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("check_zz", plug_list["load_errors"])
             shutil.rmtree(hijack_dir)
 
-            # 2) @HUMAN 两态批注 + verify + tasks + 中文路径 git status
+            # 2) `@HUMAN` 两态批注 + verify + tasks + 中文路径 git status
             (dest / "src" / "core").mkdir(parents=True, exist_ok=True)
             (dest / "src" / "core" / "app.py").write_text(
                 "# @HUMAN: 确认此处阈值\n# @HUMAN[to be reviewed]: 已改好待验收\nVALUE = 1\n",
@@ -328,7 +328,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue(any("reference/" in i for i in json.loads(ref_bad.stdout)["issues"]))
             self.assertEqual(_run(["git", "checkout", "--", "reference/spec.txt"], cwd=dest).returncode, 0)
 
-            # 3) brief 全项目 @HUMAN 扫描：覆盖 tests/、跳过 AGENTS.md 与 reference/releases、优先 open 并报告截断
+            # 3) brief 全项目 `@HUMAN` 扫描：覆盖 tests/、跳过 AGENTS.md 与 reference/releases、优先 open 并报告截断
             (dest / "tests").mkdir(parents=True, exist_ok=True)
             review_lines = "\n".join(f"# @HUMAN[to be reviewed]: item {i}" for i in range(16))
             (dest / "tests" / "test_app.py").write_text(
@@ -352,6 +352,42 @@ class GovernanceTests(unittest.TestCase):
             (dest / "docs" / "dev" / "tasks" / "feat.md").write_text("# Feat\n- [ ] wip\n", encoding="utf-8")
             brief_j2 = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
             self.assertFalse(brief_j2["handoff_reminder"])
+
+            # 5) 源码中的字符串字面量/正则不误报，仅真实注释触发 `@HUMAN`
+            (dest / "src" / "code_comments.py").write_text(
+                'PAT = "@HUMAN"\n'
+                'MSG = "see # @HUMAN inside string"\n'
+                'x = 1  # @HUMAN: 行内注释应命中\n',
+                encoding="utf-8",
+            )
+            (dest / "src" / "app.ts").write_text(
+                'const s = "// @HUMAN inside ts string";\n'
+                'const y = 2; // @HUMAN: ts 注释应命中\n',
+                encoding="utf-8",
+            )
+            brief_j3 = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
+            code_hits = [h for h in brief_j3["human_notes"] if h["file"] in ("src/code_comments.py", "src/app.ts")]
+            self.assertEqual([(h["file"], h["line"]) for h in code_hits], [("src/app.ts", 2), ("src/code_comments.py", 3)])
+
+    def test_lint_detects_docker_plugin_sync_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "drift_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(dest), "--name", "drift_proj", "--docker", "--plugins", "none"]).returncode,
+                0,
+            )
+            cfg_p = dest / ".awkit" / "config.json"
+            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+            cfg["enabled_plugins"] = ["sci-compute", "report-cn"]
+            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            lint_drift = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(lint_drift["ok"])
+            self.assertTrue(any("awkit plugin sync" in w for w in lint_drift["warnings"]), msg=lint_drift)
+
+            self.assertEqual(_awkit(["plugin", "sync", "--dest", str(dest)]).returncode, 0)
+            lint_clean = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertEqual(lint_clean["warnings"], [])
 
 
 if __name__ == "__main__":

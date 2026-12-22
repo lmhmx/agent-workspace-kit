@@ -106,6 +106,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     ap.add_argument("--build-image", action="store_true", help="可选：自动启用 --docker 并在宿主机构建所需共享基础镜像")
     ap.add_argument("--archive-existing", action="store_true", help="目标目录已存在时自动存档原有内容，不交互询问")
     ap.add_argument("--archive-dir", default="legacy", help="已有内容存档子目录名（默认 legacy）")
+    ap.add_argument("--in-place", action="store_true", help="原位补齐缺失的模板文件与配置，不归档或覆盖已有文件（与 --archive-existing 互斥）")
     ap.add_argument("--dry-run", action="store_true", help="仅预演将执行的操作，不实际创建目录或写入文件")
     return ap
 
@@ -120,12 +121,11 @@ class _InitContext:
     title: str
     desc: str
     docker_enabled: bool
+    in_place: bool
     bridges: list[str]
     selected_entries: list[tuple[str, Path, dict[str, Any], str]]
     selected_ids: list[str]
     tpl_version: str
-    kit_commit: str
-    kit_source: str
     base_image: str
     box_base_img: str
     needs_host_fonts: bool
@@ -149,6 +149,9 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
         return None
     if not DIR_NAME_RE.match(args.archive_dir) or args.archive_dir == ".git":
         print(f"[FAIL] 非法 --archive-dir {args.archive_dir!r}（须为有效子目录名且不能为 .git）", file=sys.stderr)
+        return None
+    if args.in_place and args.archive_existing:
+        print("[FAIL] --in-place 与 --archive-existing 不能同时使用", file=sys.stderr)
         return None
     docker_enabled = bool(args.docker or args.devcontainer or args.build_image)
 
@@ -221,7 +224,7 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     planned_archive_name = ""
     if dest_resolved.is_dir():
         existing_entries = [p for p in sorted(dest_resolved.iterdir()) if p.name != ".git"]
-        if existing_entries:
+        if existing_entries and not args.in_place:
             planned_archive_name = args.archive_dir
             if (dest_resolved / planned_archive_name).exists():
                 planned_archive_name = f"{args.archive_dir}_{now_bj.strftime('%Y%m%d-%H%M%S')}"
@@ -233,12 +236,11 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
         title=args.title or args.name,
         desc=args.desc,
         docker_enabled=docker_enabled,
+        in_place=bool(args.in_place),
         bridges=bridges,
         selected_entries=selected_entries,
         selected_ids=selected_ids,
         tpl_version=tpl_version,
-        kit_commit=common.get_kit_commit(),
-        kit_source=common.get_kit_source(),
         base_image=base_image,
         box_base_img=box_base_img,
         needs_host_fonts=needs_host_fonts,
@@ -254,7 +256,10 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
 def _print_dry_run_plan(ctx: _InitContext, args: argparse.Namespace) -> int:
     print(f"[DRY-RUN] 预演派生新项目 -> {ctx.dest_resolved}")
     if ctx.existing_entries:
-        print(f"  - 存档原有 {len(ctx.existing_entries)} 项内容 -> {ctx.planned_archive_name}/（根目录 .git/ 将保留）")
+        if ctx.in_place:
+            print(f"  - 原位模式 (--in-place): 保留已有 {len(ctx.existing_entries)} 项内容，仅补齐缺失的模板文件与配置")
+        else:
+            print(f"  - 存档原有 {len(ctx.existing_entries)} 项内容 -> {ctx.planned_archive_name}/（根目录 .git/ 将保留）")
     if ctx.docker_enabled:
         print("  - 运行模式: Docker 容器沙箱 (--docker，生成 .docker/)")
         img_summary = (
@@ -307,15 +312,41 @@ def _archive_existing_contents(ctx: _InitContext, archive_existing: bool) -> tup
     return ctx.planned_archive_name, len(ctx.existing_entries)
 
 
-def _copy_template_and_plugins(ctx: _InitContext) -> None:
-    """复制模板底座、标准业务目录，并写入混合模式插件配置。"""
-    copy_ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
-    shutil.copytree(ctx.template_dir, ctx.dest_resolved, dirs_exist_ok=True, ignore=copy_ignore)
+def _copy_template_and_plugins(ctx: _InitContext) -> tuple[list[str], list[str]]:
+    """复制模板底座、标准业务目录，并写入混合模式插件配置；--in-place 模式下仅补齐缺失文件。"""
+    created_rel: list[str] = []
+    skipped_rel: list[str] = []
+    if ctx.in_place:
+        ctx.dest_resolved.mkdir(parents=True, exist_ok=True)
+        for src_fp in sorted(ctx.template_dir.rglob("*")):
+            if not src_fp.is_file():
+                continue
+            rel_parts = src_fp.relative_to(ctx.template_dir).parts
+            if "__pycache__" in rel_parts or src_fp.suffix.lower() in (".pyc", ".pyo"):
+                continue
+            rel_posix = src_fp.relative_to(ctx.template_dir).as_posix()
+            dst_fp = ctx.dest_resolved / Path(*rel_parts)
+            if dst_fp.exists() or dst_fp.is_symlink():
+                skipped_rel.append(rel_posix)
+                continue
+            dst_fp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_fp, dst_fp)
+            created_rel.append(rel_posix)
+    else:
+        copy_ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+        shutil.copytree(ctx.template_dir, ctx.dest_resolved, dirs_exist_ok=True, ignore=copy_ignore)
+        for src_fp in sorted(ctx.template_dir.rglob("*")):
+            if src_fp.is_file():
+                rel_parts = src_fp.relative_to(ctx.template_dir).parts
+                if "__pycache__" not in rel_parts and src_fp.suffix.lower() not in (".pyc", ".pyo"):
+                    created_rel.append(src_fp.relative_to(ctx.template_dir).as_posix())
+
     for rel_dir in STANDARD_DIRS:
         (ctx.dest_resolved / rel_dir).mkdir(parents=True, exist_ok=True)
     for rel_dir in GITKEEP_DIRS:
-        gk = ctx.dest_resolved / rel_dir / ".gitkeep"
-        if not gk.exists():
+        dpath = ctx.dest_resolved / rel_dir
+        gk = dpath / ".gitkeep"
+        if not gk.exists() and (not ctx.in_place or not any(dpath.iterdir())):
             gk.write_text("", encoding="utf-8")
 
     builtin_selected_ids = [pid for pid, _, _, src_kind in ctx.selected_entries if src_kind == "builtin"]
@@ -330,14 +361,30 @@ def _copy_template_and_plugins(ctx: _InitContext) -> None:
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
             )
     proj_cfg = read_project_config(ctx.dest_resolved)
-    proj_cfg["enabled_plugins"] = builtin_selected_ids
+    if ctx.in_place:
+        if not isinstance(proj_cfg.get("enabled"), list):
+            proj_cfg["enabled"] = ["governance"]
+        existing_plugins = [
+            str(x).strip()
+            for x in (proj_cfg.get("enabled_plugins") or [])
+            if isinstance(x, str) and str(x).strip()
+        ]
+        merged_plugins = list(dict.fromkeys([*existing_plugins, *builtin_selected_ids]))
+        proj_cfg["enabled_plugins"] = merged_plugins
+    else:
+        proj_cfg["enabled_plugins"] = builtin_selected_ids
     write_project_config(ctx.dest_resolved, proj_cfg)
+    return created_rel, skipped_rel
 
 
-def _render_workspace_placeholders(ctx: _InitContext, archive_name_used: str) -> bool:
+def _render_workspace_placeholders(
+    ctx: _InitContext,
+    archive_name_used: str,
+    only_files: set[str] | None = None,
+) -> bool:
     """按运行模式与归档状态调整 README.md，并全量替换模板占位符。"""
     readme_path = ctx.dest_resolved / "README.md"
-    if archive_name_used and readme_path.is_file():
+    if archive_name_used and readme_path.is_file() and (only_files is None or "README.md" in only_files):
         readme_txt = readme_path.read_text(encoding="utf-8")
         focus_task_txt = (
             f"启动容器，将 `{archive_name_used}/` 中的原有文件按 AGENTS.md B2 归属迁移至对应目录并验证后清理 `{archive_name_used}/`"
@@ -364,6 +411,9 @@ def _render_workspace_placeholders(ctx: _InitContext, archive_name_used: str) ->
     leftovers: list[str] = []
     for fp in ctx.dest_resolved.rglob("*"):
         if not fp.is_file():
+            continue
+        rel_posix = fp.relative_to(ctx.dest_resolved).as_posix()
+        if only_files is not None and rel_posix not in only_files:
             continue
         rel_parts = fp.relative_to(ctx.dest_resolved).parts
         if (
@@ -456,8 +506,12 @@ def _print_post_init_guidance(
     written_devcontainer: Path | None,
     archive_name_used: str,
     archived_count: int,
+    created_rel: list[str] | None = None,
+    skipped_rel: list[str] | None = None,
 ) -> int:
     print(f"[OK] 新项目已生成 (模板 v{ctx.tpl_version}, plugins={ctx.selected_ids or ['none']}): {ctx.dest_resolved}")
+    if ctx.in_place:
+        print(f"[INFO] 原位补齐 (--in-place): 新增 {len(created_rel or [])} 个模板文件，保留已有 {len(skipped_rel or [])} 个文件")
     if args.git:
         _init_git_repo(ctx.dest_resolved)
     if not ctx.docker_enabled:
@@ -513,10 +567,11 @@ def _print_post_init_guidance(
                 "如需使用完整容器工具链，可运行 `awkit docker init` 启用容器编排并使用对应镜像"
             )
             step_idx += 1
-        if "remote-docker" in ctx.selected_ids:
+        docker_dep_plugins = [p for p in ("remote-docker", "vscode-devcontainer") if p in ctx.selected_ids]
+        if docker_dep_plugins:
             host_steps.append(
-                f"  {step_idx}) 已选插件 remote-docker：如需本机 .docker/compose.yml 与 .docker/.env 配合远程编排，"
-                "请运行 `awkit docker init`（或在初始化时追加 `--docker`）"
+                f"  {step_idx}) 已选插件 {', '.join(docker_dep_plugins)} 依赖 .docker/ 容器编排："
+                "如需使用，请运行 `awkit docker init`（或在初始化时追加 `--docker`）"
             )
             step_idx += 1
         print("\n后续步骤（本机无容器模式，建议在项目独立虚拟环境中运行业务代码）：\n" + "\n".join(host_steps))
@@ -568,17 +623,21 @@ def main(
     if args.dry_run:
         return _print_dry_run_plan(ctx, args)
 
-    archived = _archive_existing_contents(ctx, args.archive_existing)
-    if archived is None:
-        return 1
-    archive_name_used, archived_count = archived
+    if ctx.in_place:
+        archive_name_used, archived_count = "", 0
+    else:
+        archived = _archive_existing_contents(ctx, args.archive_existing)
+        if archived is None:
+            return 1
+        archive_name_used, archived_count = archived
 
-    _copy_template_and_plugins(ctx)
-    if not _render_workspace_placeholders(ctx, archive_name_used):
+    created_rel, skipped_rel = _copy_template_and_plugins(ctx)
+    only_files = set(created_rel) if ctx.in_place else None
+    if not _render_workspace_placeholders(ctx, archive_name_used, only_files=only_files):
         return 1
 
     written_devcontainer: Path | None = None
-    if ctx.docker_enabled:
+    if ctx.docker_enabled and not (ctx.in_place and (ctx.dest_resolved / COMPOSE_REL).is_file()):
         docker_res = docker_images.init_project_docker(
             ctx.dest_resolved,
             project_name=ctx.name,
@@ -598,9 +657,17 @@ def main(
 
     written_bridges = write_bridge_files(ctx.dest_resolved, ctx.bridges)
 
-    _write_initial_decisions(ctx, archive_name_used, archived_count)
+    if not ctx.in_place or DECISIONS_REL in created_rel:
+        _write_initial_decisions(ctx, archive_name_used, archived_count)
     return _print_post_init_guidance(
-        ctx, args, written_bridges, written_devcontainer, archive_name_used, archived_count
+        ctx,
+        args,
+        written_bridges,
+        written_devcontainer,
+        archive_name_used,
+        archived_count,
+        created_rel=created_rel,
+        skipped_rel=skipped_rel,
     )
 
 

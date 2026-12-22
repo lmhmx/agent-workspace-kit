@@ -13,11 +13,11 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 - 研究局限性与待核验项集中单列维护，不散落正文各节末尾。
 
 ## 2. 运行环境与排版基础镜像准备
-- **Docker 模式（默认）**：启用本插件后，`awkit plugin sync` 自动将主容器 `box` 切至 `common-ai-report:1`（内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖）并挂载宿主机字体：
+- **Docker 模式（启用 `--docker` 或 `awkit docker init` 时）**：启用本插件后，`awkit plugin sync` 自动将主容器 `box` 切至 `common-ai-report:1`（内置 TeX Live / LibreOffice / Pandoc 并保留项目及 `sci-compute` 依赖）并挂载宿主机字体：
   ```bash
   awkit docker build report-cn --dest . && docker compose -f .docker/compose.yml up -d --build
   ```
-- **本机无容器模式（`--no-docker`）**：写作规范、4 个质检模块与纯标准库 OOXML 脚本（`docx_template` / `docx_polish` / `docx_ooxml`）可直接在宿主机运行；转换与预览脚本复用本机已安装的 `pandoc` / `xelatex` / `libreoffice` / `pdftoppm`，或随时 `awkit upgrade --docker` 切回容器模式。
+- **本机无容器模式（默认）**：写作规范、4 个质检模块与纯标准库 OOXML 脚本（`docx_template` / `docx_polish` / `docx_ooxml`）可直接在宿主机运行；转换与预览脚本复用本机已安装的 `pandoc` / `xelatex` / `libreoffice` / `pdftoppm`，或随时 `awkit docker init` 切回容器模式。
 
 ## 3. 工具与常用参数速查表（建议在 `box` 容器内执行）
 

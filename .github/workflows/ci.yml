@@ -81,6 +81,7 @@ jobs:
                   check=True,
               )
               for rel in (
+                  ".gitattributes",
                   ".gitignore",
                   "AGENTS.md",
                   "README.md",

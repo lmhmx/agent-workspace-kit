@@ -1,5 +1,6 @@
 # Strict whitelist so `build.context: ..` (project root) stays tiny and cache-friendly
 *
+!requirements.txt
 !.docker/
 !.docker/**
 .docker/.env

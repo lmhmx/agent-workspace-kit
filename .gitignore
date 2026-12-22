@@ -1,9 +1,7 @@
-# AI 临时目录与升级冲突文件
+# AI 临时工作目录
 .awkit/tmp/
-*.new
 
-# 个人本地 AI 规则与工具覆写（不入库）
-AGENTS.local.md
+# 个人本地 AI 工具覆写（不入库）
 CLAUDE.local.md
 .claude/settings.local.json
 
