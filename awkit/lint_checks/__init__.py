@@ -22,17 +22,20 @@ class LintContext:
     plugin_default_options: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def options(self, check_name: str | None = None) -> dict[str, Any]:
+        """合并检查选项：插件 default_options < config.options < config.options[check_name]。"""
         opts: dict[str, Any] = {}
         pid = self.check_plugins.get(check_name) if check_name else None
         if pid and isinstance(self.plugin_default_options.get(pid), dict):
             opts.update(self.plugin_default_options[pid])
-        opts.update(self.config.get("options", {}))
-        if check_name:
-            plugins_cfg = self.config.get("plugins", {})
-            if pid and isinstance(plugins_cfg, dict) and isinstance(plugins_cfg.get(pid), dict):
-                opts.update(plugins_cfg[pid])
-            if isinstance(opts.get(check_name), dict):
-                opts.update(opts[check_name])
+        raw_options = self.config.get("options")
+        if isinstance(raw_options, dict):
+            for k, v in raw_options.items():
+                if not isinstance(v, dict):
+                    opts[k] = v
+                elif k not in self.check_plugins and k != "governance":
+                    opts[k] = v
+            if check_name and isinstance(raw_options.get(check_name), dict):
+                opts.update(raw_options[check_name])
         return opts
 
     def mark_skipped(self, check_name: str, reason: str) -> None:

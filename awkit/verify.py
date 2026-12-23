@@ -26,14 +26,21 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .common import COMPOSE_REL, CONFIG_REL, is_in_container, read_docker_env, read_project_config
+from .common import (
+    COMPOSE_REL,
+    CONFIG_REL,
+    collect_git_status,
+    is_in_container,
+    read_docker_env,
+    read_project_config,
+)
 
 VERIFY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 
-def list_verify_specs(root: Path) -> dict[str, dict[str, Any]]:
+def list_verify_specs(root: Path, *, config: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """读取并校验 `.awkit/config.json` 中的可选 `verify` 映射。"""
-    cfg = read_project_config(root, strict=True)
+    cfg = config if config is not None else read_project_config(root, strict=True)
     if not cfg:
         return {}
 
@@ -82,41 +89,19 @@ def _norm_rel(path_str: str) -> str:
     return p
 
 
-def _unquote_git_path(raw: str) -> str:
-    s = raw.strip()
-    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-        s = s[1:-1]
-    return _norm_rel(s)
-
-
 def collect_changed_paths(root: Path) -> tuple[bool, list[str]]:
     """收集当前 Git 工作区（已暂存/未暂存/未跟踪）改动文件列表。"""
-    try:
-        res = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError:
-        return False, []
-    if res.returncode != 0:
+    is_git, entries = collect_git_status(root)
+    if not is_git:
         return False, []
     paths: list[str] = []
     seen: set[str] = set()
-    for line in res.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        body = line[3:].strip()
-        candidates = [p.strip() for p in body.split(" -> ")] if " -> " in body else [body]
-        for cand in candidates:
-            rel = _unquote_git_path(cand)
-            if rel and rel not in seen:
-                seen.add(rel)
-                paths.append(rel)
+    for _x, _y, rels in entries:
+        for rel in rels:
+            norm = _norm_rel(rel)
+            if norm and norm not in seen:
+                seen.add(norm)
+                paths.append(norm)
     return True, sorted(paths)
 
 

@@ -421,11 +421,12 @@ class GovernanceTests(unittest.TestCase):
                 for alias in node.names:
                     self.assertFalse(alias.name.startswith("awkit"), f"common.py 禁止导入 awkit: {alias.name}")
 
-        l3_l4_mods = {"brief", "lint", "plugins", "docker_images", "creator", "cli"}
+        l3_l4_mods = {"brief", "lint", "plugins", "plugin_scaffold", "docker_images", "creator", "cli"}
         for l2_path in (
             "awkit/plugin_sdk.py",
             "awkit/plugin_schema.py",
             "awkit/plugin_sync.py",
+            "awkit/wheel_builder.py",
             "awkit/verify.py",
             "awkit/lint_checks/__init__.py",
             "awkit/lint_checks/check_governance.py",
@@ -433,9 +434,17 @@ class GovernanceTests(unittest.TestCase):
             bad_l2 = [m for m in _imports_of(l2_path) if m.split(".")[0] in l3_l4_mods]
             self.assertEqual(bad_l2, [], f"{l2_path} 禁止反向依赖 L3/L4: {bad_l2}")
 
-        for l3_path in ("awkit/brief.py", "awkit/lint.py", "awkit/plugins.py", "awkit/docker_images.py", "awkit/creator.py"):
+        for l3_path in (
+            "awkit/brief.py",
+            "awkit/lint.py",
+            "awkit/plugin_scaffold.py",
+            "awkit/plugins.py",
+            "awkit/docker_images.py",
+            "awkit/creator.py",
+        ):
             bad_l3 = [m for m in _imports_of(l3_path) if m.split(".")[0] == "cli"]
             self.assertEqual(bad_l3, [], f"{l3_path} 禁止反向依赖 L4 cli: {bad_l3}")
+        self.assertNotIn("plugins", [m.split(".")[0] for m in _imports_of("awkit/plugin_scaffold.py")])
         self.assertNotIn("docker_images", [m.split(".")[0] for m in _imports_of("awkit/plugins.py")])
         self.assertNotIn("plugins", [m.split(".")[0] for m in _imports_of("awkit/docker_images.py")])
 
@@ -574,6 +583,109 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(_awkit(["plugin", "remove", "sci-compute", "--dest", str(dest)]).returncode, 1)
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--in-place"]).returncode, 1)
             self.assertEqual(cfg_p.read_bytes(), bad_bytes, "损坏的 config.json 绝不能被覆写")
+
+    def test_d059_config_schema_lint_isolation_and_git_status(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import common as kit_common
+        from awkit.lint_checks import LintContext
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "d059_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "d059_proj", "--plugins", "none"]).returncode, 0)
+            cfg_p = dest / ".awkit" / "config.json"
+
+            # 1) Schema 类型错误（enabled_plugins 为字符串）在 brief/lint fail-closed，且 brief 不重复拼接 3 遍错误
+            cfg_p.write_text(json.dumps({"enabled": ["governance"], "enabled_plugins": "report-cn"}), encoding="utf-8")
+            b_type_bad = _awkit(["brief", "--dest", str(dest), "--json"])
+            self.assertEqual(b_type_bad.returncode, 1)
+            b_type_j = json.loads(b_type_bad.stdout)
+            self.assertFalse(b_type_j["ok"])
+            self.assertEqual(b_type_j["error"].count("enabled_plugins"), 1)
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--json"]).returncode, 1)
+
+            # 2) 未知顶层键触发 lint 告警，--config 自定义配置文件生效
+            cfg_p.write_text(json.dumps({"enabled": ["governance"], "enable_plugins": ["report-cn"]}), encoding="utf-8")
+            w_res = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(w_res["ok"])
+            self.assertTrue(any("未知顶层配置键" in w for w in w_res["warnings"]), msg=w_res)
+
+            cfg_p.write_text(json.dumps({"enabled": ["governance"], "enabled_plugins": []}), encoding="utf-8")
+            custom_cfg = dest / ".awkit" / "custom.json"
+            custom_cfg.write_text(json.dumps({"enabled": ["governance"], "enabled_plugins": ["sci-compute"]}), encoding="utf-8")
+            custom_list = json.loads(_awkit(["lint", "--dest", str(dest), "--config", str(custom_cfg), "--list", "--json"]).stdout)
+            self.assertTrue(custom_list["ok"])
+            custom_brief = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
+            self.assertEqual(custom_brief["plugins"], [])
+
+            # 3) 两插件注册冲突 CLI flag 时 awkit lint --list 与 --only governance 不崩溃并记录 load_errors
+            for pid, cname in (("flag-a", "flag_a"), ("flag-b", "flag_b")):
+                pdir = dest / ".awkit" / "plugins" / pid
+                (pdir / "checks").mkdir(parents=True, exist_ok=True)
+                (pdir / "SKILL.md").write_text(f"---\nname: {pid}\ndescription: t\n---\n", encoding="utf-8")
+                (pdir / "checks" / f"check_{cname}.py").write_text(
+                    "from awkit.lint_checks import LintContext\n"
+                    f'NAME = "{cname}"\n'
+                    'DESCRIPTION = "dup flag"\n'
+                    "def register_args(parser):\n"
+                    '    parser.add_argument("--dup-flag", default="")\n'
+                    "def run(ctx: LintContext):\n"
+                    "    return [], []\n",
+                    encoding="utf-8",
+                )
+                (pdir / "plugin.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "id": pid,
+                            "name": pid,
+                            "version": "0.1.0",
+                            "requires_kit": ">=0.2.0",
+                            "description": "dup flag test",
+                            "activation": {"when": "t", "skill": "SKILL.md"},
+                            "contributions": {"checks": {"dir": "checks", "enable": [cname]}},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            dup_list = json.loads(_awkit(["lint", "--dest", str(dest), "--list", "--json"]).stdout)
+            self.assertTrue(dup_list["load_errors"], msg=dup_list)
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "governance"]).returncode, 0)
+            shutil.rmtree(dest / ".awkit" / "plugins" / "flag-a")
+            shutil.rmtree(dest / ".awkit" / "plugins" / "flag-b")
+
+            # 4) LintContext.options() 不被 config["plugins"][pid] 交叉污染
+            ctx = LintContext(
+                root=dest,
+                config={
+                    "options": {"level": "opt", "markdown": {"level": "chk"}},
+                    "plugins": {"report-cn": {"level": "tool_leak"}},
+                },
+                check_plugins={"markdown": "report-cn"},
+                plugin_default_options={"report-cn": {"level": "default"}},
+            )
+            self.assertEqual(ctx.options("markdown")["level"], "chk")
+            ctx2 = LintContext(
+                root=dest,
+                config={"options": {"level": "opt"}, "plugins": {"report-cn": {"level": "tool_leak"}}},
+                check_plugins={"markdown": "report-cn"},
+                plugin_default_options={"report-cn": {"level": "default"}},
+            )
+            self.assertEqual(ctx2.options("markdown")["level"], "opt")
+
+            # 5) collect_git_status 含空格路径与重命名解析正确
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "t@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Tester"], cwd=dest).returncode, 0)
+            (dest / "releases").mkdir(parents=True, exist_ok=True)
+            (dest / "releases" / "my report v1.txt").write_text("v1\n", encoding="utf-8")
+            self.assertEqual(_run(["git", "add", "-A"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "mv", "releases/my report v1.txt", "my report moved.txt"], cwd=dest).returncode, 0)
+            is_git, entries = kit_common.collect_git_status(dest)
+            self.assertTrue(is_git)
+            ren = [e for e in entries if e[0] == "R"]
+            self.assertEqual(ren, [("R", " ", ["releases/my report v1.txt", "my report moved.txt"])])
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "governance"]).returncode, 1)
 
 
 if __name__ == "__main__":

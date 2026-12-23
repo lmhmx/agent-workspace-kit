@@ -3,23 +3,17 @@
 """Docker 共享基础镜像声明式注册、拓扑排序与构建管理（纯标准库）。"""
 from __future__ import annotations
 
-import base64
-import csv
-import hashlib
-import io
 import json
-import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from . import common, plugin_schema, plugin_sync
+from .wheel_builder import build_local_awkit_wheel
 from .common import (
     COMPOSE_REL,
     DEVCONTAINER_REL,
@@ -62,15 +56,25 @@ def collect_base_images_checked(dest: Path | None = None) -> tuple[dict[str, Bas
         )
     }
     plugin_errors: dict[str, list[str]] = {}
+    all_builtin_ids: set[str] = set()
+    try:
+        eff_kit_ver: str | None = common.parse_kit_version()
+    except RuntimeError:
+        eff_kit_ver = None
 
     def _scan_dir(pdir: Path, source_label: str) -> None:
         pj = pdir / "plugin.json"
         if not pj.is_file():
             return
         if source_label == "local":
-            pdata, perrs = plugin_schema.validate_plugin_dir(pdir)
+            pdata, perrs = plugin_schema.validate_plugin_dir(pdir, kit_version=eff_kit_ver)
             if perrs or pdata is None:
                 plugin_errors[pdir.name] = perrs or ["plugin.json 校验失败"]
+                return
+            if str(pdata.get("id") or "") in all_builtin_ids:
+                plugin_errors[pdir.name] = [
+                    f"自定义插件 id 与内置插件重名: {pdata['id']}（内置插件单文件定制请使用 awkit plugin export，勿创建 plugin.json）"
+                ]
                 return
         else:
             try:
@@ -79,6 +83,7 @@ def collect_base_images_checked(dest: Path | None = None) -> tuple[dict[str, Bas
                 return
             if not isinstance(pdata, dict):
                 return
+            all_builtin_ids.add(str(pdata.get("id") or pdir.name).strip())
         pid = str(pdata.get("id") or pdir.name).strip()
         docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
         if not isinstance(docker_cfg, dict):
@@ -282,93 +287,37 @@ def build_image_command(
     return cmd
 
 
-def build_local_awkit_wheel(dest_dir: Path) -> Path:
-    """用纯标准库将当前宿主机 awkit（含 _bundled/template 与 _bundled/plugins）打包为本地 wheel。"""
-    ver = common.parse_kit_version()
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dist_name = "agent_workspace_kit"
-    whl_path = dest_dir / f"{dist_name}-{ver}-py3-none-any.whl"
-    dist_info = f"{dist_name}-{ver}.dist-info"
+def _extract_dockerfile_custom_section(df_text: str) -> str:
+    """提取用户现有 .docker/Dockerfile 中 `# === 项目自定义安装区` 后的自定义安装指令。"""
+    marker = "# === 项目自定义安装区"
+    idx = df_text.find(marker)
+    if idx < 0:
+        return ""
+    after_marker = df_text[idx:]
+    lines = after_marker.splitlines()
+    if len(lines) <= 1:
+        return ""
+    custom_lines = lines[1:]
+    while custom_lines and (
+        not custom_lines[-1].strip() or custom_lines[-1].strip() == "WORKDIR /workspace"
+    ):
+        custom_lines.pop()
+    while custom_lines and not custom_lines[0].strip():
+        custom_lines.pop(0)
+    return "\n".join(custom_lines)
 
-    pkg_dir = Path(__file__).resolve().parent
-    records: list[tuple[str, str, int]] = []
 
-    def _skip_rel(parts: tuple[str, ...]) -> bool:
-        if "__pycache__" in parts:
-            return True
-        if parts and parts[-1].endswith((".pyc", ".pyo")):
-            return True
-        return False
+def _merge_dockerfile_custom_section(rendered_df: str, custom_block: str) -> str:
+    if not custom_block.strip():
+        return rendered_df
+    anchor = "WORKDIR /workspace"
+    if anchor in rendered_df:
+        return rendered_df.replace(anchor, f"{custom_block}\n\n{anchor}", 1)
+    sep = "\n" if rendered_df.endswith("\n") else "\n\n"
+    return f"{rendered_df}{sep}{custom_block}\n"
 
-    def _collect_tree(src_root: Path, arc_prefix: str, *, skip_top: set[str] | None = None) -> list[tuple[str, Path]]:
-        items: list[tuple[str, Path]] = []
-        if not src_root.is_dir():
-            return items
-        for fp in sorted(src_root.rglob("*"), key=lambda p: p.relative_to(src_root).as_posix()):
-            if not fp.is_file():
-                continue
-            rel = fp.relative_to(src_root)
-            if _skip_rel(rel.parts):
-                continue
-            if skip_top and rel.parts and rel.parts[0] in skip_top:
-                continue
-            if rel.parts[:2] == ("docker_base", "_awkit_dist") and fp.suffix.lower() == ".whl":
-                continue
-            if rel.parts[:3] == ("docker_base", "project_template", ".env"):
-                continue
-            items.append((f"{arc_prefix}/{rel.as_posix()}", fp))
-        return items
 
-    file_entries: list[tuple[str, Path]] = []
-    file_entries.extend(_collect_tree(pkg_dir, "awkit", skip_top={"_bundled"}))
-    file_entries.extend(_collect_tree(common.TEMPLATE_DIR, "awkit/_bundled/template"))
-    file_entries.extend(_collect_tree(common.PLUGINS_DIR, "awkit/_bundled/plugins"))
-
-    with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        def _write_bytes(arcname: str, data: bytes, *, executable: bool = False) -> None:
-            zinfo = zipfile.ZipInfo(arcname)
-            zinfo.compress_type = zipfile.ZIP_DEFLATED
-            mode = 0o100755 if executable else 0o100644
-            zinfo.external_attr = (mode & 0xFFFF) << 16
-            zf.writestr(zinfo, data)
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
-            records.append((arcname, f"sha256={digest}", len(data)))
-
-        for arcname, src_fp in file_entries:
-            is_exec = src_fp.suffix.lower() == ".sh" or (os.name != "nt" and os.access(src_fp, os.X_OK))
-            _write_bytes(arcname, src_fp.read_bytes(), executable=is_exec)
-
-        _write_bytes(
-            f"{dist_info}/METADATA",
-            (
-                "Metadata-Version: 2.1\n"
-                "Name: agent-workspace-kit\n"
-                f"Version: {ver}\n"
-                "Requires-Python: >=3.11\n"
-            ).encode("utf-8"),
-        )
-        _write_bytes(
-            f"{dist_info}/WHEEL",
-            (
-                "Wheel-Version: 1.0\n"
-                "Generator: awkit\n"
-                "Root-Is-Purelib: true\n"
-                "Tag: py3-none-any\n"
-            ).encode("utf-8"),
-        )
-        _write_bytes(
-            f"{dist_info}/entry_points.txt",
-            "[console_scripts]\nawkit = awkit.cli:main\nagent-workspace-kit = awkit.cli:main\n".encode("utf-8"),
-        )
-
-        rec_buf = io.StringIO(newline="")
-        writer = csv.writer(rec_buf, lineterminator="\n")
-        for arcname, sha_val, size in records:
-            writer.writerow([arcname, sha_val, str(size)])
-        writer.writerow([f"{dist_info}/RECORD", "", ""])
-        zf.writestr(f"{dist_info}/RECORD", rec_buf.getvalue().encode("utf-8"))
-
-    return whl_path
+__all_wheel_builder = build_local_awkit_wheel
 
 
 def cmd_build_image(
@@ -706,12 +655,24 @@ def init_project_docker(
         if (docker_dir / "compose.yml").exists() or existing_non_env:
             raise FileExistsError(f"目标目录已存在容器配置 {docker_dir}（如需覆盖重置请传 --force）")
 
-    shutil.copytree(
-        DOCKER_PROJECT_TEMPLATE_DIR,
-        docker_dir,
-        dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".env"),
-    )
+    saved_custom_df = ""
+    if force and (docker_dir / "Dockerfile").is_file():
+        saved_custom_df = _extract_dockerfile_custom_section(
+            (docker_dir / "Dockerfile").read_text(encoding="utf-8-sig")
+        )
+
+    preserved_user_files = {"requirements.txt", "apt-packages.txt"}
+    for src_fp in sorted(DOCKER_PROJECT_TEMPLATE_DIR.rglob("*")):
+        if not src_fp.is_file():
+            continue
+        rel = src_fp.relative_to(DOCKER_PROJECT_TEMPLATE_DIR)
+        if "__pycache__" in rel.parts or src_fp.suffix.lower() in (".pyc", ".pyo") or src_fp.name == ".env":
+            continue
+        dst_fp = docker_dir / rel
+        if force and rel.as_posix() in preserved_user_files and dst_fp.is_file():
+            continue
+        dst_fp.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_fp, dst_fp)
 
     leftovers: list[str] = []
     for fp in sorted(docker_dir.rglob("*")):
@@ -719,6 +680,8 @@ def init_project_docker(
             continue
         txt = fp.read_text(encoding="utf-8-sig")
         rendered = txt.replace("{{PROJECT_NAME}}", name)
+        if fp == docker_dir / "Dockerfile" and saved_custom_df:
+            rendered = _merge_dockerfile_custom_section(rendered, saved_custom_df)
         fp.write_text(rendered, encoding="utf-8", newline="\n")
         hits = LEFTOVER_RE.findall(rendered)
         if hits:

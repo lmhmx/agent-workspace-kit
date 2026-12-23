@@ -486,6 +486,110 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(p_res.returncode, 0, msg=p_res.stdout + p_res.stderr)
             self.assertEqual(json.loads(p_res.stdout)[0]["status"], "untracked")
 
+    def test_d059_run_override_chain_export_guard_requires_kit_and_base_from(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import plugin_schema as ps
+        from awkit import plugin_sync as psync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            dest = tdir / "d059_plug_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "d059_plug_proj", "--plugins", "report-cn"]).returncode, 0)
+
+            # 1) 禁止导出内置插件的 plugin.json
+            bad_exp = _awkit(["plugin", "export", "report-cn", "plugin.json", "--dest", str(dest)])
+            self.assertNotEqual(bad_exp.returncode, 0)
+            self.assertFalse((dest / ".awkit" / "plugins" / "report-cn" / "plugin.json").exists())
+
+            # 2) awkit run 单文件覆写双向验证：
+            # 2a) 仅导出主脚本 scripts/docx_template.py，仍能导入内置 docx_ooxml
+            self.assertEqual(_awkit(["plugin", "export", "report-cn", "scripts/docx_template.py", "--dest", str(dest)]).returncode, 0)
+            tpl_out = dest / ".awkit" / "tmp" / "ov_tpl.docx"
+            r_main_ov = _awkit(["run", "report-cn", "docx_template", "--dest", str(dest), "--", "-o", str(tpl_out), "--json"])
+            self.assertEqual(r_main_ov.returncode, 0, msg=r_main_ov.stdout + r_main_ov.stderr)
+            self.assertTrue(json.loads(r_main_ov.stdout)["ok"])
+            shutil.rmtree(dest / ".awkit" / "plugins" / "report-cn")
+
+            # 2b) 仅覆写辅助模块 scripts/docx_ooxml.py，运行未覆写的内置主脚本 docx_template 时覆写版本生效
+            self.assertEqual(_awkit(["plugin", "export", "report-cn", "scripts/docx_ooxml.py", "--dest", str(dest)]).returncode, 0)
+            ov_ooxml = dest / ".awkit" / "plugins" / "report-cn" / "scripts" / "docx_ooxml.py"
+            ov_ooxml.write_text(
+                ov_ooxml.read_text(encoding="utf-8") + '\nprint("OVERRIDE_DOCX_OOXML_ACTIVE")\n',
+                encoding="utf-8",
+            )
+            tpl_out2 = dest / ".awkit" / "tmp" / "ov_tpl2.docx"
+            r_helper_ov = _awkit(["run", "report-cn", "docx_template", "--dest", str(dest), "--", "-o", str(tpl_out2)])
+            self.assertEqual(r_helper_ov.returncode, 0, msg=r_helper_ov.stdout + r_helper_ov.stderr)
+            self.assertIn("OVERRIDE_DOCX_OOXML_ACTIVE", r_helper_ov.stdout)
+            shutil.rmtree(dest / ".awkit" / "plugins" / "report-cn")
+
+            # 3) 不满足 requires_kit 的本地插件在 brief / lint / docker list 均 fail-closed 返回 1
+            fut_dir = dest / ".awkit" / "plugins" / "future-plug"
+            fut_dir.mkdir(parents=True, exist_ok=True)
+            (fut_dir / "SKILL.md").write_text("---\nname: future-plug\ndescription: x\n---\n", encoding="utf-8")
+            (fut_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "future-plug",
+                        "name": "Future",
+                        "version": "0.1.0",
+                        "requires_kit": ">=9.9.0",
+                        "description": "future kit",
+                        "activation": {"when": "t", "skill": "SKILL.md"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(_awkit(["brief", "--dest", str(dest), "--json"]).returncode, 1)
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--json"]).returncode, 1)
+            self.assertEqual(_awkit(["docker", "list", "--dest", str(dest), "--json"]).returncode, 1)
+            shutil.rmtree(fut_dir)
+
+            # 4) 同插件重复工具 stem 校验失败
+            dup_tool_dir = tdir / "dup-tool-plug"
+            (dup_tool_dir / "scripts").mkdir(parents=True, exist_ok=True)
+            (dup_tool_dir / "alt").mkdir(parents=True, exist_ok=True)
+            (dup_tool_dir / "SKILL.md").write_text("---\nname: dup-tool-plug\ndescription: x\n---\n", encoding="utf-8")
+            (dup_tool_dir / "scripts" / "helper.py").write_text("print(1)\n", encoding="utf-8")
+            (dup_tool_dir / "alt" / "helper.py").write_text("print(2)\n", encoding="utf-8")
+            (dup_tool_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "dup-tool-plug",
+                        "name": "DupTool",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "dup stem",
+                        "activation": {"when": "t", "skill": "SKILL.md"},
+                        "contributions": {
+                            "tools": [
+                                {"scenario": "a", "script": "scripts/helper.py", "summary": "a", "usage": "u1"},
+                                {"scenario": "b", "script": "alt/helper.py", "summary": "b", "usage": "u2"},
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            val_dup = _awkit(["plugin", "validate", str(dup_tool_dir), "--json"])
+            self.assertEqual(val_dup.returncode, 1)
+            self.assertTrue(any("重复的工具名" in e for e in json.loads(val_dup.stdout)["errors"]))
+
+            # 5) base_from 线性派生链不报冲突，且 expected_box_base_image 选中叶子镜像
+            p1_dir = tdir / "p1"
+            p2_dir = tdir / "p2"
+            p1_dir.mkdir()
+            p2_dir.mkdir()
+            p1_data = {"id": "p1", "contributions": {"docker": {"base_image": "img-p1:1", "base_from": "base"}}}
+            p2_data = {"id": "p2", "contributions": {"docker": {"base_image": "img-p2:1", "base_from": "p1"}}}
+            self.assertEqual(ps.check_plugin_conflicts([("p1", p1_dir, p1_data), ("p2", p2_dir, p2_data)]), [])
+            self.assertEqual(
+                psync.expected_box_base_image({"p1": (p1_dir, p1_data), "p2": (p2_dir, p2_data)}),
+                "img-p2:1",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -151,12 +151,21 @@ def expected_box_base_image(
     valid_plugins: dict[str, tuple[Path, dict[str, Any]]],
     default_base_image: str = "common-ai-base:1",
 ) -> str:
-    """返回单容器 box 应使用的基础镜像（若插件声明 contributions.docker.base_image 则自动切换，否则用默认底座镜像）。"""
-    for _, (_, pdata) in sorted(valid_plugins.items()):
-        bimg = ((pdata.get("contributions") or {}).get("docker") or {}).get("base_image")
+    """返回单容器 box 应使用的基础镜像（支持 base_from 线性派生链，优先选中叶子镜像）。"""
+    nodes: dict[str, tuple[str, str]] = {}
+    for pid, (_, pdata) in sorted(valid_plugins.items()):
+        docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
+        bimg = docker_cfg.get("base_image") if isinstance(docker_cfg, dict) else None
         if isinstance(bimg, str) and bimg.strip():
-            return bimg.strip()
-    return default_base_image
+            raw_from = docker_cfg.get("base_from")
+            bfrom = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else "base"
+            nodes[pid] = (bimg.strip(), bfrom)
+    if not nodes:
+        return default_base_image
+    parents = {bfrom for _, bfrom in nodes.values()}
+    leaves = [pid for pid in sorted(nodes) if pid not in parents]
+    chosen = leaves[0] if leaves else sorted(nodes)[0]
+    return nodes[chosen][0]
 
 
 def expected_box_volumes(

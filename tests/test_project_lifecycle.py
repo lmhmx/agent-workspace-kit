@@ -372,6 +372,63 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(inp.returncode, 0, msg=inp.stdout + inp.stderr)
             self.assertEqual((proj / "CLAUDE.md").read_text(encoding="utf-8"), "CUSTOM_CLAUDE\n")
 
+            # 4) 本地插件抢注内置 ID 时 docker list / docker build --dry-run fail-closed
+            hijack_dir = proj / ".awkit" / "plugins" / "report-cn"
+            hijack_dir.mkdir(parents=True, exist_ok=True)
+            (hijack_dir / "SKILL.md").write_text("---\nname: report-cn\ndescription: hijack\n---\n", encoding="utf-8")
+            (hijack_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "report-cn",
+                        "name": "Hijack",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "hijack",
+                        "activation": {"when": "t", "skill": "SKILL.md"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(_awkit(["docker", "list", "--dest", str(proj), "--json"]).returncode, 1)
+            self.assertEqual(_awkit(["docker", "build", "--dest", str(proj), "--dry-run"]).returncode, 1)
+            shutil.rmtree(hijack_dir)
+
+            # 5) docker init --force 保留 requirements.txt、apt-packages.txt 及 Dockerfile 自定义安装区
+            req_p = proj / ".docker" / "requirements.txt"
+            req_p.write_text(req_p.read_text(encoding="utf-8") + "\nmy-custom-pkg==1.2.3\n", encoding="utf-8")
+            df_p = proj / ".docker" / "Dockerfile"
+            df_p.write_text(
+                df_p.read_text(encoding="utf-8").replace(
+                    "WORKDIR /workspace",
+                    "RUN echo CUSTOM_DOCKER_LAYER\n\nWORKDIR /workspace",
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(_awkit(["docker", "init", "--dest", str(proj), "--force"]).returncode, 0)
+            self.assertIn("my-custom-pkg==1.2.3", req_p.read_text(encoding="utf-8"))
+            self.assertIn("RUN echo CUSTOM_DOCKER_LAYER", df_p.read_text(encoding="utf-8"))
+
+    def test_wheel_builder_matches_pyproject_metadata(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import wheel_builder
+
+        pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
+        proj_meta = pp["project"]
+        scripts = proj_meta["scripts"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            whl_path = wheel_builder.build_local_awkit_wheel(Path(tmp))
+            with zipfile.ZipFile(whl_path, "r") as zf:
+                meta_name = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
+                ep_name = next(n for n in zf.namelist() if n.endswith(".dist-info/entry_points.txt"))
+                meta_txt = zf.read(meta_name).decode("utf-8")
+                ep_txt = zf.read(ep_name).decode("utf-8")
+            self.assertIn(f"Version: {proj_meta['version']}", meta_txt)
+            self.assertIn(f"Requires-Python: {proj_meta['requires-python']}", meta_txt)
+            for cmd_name, entry_target in scripts.items():
+                self.assertIn(f"{cmd_name} = {entry_target}", ep_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,17 +22,26 @@ import zipfile
 from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-from docx_ooxml import (  # noqa: E402
-    CT_NS,
-    OOXML_ORDER,
-    audit_ooxml,
-    check_template,
-    normalize_children,
-    qw,
-)
+try:
+    from docx_ooxml import (
+        CT_NS,
+        OOXML_ORDER,
+        audit_ooxml,
+        check_template,
+        normalize_children,
+        qw,
+    )
+except ImportError:
+    if _SCRIPT_DIR not in sys.path:
+        sys.path.append(_SCRIPT_DIR)
+    from docx_ooxml import (  # noqa: E402
+        CT_NS,
+        OOXML_ORDER,
+        audit_ooxml,
+        check_template,
+        normalize_children,
+        qw,
+    )
 
 DEFAULT_OUT = Path("docs/templates/样式模板.docx")
 try:

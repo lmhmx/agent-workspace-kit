@@ -15,11 +15,13 @@ from .common import (
     COMPOSE_REL,
     PROJECT_PLUGINS_REL,
     PROJECT_TASKS_REL,
+    collect_git_status,
     is_in_container,
     read_docker_env,
     read_project_config,
+    validate_project_config,
 )
-from .plugin_schema import discover_active_plugins
+from .plugin_schema import check_plugin_conflicts, discover_active_plugins
 from .verify import list_verify_specs
 
 
@@ -72,15 +74,6 @@ def _extract_readme_status(readme_path: Path) -> dict[str, list[str]]:
     return {"progress": progress, "focus": focus}
 
 
-def _parse_porcelain_path(line: str) -> str:
-    raw = line[3:].strip()
-    if " -> " in raw:
-        raw = raw.split(" -> ")[-1].strip()
-    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
-        raw = raw[1:-1]
-    return raw.replace("\\", "/")
-
-
 def _collect_brief_git(root: Path) -> dict[str, Any]:
     try:
         inside = subprocess.run(
@@ -108,17 +101,17 @@ def _collect_brief_git(root: Path) -> dict[str, Any]:
     )
     branch = branch_res.stdout.strip() if branch_res.returncode == 0 else "unknown"
 
-    st_res = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    dirty_lines = [line.rstrip("\r\n") for line in st_res.stdout.splitlines() if line.strip()]
-    dirty_paths = [_parse_porcelain_path(line) for line in dirty_lines]
+    _is_git, status_entries = collect_git_status(root, untracked_files="normal")
+    dirty_lines: list[str] = []
+    dirty_paths: list[str] = []
+    for x, y, rels in status_entries:
+        xy = f"{x}{y}"
+        if len(rels) > 1:
+            dirty_lines.append(f"{xy} {rels[0]} -> {rels[-1]}")
+            dirty_paths.append(rels[-1])
+        else:
+            dirty_lines.append(f"{xy} {rels[0]}")
+            dirty_paths.append(rels[0])
 
     log_res = subprocess.run(
         ["git", "log", "-n", "3", "--oneline"],
@@ -484,9 +477,9 @@ def _collect_brief_human_notes(root: Path, limit: int | None = 15) -> tuple[list
     return hits, meta
 
 
-def _collect_brief_verify(root: Path) -> tuple[list[dict[str, Any]], str | None]:
+def _collect_brief_verify(root: Path, *, config: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str | None]:
     try:
-        specs = list_verify_specs(root)
+        specs = list_verify_specs(root, config=config)
         return list(specs.values()), None
     except ValueError as exc:
         return [], str(exc)
@@ -520,13 +513,29 @@ def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
 
 
 def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
-    valid_plugins, plugin_errors = discover_active_plugins(root)
     config_error: str | None = None
+    config_warnings: list[str] = []
     try:
         project_cfg = read_project_config(root, strict=True)
     except ValueError as exc:
         config_error = str(exc)
         project_cfg = {}
+
+    if config_error is None and project_cfg:
+        cfg_errs, config_warnings = validate_project_config(project_cfg)
+        if cfg_errs:
+            config_error = "; ".join(cfg_errs)
+
+    if config_error is None:
+        valid_plugins, plugin_errors = discover_active_plugins(root, config=project_cfg)
+        conflict_errs = check_plugin_conflicts(
+            [(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(valid_plugins.items())],
+            root=root,
+        )
+        if conflict_errs:
+            plugin_errors["_conflicts"] = conflict_errs
+    else:
+        valid_plugins, plugin_errors = discover_active_plugins(root, config={})
 
     plugins_cfg_map = project_cfg.get("plugins") if isinstance(project_cfg.get("plugins"), dict) else {}
     plugins_summary: list[dict[str, Any]] = []
@@ -564,7 +573,7 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
     git_info = _collect_brief_git(root)
     tasks = _collect_brief_tasks(root)
     human_notes, human_notes_meta = _collect_brief_human_notes(root, limit=None if all_human else 15)
-    verify_items, verify_error = _collect_brief_verify(root)
+    verify_items, verify_error = ([], None) if config_error else _collect_brief_verify(root, config=project_cfg)
     completed_tasks = [tt["file"] for tt in tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
@@ -593,6 +602,7 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
         "verify": verify_items,
         "verify_error": verify_error,
         "config_error": config_error,
+        "config_warnings": config_warnings,
         "plugins": plugins_summary,
         "plugin_errors": plugin_errors,
         "skills": optional_skills,

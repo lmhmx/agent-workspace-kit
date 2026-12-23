@@ -31,24 +31,40 @@ import zipfile
 from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-from docx_ooxml import (  # noqa: E402
-    OOXML_ORDER,
-    R_NS,
-    W_NS,
-    WP_NS,
-    audit_ooxml,
-    insert_after,
-    insert_before,
-    normalize_children,
-    ordered_insert,
-    qm,
-    qr,
-    qw,
-    strip_math_zwsp,
-)
+try:
+    from docx_ooxml import (
+        OOXML_ORDER,
+        R_NS,
+        W_NS,
+        WP_NS,
+        audit_ooxml,
+        insert_after,
+        insert_before,
+        normalize_children,
+        ordered_insert,
+        qm,
+        qr,
+        qw,
+        strip_math_zwsp,
+    )
+except ImportError:
+    if _SCRIPT_DIR not in sys.path:
+        sys.path.append(_SCRIPT_DIR)
+    from docx_ooxml import (  # noqa: E402
+        OOXML_ORDER,
+        R_NS,
+        W_NS,
+        WP_NS,
+        audit_ooxml,
+        insert_after,
+        insert_before,
+        normalize_children,
+        ordered_insert,
+        qm,
+        qr,
+        qw,
+        strip_math_zwsp,
+    )
 
 _XML_SPACE_ATTR = "{http://www.w3.org/XML/1998/namespace}space"
 

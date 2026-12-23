@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D058`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place`、L1/L2 单向依赖扶正及 P0/P1 模块拆分与 fail-closed 加固）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D059`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place`、L1/L2 单向依赖扶正及 P0/P1 架构清债与配置/覆写契约收口）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -388,3 +388,13 @@
   - `report-cn` 检查器改为经 `_plugin_import_scope`（`ov_checks > ov_scripts > checks > scripts`）导入 `_doc_common` 与 `docx_ooxml`，修复单文件覆写失效与崩溃；`check_governance.py` 递归校验 `docs/` 子目录断链、剥离 HTML 注释并拦截 `releases/`/`reference/` 重命名移出；`brief.py` 移除 `--agents` 死参数并修复 Rust 生命周期引号误吞。
   - `awkit run` 仅在进入工具参数前解析 `--dest`，`verify.py` 统一使用 `[FAIL]` 前缀，JSON 失败统一含 `ok: false` 与 `error` 字段。
 - **原因与否决方案**：消除上帝模块、双实现漂移与静默吞错隐患，为后续功能扩展提供清晰、可测试的四层单向架构底座。
+
+## D059 第二轮 P0/P1 架构清债：覆写导入链修复、配置分界、统一 Git/Schema 原语与模块拆分
+
+- **日期**：2026-12-23 ｜ **状态**：生效
+- **决策**：修复 `awkit run` 单文件覆写导入链与 `export plugin.json` 漏洞，统一 L1 `collect_git_status` / `validate_project_config` 与全链路 `requires_kit` 校验，收口 `options` vs `plugins.<id>` 配置边界，支持 `base_from` 线性镜像链，并拆出 `wheel_builder.py` 与 `plugin_scaffold.py`。
+- **核心约定与边界**：
+  - `run_plugin_tool` 注入 `PYTHONSAFEPATH=1` 与 `ov_scripts > builtin_scripts > pkg_parent` `PYTHONPATH`，脚本回退改用 `sys.path.append`；`export_plugin_file` 禁止导出 `plugin.json`。
+  - `.awkit/config.json` 经 `validate_project_config` 校验未知键与字段类型；`options` 专管 `lint`、`plugins.<id>` 专管 `run`（不再交叉覆盖）；`discover_active_plugins` 默认校验 `kit_version` 且 `lint --config`/参数注册冲突/本地抢注均 fail-closed。
+  - 清理 `empty_fonts_dir` 死字段，同插件禁止重复工具 stem；`docker init --force` 保留 `.docker/requirements.txt`、`apt-packages.txt` 及 `Dockerfile` 自定义安装区。
+- **原因与否决方案**：消除契约静默放行、单文件覆写失效、配置命名空间混杂及重复 Git 状态解析，保持四层单向 DAG 清晰与可扩展性。

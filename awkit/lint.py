@@ -26,9 +26,10 @@ from .common import (
     configure_stdio,
     read_project_config,
     resolve_default_dest,
+    validate_project_config,
 )
 from .lint_checks import LintContext, resolve_path
-from .plugin_schema import discover_active_plugins, resolve_plugin_file
+from .plugin_schema import check_plugin_conflicts, discover_active_plugins, resolve_plugin_file
 
 BUILTIN_CHECKS_DIR = Path(__file__).resolve().parent / "lint_checks"
 
@@ -222,12 +223,35 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     fast_ap = argparse.ArgumentParser(add_help=False)
     fast_ap.add_argument("--dest", type=Path, default=None)
     fast_ap.add_argument("--agents", type=Path, default=None)
+    fast_ap.add_argument("--config", type=Path, default=None)
     fast_args, _ = fast_ap.parse_known_args(argv)
 
     root = resolve_default_dest(fast_args.dest)
     agents_path = resolve_path(root, fast_args.agents) if fast_args.agents is not None else (root / "AGENTS.md")
+    cfg_path = resolve_path(root, fast_args.config) if fast_args.config is not None else (root / CONFIG_REL)
 
-    valid_plugins, plugin_errors = discover_active_plugins(root)
+    raw_config: dict[str, Any] = {}
+    cfg_load_err: str | None = None
+    cfg_schema_warnings: list[str] = []
+    try:
+        raw_config = load_config(cfg_path) if fast_args.config is not None else (read_project_config(root, strict=True) or load_config(cfg_path))
+        cfg_errs, cfg_schema_warnings = validate_project_config(raw_config)
+        if cfg_errs:
+            cfg_load_err = "; ".join(cfg_errs)
+    except Exception as exc:
+        cfg_load_err = f"质检配置文件加载失败 ({cfg_path}): {exc}"
+
+    if cfg_load_err is None:
+        valid_plugins, plugin_errors = discover_active_plugins(root, config=raw_config)
+        conflict_errs = check_plugin_conflicts(
+            [(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(valid_plugins.items())],
+            root=root,
+        )
+        if conflict_errs:
+            plugin_errors["_conflicts"] = conflict_errs
+    else:
+        valid_plugins, plugin_errors = discover_active_plugins(root, config={})
+
     checks, load_errors, check_plugins = discover_checks(BUILTIN_CHECKS_DIR, root=root, plugins=valid_plugins)
 
     ap = argparse.ArgumentParser(prog="awkit lint", description=__doc__)
@@ -239,21 +263,22 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     ap.add_argument("--agents", type=Path, default=None, help="AGENTS.md 路径")
     ap.add_argument("--json", action="store_true", help="以结构化 JSON 输出检查结果")
 
-    for mod in checks.values():
+    for name in list(checks.keys()):
+        mod = checks[name]
         reg = getattr(mod, "register_args", None)
         if callable(reg):
-            reg(ap)
+            try:
+                reg(ap)
+            except (argparse.ArgumentError, ValueError, TypeError) as exc:
+                load_errors[name] = f"CLI 参数注册冲突 ({type(exc).__name__}): {exc}"
+                checks.pop(name, None)
 
     args = ap.parse_args(argv)
-    cfg_path = resolve_path(root, args.config) if args.config is not None else (root / CONFIG_REL)
-    try:
-        raw_config = load_config(cfg_path) if args.config is not None else (read_project_config(root, strict=True) or load_config(cfg_path))
-    except Exception as exc:
-        msg = f"质检配置文件加载失败 ({cfg_path}): {exc}"
+    if cfg_load_err is not None:
         if args.json:
-            print(json.dumps({"ok": False, "error": msg, "checks": [], "executed": [], "skipped": [], "issues": [msg], "warnings": [], "logs": []}, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": cfg_load_err, "checks": [], "executed": [], "skipped": [], "issues": [cfg_load_err], "warnings": [], "logs": []}, ensure_ascii=False))
         else:
-            print(f"[FAIL] {msg}", file=sys.stderr)
+            print(f"[FAIL] {cfg_load_err}", file=sys.stderr)
         return 1
 
     disabled_set = {x for x in (raw_config.get("disabled") or []) if isinstance(x, str)}
@@ -390,7 +415,7 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
         for pname, perrs in sorted(plugin_errors.items())
         if pname != "_config"
     ]
-    all_warnings: list[str] = []
+    all_warnings: list[str] = list(cfg_schema_warnings)
     captured_logs: list[str] = []
 
     for name in to_run:

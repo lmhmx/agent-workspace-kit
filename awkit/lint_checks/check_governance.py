@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from pathlib import Path
 
+from awkit.common import collect_git_status
 from awkit.lint_checks import LintContext
 from awkit.plugin_sync import check_plugins_sync_status
 
@@ -92,46 +92,17 @@ def _check_doc_links(root: Path) -> list[str]:
     return [f"核心文档相对链接断链 {len(broken)} 处: {broken[:5]}"] if broken else []
 
 
-def _parse_porcelain_entry(line: str) -> tuple[str, str, list[str]]:
-    x = line[0]
-    y = line[1]
-    raw = line[3:].strip()
-    parts = [p.strip() for p in raw.split(" -> ")] if " -> " in raw else [raw]
-    cleaned: list[str] = []
-    for p in parts:
-        if len(p) >= 2 and p.startswith('"') and p.endswith('"'):
-            p = p[1:-1]
-        norm = p.replace("\\", "/")
-        if norm:
-            cleaned.append(norm)
-    return x, y, cleaned
-
-
 def _check_protected_dirs(root: Path) -> tuple[list[str], list[str]]:
     if not (root / "reference").exists() and not (root / "releases").exists():
         return [], []
-    try:
-        res = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall", "--", "reference", "releases"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError:
-        return [], []
-    if res.returncode != 0:
+    is_git, entries = collect_git_status(root, paths=("reference", "releases"))
+    if not is_git:
         return [], []
 
     ref_bad: list[str] = []
     ref_new: list[str] = []
     rel_bad: list[str] = []
-    for line in res.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        x, y, rels = _parse_porcelain_entry(line)
+    for x, y, rels in entries:
         xy = f"{x}{y}"
         is_modified = (x in "MDRTU") or (y in "MDRTU")
         is_new = xy == "??" or x == "A"

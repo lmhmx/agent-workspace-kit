@@ -69,8 +69,7 @@
       "base_from": "base",
       "base_dockerfile": "docker/Dockerfile.report",
       "base_context": "docker",
-      "needs_host_fonts": true,
-      "empty_fonts_dir": "docker/empty_fonts"
+      "needs_host_fonts": true
     },
     "workspace_seeds": {
       "specs/specification-技术报告写作与自检规范.md": "docs/dev/技术报告写作与自检规范.md"

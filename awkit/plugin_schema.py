@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import PLUGINS_DIR, parse_semver
+from .common import PLUGINS_DIR, parse_kit_version, parse_semver, read_project_config, validate_project_config
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 DOCKER_IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{0,127}$")
@@ -218,6 +218,7 @@ def _validate_tools_contribution(plugin_dir: Path, tools: Any, errs: list[str]) 
     if not isinstance(tools, list):
         errs.append("contributions.tools 必须为数组")
         return
+    seen_stems: dict[str, str] = {}
     for idx, item in enumerate(tools):
         if not isinstance(item, dict):
             errs.append(f"contributions.tools[{idx}] 必须为 JSON 对象")
@@ -232,6 +233,14 @@ def _validate_tools_contribution(plugin_dir: Path, tools: Any, errs: list[str]) 
             errs.append(serr)
         elif starget is None or not starget.is_file():
             errs.append(f"contributions.tools[{idx}].script 文件不存在: {item.get('script')!r}")
+        else:
+            stem = starget.stem
+            if stem in seen_stems:
+                errs.append(
+                    f"contributions.tools 存在重复的工具名 {stem!r}: {seen_stems[stem]!r} vs {item.get('script')!r}"
+                )
+            else:
+                seen_stems[stem] = str(item.get("script"))
 
 
 def _validate_docker_contribution(plugin_dir: Path, docker_cfg: Any, errs: list[str]) -> None:
@@ -294,15 +303,6 @@ def _validate_docker_contribution(plugin_dir: Path, docker_cfg: Any, errs: list[
     if "requires_docker" in docker_cfg and not isinstance(docker_cfg["requires_docker"], bool):
         errs.append("contributions.docker.requires_docker 必须为布尔值")
 
-    if "empty_fonts_dir" in docker_cfg and docker_cfg["empty_fonts_dir"] is not None:
-        ef_target, ef_err = resolve_within_dir(
-            plugin_dir, docker_cfg["empty_fonts_dir"], "contributions.docker.empty_fonts_dir"
-        )
-        if ef_err:
-            errs.append(ef_err)
-        elif ef_target is None or not ef_target.is_dir():
-            errs.append(f"contributions.docker.empty_fonts_dir 目录不存在: {docker_cfg['empty_fonts_dir']!r}")
-
 
 def _validate_workspace_seeds_contribution(plugin_dir: Path, seeds: Any, errs: list[str]) -> None:
     if not isinstance(seeds, dict):
@@ -359,10 +359,18 @@ def discover_active_plugins(
     builtin_plugins_dir: Path | None = None,
     *,
     kit_version: str | None = None,
+    config: dict[str, Any] | None = None,
 ) -> tuple[dict[str, tuple[Path, dict[str, Any], str]], dict[str, list[str]]]:
     """混合模式插件发现：读取 .awkit/config.json enabled_plugins（内置）+ 扫描 .awkit/plugins/*（自定义 Drop-in）。"""
     valid: dict[str, tuple[Path, dict[str, Any], str]] = {}
     errors: dict[str, list[str]] = {}
+    eff_kit_ver = kit_version
+    if eff_kit_ver is None:
+        try:
+            eff_kit_ver = parse_kit_version()
+        except RuntimeError:
+            eff_kit_ver = None
+
     b_dir = builtin_plugins_dir or PLUGINS_DIR
     all_builtin_ids: set[str] = set()
     if b_dir.is_dir():
@@ -371,25 +379,31 @@ def discover_active_plugins(
                 all_builtin_ids.add(b_entry.name)
 
     enabled_ids: list[str] = []
-    cfg_path = root / ".awkit" / "config.json"
-    if cfg_path.is_file():
+    cfg_obj: dict[str, Any] = {}
+    if config is not None:
+        cfg_obj = config
+    else:
         try:
-            cfg_obj = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-            if not isinstance(cfg_obj, dict):
-                errors["_config"] = [".awkit/config.json 根节点必须是 JSON 对象"]
-            else:
-                raw_enabled = cfg_obj.get("enabled_plugins")
-                if isinstance(raw_enabled, list):
-                    enabled_ids = [str(x).strip() for x in raw_enabled if isinstance(x, str) and str(x).strip()]
-        except (OSError, json.JSONDecodeError) as exc:
-            errors["_config"] = [f".awkit/config.json 解析失败: {exc}"]
+            cfg_obj = read_project_config(root, strict=True)
+        except ValueError as exc:
+            errors["_config"] = [str(exc)]
+            cfg_obj = {}
+
+    if cfg_obj and "_config" not in errors:
+        cfg_errs, _ = validate_project_config(cfg_obj)
+        if cfg_errs:
+            errors["_config"] = cfg_errs
+        else:
+            raw_enabled = cfg_obj.get("enabled_plugins")
+            if isinstance(raw_enabled, list):
+                enabled_ids = [str(x).strip() for x in raw_enabled if isinstance(x, str) and str(x).strip()]
 
     for pid in sorted(dict.fromkeys(enabled_ids)):
         pdir = b_dir / pid
         if not pdir.is_dir():
             errors[pid] = [f"未知内置插件: {pid!r}"]
             continue
-        data, errs = validate_plugin_dir(pdir, kit_version=kit_version)
+        data, errs = validate_plugin_dir(pdir, kit_version=eff_kit_ver)
         if errs or data is None:
             errors[pid] = errs or ["未知内置插件校验错误"]
         else:
@@ -408,7 +422,7 @@ def discover_active_plugins(
                     continue
                 errors[entry.name] = ["缺少 plugin.json（若为内置插件单文件覆写，请确认目录名与内置插件 ID 一致）"]
                 continue
-            data, errs = validate_plugin_dir(entry, kit_version=kit_version)
+            data, errs = validate_plugin_dir(entry, kit_version=eff_kit_ver)
             if errs or data is None:
                 errors[entry.name] = errs or ["未知插件校验错误"]
             elif data["id"] in all_builtin_ids:
@@ -436,7 +450,7 @@ def check_plugin_conflicts(
     seen_ids: set[str] = set()
     seen_checks: dict[str, str] = {}
     seen_seeds: dict[str, str] = {}
-    seen_base_image: tuple[str, str] | None = None
+    image_nodes: dict[str, tuple[str, str]] = {}
 
     for pid, pdir, pdata in plugins:
         if pid in seen_ids:
@@ -497,12 +511,47 @@ def check_plugin_conflicts(
         docker_cfg = contrib.get("docker") or {}
         bimg = docker_cfg.get("base_image")
         if isinstance(bimg, str) and bimg.strip():
-            bimg_s = bimg.strip()
-            if seen_base_image is None:
-                seen_base_image = (pid, bimg_s)
-            elif seen_base_image[1] != bimg_s:
-                errs.append(
-                    f"插件基础镜像 base_image 冲突: {seen_base_image[0]} ({seen_base_image[1]}) vs {pid} ({bimg_s})"
-                )
+            raw_from = docker_cfg.get("base_from")
+            bfrom = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else "base"
+            image_nodes[pid] = (bimg.strip(), bfrom)
+
+    if len(image_nodes) > 1:
+        def _ancestors(start_pid: str) -> tuple[set[str], bool]:
+            anc: set[str] = set()
+            cur = start_pid
+            while cur in image_nodes:
+                if cur in anc:
+                    return anc, True
+                anc.add(cur)
+                nxt = image_nodes[cur][1]
+                if nxt == "base":
+                    break
+                cur = nxt
+            return anc, False
+
+        node_ancestors: dict[str, set[str]] = {}
+        has_cycle = False
+        for npid in sorted(image_nodes):
+            anc, cyc = _ancestors(npid)
+            if cyc:
+                errs.append(f"插件基础镜像 base_from 存在循环依赖: {npid}")
+                has_cycle = True
+                break
+            node_ancestors[npid] = anc
+
+        if not has_cycle:
+            pids_sorted = sorted(image_nodes)
+            for i, p1 in enumerate(pids_sorted):
+                for p2 in pids_sorted[i + 1 :]:
+                    img1, _ = image_nodes[p1]
+                    img2, _ = image_nodes[p2]
+                    if img1 == img2:
+                        continue
+                    if p1 not in node_ancestors[p2] and p2 not in node_ancestors[p1]:
+                        errs.append(f"插件基础镜像 base_image 冲突: {p1} ({img1}) vs {p2} ({img2})")
+                        break
+                else:
+                    continue
+                break
 
     return errs

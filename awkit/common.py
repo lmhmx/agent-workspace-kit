@@ -13,7 +13,7 @@ import sys
 import tomllib
 from datetime import timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 DIST_NAME = "agent-workspace-kit"
 
@@ -458,3 +458,104 @@ def write_devcontainer_file(dest: Path, project_title: str) -> Path:
     fp.parent.mkdir(parents=True, exist_ok=True)
     fp.write_text(build_devcontainer_json(project_title), encoding="utf-8", newline="\n")
     return fp
+
+
+KNOWN_CONFIG_KEYS: frozenset[str] = frozenset(
+    {"enabled", "disabled", "enabled_plugins", "verify", "targets", "options", "plugins"}
+)
+
+
+def collect_git_status(
+    root: Path,
+    paths: Sequence[str] | None = None,
+    *,
+    untracked_files: str = "all",
+) -> tuple[bool, list[tuple[str, str, list[str]]]]:
+    """使用 `git status --porcelain -z` 解析工作区状态，返回 (is_git, [(x, y, paths), ...])。
+
+    注意 `-z` 模式下重命名/复制条目输出顺序为 `XY <dest>\\0<orig>\\0`，本函数将其归一化为 `[orig, dest]`。
+    """
+    cmd = ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-z", f"-u{untracked_files}"]
+    if paths:
+        cmd.extend(["--", *paths])
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=str(root),
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return False, []
+    if res.returncode != 0:
+        return False, []
+
+    raw_bytes = res.stdout or b""
+    tokens = raw_bytes.split(b"\x00")
+    entries: list[tuple[str, str, list[str]]] = []
+    idx = 0
+    while idx < len(tokens):
+        tok_b = tokens[idx]
+        idx += 1
+        if not tok_b:
+            continue
+        tok = tok_b.decode("utf-8", errors="replace")
+        if len(tok) < 4:
+            continue
+        x = tok[0]
+        y = tok[1]
+        first_path = tok[3:].replace("\\", "/")
+        if x in ("R", "C") or y in ("R", "C"):
+            orig_path = ""
+            if idx < len(tokens):
+                orig_path = tokens[idx].decode("utf-8", errors="replace").replace("\\", "/")
+                idx += 1
+            norm_paths = [p for p in (orig_path, first_path) if p]
+        else:
+            norm_paths = [first_path] if first_path else []
+        if norm_paths:
+            entries.append((x, y, norm_paths))
+    return True, entries
+
+
+def validate_project_config(cfg: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """校验 `.awkit/config.json` 已知顶层字段类型与未知键，返回 (errors, warnings)。"""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    unknown = sorted(k for k in cfg.keys() if k not in KNOWN_CONFIG_KEYS)
+    if unknown:
+        warnings.append(f"{CONFIG_REL} 包含未知顶层配置键（可能存在拼写错误）: {unknown}")
+
+    for list_key in ("enabled", "disabled", "enabled_plugins"):
+        if list_key not in cfg or cfg[list_key] is None:
+            continue
+        val = cfg[list_key]
+        if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+            errors.append(f"{CONFIG_REL} 的 {list_key} 必须是非空字符串列表")
+
+    for dict_key in ("verify", "targets", "options", "plugins"):
+        if dict_key not in cfg or cfg[dict_key] is None:
+            continue
+        if not isinstance(cfg[dict_key], dict):
+            errors.append(f"{CONFIG_REL} 的 {dict_key} 必须是 JSON 对象")
+
+    plugins_cfg = cfg.get("plugins")
+    if isinstance(plugins_cfg, dict):
+        for pid, pcfg in plugins_cfg.items():
+            if not isinstance(pcfg, dict):
+                errors.append(f"{CONFIG_REL} 的 plugins.{pid} 必须是 JSON 对象")
+
+    targets_cfg = cfg.get("targets")
+    if isinstance(targets_cfg, dict):
+        for tname, tval in targets_cfg.items():
+            if isinstance(tval, str):
+                if not tval.strip():
+                    errors.append(f"{CONFIG_REL} 的 targets.{tname} 不能为空字符串")
+            elif isinstance(tval, list):
+                if not all(isinstance(x, str) and x.strip() for x in tval):
+                    errors.append(f"{CONFIG_REL} 的 targets.{tname} 列表元素必须是非空字符串")
+            else:
+                errors.append(f"{CONFIG_REL} 的 targets.{tname} 必须是字符串或字符串列表")
+
+    return errors, warnings

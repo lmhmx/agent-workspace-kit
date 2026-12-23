@@ -77,7 +77,6 @@ class ReportCnTests(unittest.TestCase):
                 "plugin.json",
                 "SKILL.md",
                 "docker/Dockerfile.report",
-                "docker/empty_fonts/.gitkeep",
                 "scripts/render_preview.py",
                 "scripts/docx_template.py",
                 "scripts/docx_ooxml.py",

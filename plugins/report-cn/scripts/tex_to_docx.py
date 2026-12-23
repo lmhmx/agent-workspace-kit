@@ -25,11 +25,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-from docx_ooxml import audit_ooxml, check_template  # noqa: E402
-from docx_polish import finalize_docx  # noqa: E402
+try:
+    from docx_ooxml import audit_ooxml, check_template
+    from docx_polish import finalize_docx
+except ImportError:
+    if _SCRIPT_DIR not in sys.path:
+        sys.path.append(_SCRIPT_DIR)
+    from docx_ooxml import audit_ooxml, check_template  # noqa: E402
+    from docx_polish import finalize_docx  # noqa: E402
 
 BJ_TZ = timezone(timedelta(hours=int(os.environ.get("KIT_TZ_OFFSET", "8"))))
 
