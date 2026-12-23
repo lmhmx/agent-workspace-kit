@@ -23,10 +23,10 @@ jobs:
         run: |
           python -m awkit plugin list
           python -m awkit brief
-      - name: Lint management and template baselines
+      - name: Check management and template baselines
         run: |
-          python -m awkit lint
-          python -m awkit lint --dest template
+          python -m awkit check
+          python -m awkit check --dest template
 
   package-smoke:
     strategy:
@@ -93,7 +93,7 @@ jobs:
                   ".docker/README.md",
               ):
                   assert (demo_docker / rel).is_file(), f"missing bundled file: {rel}"
-              subprocess.run([str(awkit), "lint", "--dest", str(demo_docker), "--only", "governance"], cwd=demo_docker, check=True)
+              subprocess.run([str(awkit), "check", "--dest", str(demo_docker)], cwd=demo_docker, check=True)
 
               imgs = json.loads(
                   subprocess.run(
@@ -111,6 +111,7 @@ jobs:
               subprocess.run([str(awkit), "plugin", "show", "report-cn", "--summary", "--dest", str(demo_docker)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "show", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
               assert (demo_docker / ".awkit" / "PLUGINS.md").is_file(), "missing generated .awkit/PLUGINS.md"
+              subprocess.run([str(awkit), "run", "report-cn", "check", "--dest", str(demo_docker), "--", "--help"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "run", "report-cn", "docx_ooxml", "--dest", str(demo_docker), "--", "--help"], cwd=tmp, check=True)
 
               # 默认纯本机模式：验证 plugin requirements、子目录向上寻根，以及 awkit docker init 按需补装
@@ -124,7 +125,7 @@ jobs:
               subprocess.run([str(awkit), "plugin", "requirements", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
               (demo_host / "src").mkdir(exist_ok=True)
               subprocess.run([str(awkit), "brief", "--json"], cwd=demo_host / "src", check=True)
-              subprocess.run([str(awkit), "lint", "--dest", str(demo_host)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "check", "--dest", str(demo_host)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "docker", "init", "--dest", str(demo_host)], cwd=tmp, check=True)
               assert (demo_host / ".docker" / "compose.yml").is_file()
               assert "numpy" in (demo_host / ".docker" / "requirements.txt").read_text(encoding="utf-8")

@@ -3,12 +3,9 @@
 """LaTeX 多文件树（\\input / \\include）质量检查模块。"""
 from __future__ import annotations
 
-import argparse
 import re
 import sys
 from pathlib import Path
-
-from awkit.lint_checks import LintContext
 
 try:
     import _doc_common
@@ -17,21 +14,15 @@ except ImportError:
     if _checks_dir not in sys.path:
         sys.path.insert(0, _checks_dir)
     import _doc_common
+CheckContext = _doc_common.CheckContext
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
-register_shared_args = _doc_common.register_shared_args
 resolve_cli_path = _doc_common.resolve_cli_path
 
 NAME = "tex"
 DESCRIPTION = "检查 LaTeX 多文件树（\\input/\\include）引用、缺图、禁词与格式红线"
-CLI_TRIGGERS = ("tex",)
-
-
-def register_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--tex", type=Path, action="append", default=[], help="待检查的 LaTeX 文件")
-    register_shared_args(parser)
 
 
 TEX_FORMAT_REDLINES: list[tuple[str, str]] = [
@@ -527,14 +518,14 @@ def _scan_single_tex(
     return issues, warnings, figs, tables
 
 
-def run(ctx: LintContext) -> tuple[list[str], list[str]]:
+def run(ctx: CheckContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
     tex_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "tex", [])]
     if not tex_files:
         tex_files = ctx.targets(NAME)
     if not tex_files:
-        reason = "未指定 --tex 且未配置 .awkit/config.json targets.tex"
+        reason = "未指定 --tex 且规则配置未声明 tex.files"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

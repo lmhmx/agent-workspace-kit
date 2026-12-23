@@ -3,14 +3,11 @@
 """Word (.docx) OOXML、公式与排版质量检查模块。"""
 from __future__ import annotations
 
-import argparse
 import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-
-from awkit.lint_checks import LintContext
 
 try:
     import _doc_common
@@ -19,22 +16,16 @@ except ImportError:
     if _checks_dir not in sys.path:
         sys.path.insert(0, _checks_dir)
     import _doc_common
+CheckContext = _doc_common.CheckContext
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
-register_shared_args = _doc_common.register_shared_args
 resolve_cli_path = _doc_common.resolve_cli_path
 
 NAME = "docx"
 DESCRIPTION = "检查 Word (.docx) OOXML 结构顺序、公式 U+200B、超宽图、断链与禁词"
-CLI_TRIGGERS = ("docx",)
-
-
-def register_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--docx", type=Path, action="append", default=[], help="待检查的 Word (.docx) 文件")
-    register_shared_args(parser)
 
 
 try:
@@ -75,7 +66,7 @@ except ImportError:
             return seq.index(child_tag) if child_tag in seq else None
 
 
-def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], list[str]]:
+def _lint_single_docx(docx_path: Path, ctx: CheckContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
     if not docx_path.is_file():
@@ -353,14 +344,14 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
     return issues, warnings
 
 
-def run(ctx: LintContext) -> tuple[list[str], list[str]]:
+def run(ctx: CheckContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
     docx_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "docx", [])]
     if not docx_files:
         docx_files = ctx.targets(NAME)
     if not docx_files:
-        reason = "未指定 --docx 且未配置 .awkit/config.json targets.docx"
+        reason = "未指定 --docx 且规则配置未声明 docx.files"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

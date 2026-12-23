@@ -18,7 +18,7 @@
 - **运行环境**：项目所需软件与环境准备见 [README.md](README.md)；按当前会话指定的环境直接执行命令。
 - **常用命令**：
   - 业务运行与测试：`python src/<script>.py`、`pytest tests/`（按项目实际补充构建与测试命令）
-  - 可选 `awkit` 辅助（未安装时直接忽略）：`awkit brief` | `awkit run --verify --changed`（需先在 `.awkit/config.json` 配置 `verify`）| `awkit lint`
+  - 可选 `awkit` 辅助（未安装时直接忽略）：`awkit brief` | `awkit run --verify <name>` 或 `--all`（需先在 `.awkit/config.json` 配置 `verify`）| `awkit check`
 
 ## A3. 注意事项、用户提醒与已知坑
 <!-- 由 AI 主动维护、人类可随时增删：按主题使用多级列表组织；新增前须与已有条目合并归纳，避免重复堆砌；已根治或过时条目及时清理。 -->
@@ -28,7 +28,7 @@
 |---|---|
 | 了解项目目标、当前进展、未来规划与当前任务 | [README.md](README.md) |
 | 查看或追加关键架构决策与长期规范 | [decisions.md](docs/dev/decisions.md) |
-| 查看或调整可选的验证命令（`verify`）、插件与质检选项（启用插件后可查 `.awkit/PLUGINS.md` 或运行 `awkit plugin show <id>`） | [config.json](.awkit/config.json) |
+| 查看或调整已启用插件（`plugins`）与项目验证命令（`verify`）；启用插件后可查 `.awkit/PLUGINS.md` 或运行 `awkit plugin show <id>` | [config.json](.awkit/config.json) |
 
 ---
 # Part B · 通用协作约定

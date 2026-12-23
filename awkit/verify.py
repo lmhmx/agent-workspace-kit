@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""按需分模块业务验证调度器（纯标准库，Level 2 支撑层）。
+"""按名称显式运行或全量运行业务验证调度器（纯标准库，Level 2 支撑层）。
 
 在 `.awkit/config.json` 中支持可选的 `verify` 声明：
   "verify": {
-    "unit": {
-      "cmd": "python -m unittest tests/test_core.py",
-      "paths": ["src/core/", "tests/test_core.py"],
-      "desc": "核心模块单测"
-    },
-    "lint_doc": "awkit lint --docx docs/report.docx"
+    "unit": "python -m unittest tests/test_core.py",
+    "report": {
+      "cmd": "awkit run report-cn check -- --config docs/dev/report_check.json",
+      "desc": "技术报告格式自检"
+    }
   }
 
-支持通过 `awkit run --verify` 按名称单测、按 Git 改动路径自动匹配（`--changed`）或全量运行（`--all`）。
+支持通过 `awkit run --verify` 按名称显式运行或全量运行（`--all`）。
 """
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
@@ -29,7 +27,6 @@ from typing import Any
 from .common import (
     COMPOSE_REL,
     CONFIG_REL,
-    collect_git_status,
     is_in_container,
     read_docker_env,
     read_project_config,
@@ -48,7 +45,7 @@ def list_verify_specs(root: Path, *, config: dict[str, Any] | None = None) -> di
     if raw_verify is None:
         return {}
     if not isinstance(raw_verify, dict):
-        raise ValueError(f"{CONFIG_REL} 的 verify 字段必须是对象（{{name: cmd | {{cmd, paths, desc}}}}）")
+        raise ValueError(f"{CONFIG_REL} 的 verify 字段必须是对象（{{name: cmd | {{cmd, desc}}}}）")
 
     specs: dict[str, dict[str, Any]] = {}
     for raw_name, raw_val in raw_verify.items():
@@ -59,94 +56,16 @@ def list_verify_specs(root: Path, *, config: dict[str, Any] | None = None) -> di
             cmd = raw_val.strip()
             if not cmd:
                 raise ValueError(f"{CONFIG_REL} verify.{name} 命令不能为空")
-            specs[name] = {"name": name, "cmd": cmd, "paths": [], "desc": ""}
+            specs[name] = {"name": name, "cmd": cmd, "desc": ""}
             continue
         if not isinstance(raw_val, dict):
             raise ValueError(f"{CONFIG_REL} verify.{name} 必须是命令字符串或对象")
         cmd = str(raw_val.get("cmd", "")).strip()
         if not cmd:
             raise ValueError(f"{CONFIG_REL} verify.{name}.cmd 不能为空")
-        raw_paths = raw_val.get("paths", [])
-        if isinstance(raw_paths, str):
-            paths_list = [raw_paths.strip()] if raw_paths.strip() else []
-        elif isinstance(raw_paths, list):
-            paths_list = []
-            for p in raw_paths:
-                if not isinstance(p, str) or not p.strip():
-                    raise ValueError(f"{CONFIG_REL} verify.{name}.paths 元素必须是非空字符串")
-                paths_list.append(p.strip())
-        else:
-            raise ValueError(f"{CONFIG_REL} verify.{name}.paths 必须是字符串或字符串列表")
         desc = str(raw_val.get("desc", "")).strip()
-        specs[name] = {"name": name, "cmd": cmd, "paths": paths_list, "desc": desc}
+        specs[name] = {"name": name, "cmd": cmd, "desc": desc}
     return specs
-
-
-def _norm_rel(path_str: str) -> str:
-    p = path_str.strip().replace("\\", "/")
-    while p.startswith("./"):
-        p = p[2:]
-    return p
-
-
-def collect_changed_paths(root: Path) -> tuple[bool, list[str]]:
-    """收集当前 Git 工作区（已暂存/未暂存/未跟踪）改动文件列表。"""
-    is_git, entries = collect_git_status(root)
-    if not is_git:
-        return False, []
-    paths: list[str] = []
-    seen: set[str] = set()
-    for _x, _y, rels in entries:
-        for rel in rels:
-            norm = _norm_rel(rel)
-            if norm and norm not in seen:
-                seen.add(norm)
-                paths.append(norm)
-    return True, sorted(paths)
-
-
-def match_verify_paths(changed_paths: list[str], patterns: list[str]) -> list[str]:
-    """根据 paths 规则（目录前缀、精确路径或 glob）匹配命中的改动文件。"""
-    if not changed_paths or not patterns:
-        return []
-    matched: list[str] = []
-    seen: set[str] = set()
-    for pat_raw in patterns:
-        pat = _norm_rel(pat_raw)
-        if not pat:
-            continue
-        has_glob = any(ch in pat for ch in ("*", "?", "["))
-        for cp in changed_paths:
-            hit = False
-            if has_glob:
-                if fnmatch.fnmatchcase(cp, pat):
-                    hit = True
-                elif "/" not in pat and fnmatch.fnmatchcase(Path(cp).name, pat):
-                    hit = True
-            else:
-                trimmed = pat.rstrip("/")
-                if cp == trimmed or cp.startswith(trimmed + "/"):
-                    hit = True
-            if hit and cp not in seen:
-                seen.add(cp)
-                matched.append(cp)
-    return matched
-
-
-def select_changed_verify_names(
-    root: Path,
-    specs: dict[str, dict[str, Any]],
-) -> tuple[bool, list[str], list[tuple[str, list[str]]]]:
-    """返回 (is_git, changed_paths, [(verify_name, matched_paths), ...])。"""
-    is_git, changed_paths = collect_changed_paths(root)
-    if not is_git:
-        return False, [], []
-    selected: list[tuple[str, list[str]]] = []
-    for name, spec in specs.items():
-        hits = match_verify_paths(changed_paths, spec.get("paths") or [])
-        if hits:
-            selected.append((name, hits))
-    return True, changed_paths, selected
 
 
 def _build_verify_env(root: Path, in_docker: bool) -> dict[str, str] | None:
@@ -177,7 +96,6 @@ def run_verify(
     root: Path,
     *,
     names: list[str] | None = None,
-    changed: bool = False,
     run_all: bool = False,
     list_only: bool = False,
     in_docker: bool = False,
@@ -196,24 +114,20 @@ def run_verify(
             print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
-    # 默认无目标时按 --list 展示
-    if list_only or (not names and not changed and not run_all):
+    if list_only or (not names and not run_all):
         items = list(specs.values())
         if as_json:
             print(json.dumps({"ok": True, "root": str(root_res), "verify": items}, ensure_ascii=False, indent=2))
             return 0
         if not items:
-            print(
-                f"当前项目未配置业务验证项（可在 {CONFIG_REL} 添加 \"verify\": {{\"unit\": {{\"cmd\": \"...\", \"paths\": [\"src/\"]}}}}）。"
-            )
+            print(f'当前项目未配置业务验证项（可在 {CONFIG_REL} 添加 "verify": {{"unit": "..."}}）。')
             return 0
         print(f"=== 项目业务验证项 ({len(items)}) ===")
         for item in items:
             desc = f" — {item['desc']}" if item["desc"] else ""
-            paths_hint = f" [paths: {', '.join(item['paths'])}]" if item["paths"] else ""
-            print(f"  - {item['name']}{desc}{paths_hint}")
+            print(f"  - {item['name']}{desc}")
             print(f"      cmd: {item['cmd']}")
-        print("提示：支持 `awkit run --verify <name1,name2>`、`awkit run --verify --changed` 或 `--all`。")
+        print("提示：支持 `awkit run --verify <name1,name2>` 或 `awkit run --verify --all`。")
         return 0
 
     if not specs:
@@ -244,36 +158,8 @@ def run_verify(
                 print(f"[FAIL] {msg}", file=sys.stderr)
             return 1
 
-    selected: list[tuple[str, list[str]]] = []
-    changed_paths: list[str] = []
-
     if run_all:
-        selected = [(name, []) for name in specs]
-    elif changed:
-        is_git, changed_paths, selected = select_changed_verify_names(root_res, specs)
-        if not is_git:
-            msg = "当前目录不是 Git 仓库，无法使用 --changed；请显式指定验证项名称或使用 --all。"
-            if as_json:
-                print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
-            else:
-                print(f"[FAIL] {msg}", file=sys.stderr)
-            return 1
-        if not selected:
-            msg = (
-                f"当前改动（{len(changed_paths)} 个文件）未命中任何 verify 项的 paths 规则，已跳过执行"
-                "（如需全量运行请使用 `awkit run --verify --all`）。"
-            )
-            if as_json:
-                print(
-                    json.dumps(
-                        {"ok": True, "mode": "changed", "changed_paths": changed_paths, "selected": [], "results": [], "message": msg},
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                )
-            else:
-                print(f"[VERIFY] {msg}")
-            return 0
+        selected = list(specs.keys())
     else:
         parsed_names: list[str] = []
         for raw in names or []:
@@ -289,12 +175,12 @@ def run_verify(
             else:
                 print(f"[FAIL] {msg}", file=sys.stderr)
             return 1
-        selected = [(n, []) for n in parsed_names]
+        selected = parsed_names
 
     verify_env = _build_verify_env(root_res, in_docker)
     results: list[dict[str, Any]] = []
     overall_ok = True
-    for name, matched in selected:
+    for name in selected:
         spec = specs[name]
         cmd = spec["cmd"]
         popen_args, use_shell = _build_exec_plan(root_res, cmd, in_docker)
@@ -303,7 +189,6 @@ def run_verify(
                 {
                     "name": name,
                     "cmd": cmd,
-                    "matched_paths": matched,
                     "in_docker": bool(in_docker and not is_in_container()),
                     "dry_run": True,
                     "ok": True,
@@ -311,14 +196,12 @@ def run_verify(
                 }
             )
             if not as_json:
-                m_note = f" (命中: {', '.join(matched[:5])})" if matched else ""
                 env_tag = "[docker] " if (in_docker and not is_in_container()) else ""
-                print(f"[DRY-RUN] {name}{m_note}: {env_tag}{cmd}")
+                print(f"[DRY-RUN] {name}: {env_tag}{cmd}")
             continue
 
         if not as_json:
-            m_note = f" (命中: {', '.join(matched[:5])})" if matched else ""
-            print(f"[VERIFY] 运行 {name}{m_note}: {cmd}")
+            print(f"[VERIFY] 运行 {name}: {cmd}")
 
         t0 = time.monotonic()
         if as_json:
@@ -348,7 +231,6 @@ def run_verify(
         entry: dict[str, Any] = {
             "name": name,
             "cmd": cmd,
-            "matched_paths": matched,
             "ok": ok,
             "returncode": proc.returncode,
             "elapsed_sec": elapsed,
@@ -369,8 +251,7 @@ def run_verify(
                 {
                     "ok": overall_ok,
                     "root": str(root_res),
-                    "changed_paths": changed_paths,
-                    "selected": [n for n, _ in selected],
+                    "selected": selected,
                     "results": results,
                 },
                 ensure_ascii=False,

@@ -51,8 +51,9 @@ class PluginsTests(unittest.TestCase):
         plist_txt = _awkit(["plugin", "list"]).stdout
         self.assertIn("领域能力插件:", plist_txt)
         self.assertIn("容器与 IDE 辅助插件", plist_txt)
-        self.assertIn("4 质检", plist_txt)
+        self.assertIn("7 工具", plist_txt)
         self.assertIn("需Docker", plist_txt)
+        self.assertNotIn("质检", plist_txt)
 
         phelp_txt = _awkit(["plugin", "--help"]).stdout
         self.assertIn("日常管理:", phelp_txt)
@@ -139,6 +140,28 @@ class PluginsTests(unittest.TestCase):
             self.assertTrue(any("base_image" in c for c in conflicts), msg=conflicts)
             self.assertTrue(any("初始文件目标路径冲突" in c for c in conflicts), msg=conflicts)
 
+            # 5) contributions.checks 已移除，须被契约校验拒绝
+            chk_plug_dir = tdir / "old-checks-plug"
+            chk_plug_dir.mkdir()
+            (chk_plug_dir / "SKILL.md").write_text("---\nname: old-checks-plug\ndescription: x\n---\n", encoding="utf-8")
+            (chk_plug_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "old-checks-plug",
+                        "name": "OldChecks",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "legacy checks extension",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {"checks": {"dir": "checks", "enable": ["foo"]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _, errs_chk = ps.validate_plugin_dir(chk_plug_dir)
+            self.assertTrue(any("contributions.checks 已移除" in e for e in errs_chk), msg=errs_chk)
+
     def test_hybrid_plugins_enable_show_sync_and_remove(self) -> None:
         _, series = _tpl_version_and_series()
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,7 +171,7 @@ class PluginsTests(unittest.TestCase):
 
             # 混合模式：内置插件只写 .awkit/config.json，不拷贝到 .awkit/plugins/
             cfg = json.loads((dest / ".awkit" / "config.json").read_text(encoding="utf-8"))
-            self.assertEqual(cfg["enabled_plugins"], ["report-cn", "sci-compute"])
+            self.assertEqual(cfg["plugins"], ["report-cn", "sci-compute"])
             self.assertFalse((dest / ".awkit" / "plugins" / "report-cn").exists())
             self.assertFalse((dest / ".awkit" / "plugins" / "sci-compute").exists())
 
@@ -185,7 +208,8 @@ class PluginsTests(unittest.TestCase):
             show_json = json.loads(_awkit(["plugin", "show", "report-cn", "--json", "--dest", str(dest)]).stdout)
             self.assertTrue(show_json["ok"])
             self.assertEqual(show_json["id"], "report-cn")
-            self.assertEqual(len(show_json["tools"]), 6)
+            self.assertEqual(len(show_json["tools"]), 7)
+            self.assertNotIn("checks", show_json)
 
             show_file = _awkit(["plugin", "show", "report-cn", "checks/terms/general.json", "--dest", str(dest)])
             self.assertEqual(show_file.returncode, 0)
@@ -195,7 +219,7 @@ class PluginsTests(unittest.TestCase):
             override_fp = dest / ".awkit" / "plugins" / "report-cn" / "checks" / "terms" / "general.json"
             override_fp.parent.mkdir(parents=True, exist_ok=True)
             override_fp.write_text(show_file.stdout, encoding="utf-8")
-            self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
 
             # 已移除的 --skills 参数在 add / sync 返回退出码 2
             self.assertEqual(_awkit(["plugin", "add", "report-cn", "--dest", str(dest), "--skills"]).returncode, 2)
@@ -217,12 +241,9 @@ class PluginsTests(unittest.TestCase):
             dest = Path(tmp) / "new_plug_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "new_plug_proj", "--plugins", "none"]).returncode, 0)
             pdir = dest / ".awkit" / "plugins" / "secret-guard"
-            (pdir / "checks").mkdir(parents=True, exist_ok=True)
+            (pdir / "scripts").mkdir(parents=True, exist_ok=True)
             (pdir / "SKILL.md").write_text("---\nname: secret-guard\ndescription: t\n---\n# secret-guard\n", encoding="utf-8")
-            (pdir / "checks" / "check_secret_guard.py").write_text(
-                'from awkit.lint_checks import LintContext\nNAME = "secret_guard"\nDESCRIPTION = "test"\ndef run(ctx: LintContext):\n    return [], []\n',
-                encoding="utf-8",
-            )
+            (pdir / "scripts" / "scan.py").write_text('print("SCAN_OK")\n', encoding="utf-8")
             (pdir / "plugin.json").write_text(
                 json.dumps(
                     {
@@ -233,12 +254,23 @@ class PluginsTests(unittest.TestCase):
                         "requires_kit": ">=0.2.0",
                         "description": "secret guard",
                         "activation": {"when": "test", "skill": "SKILL.md"},
-                        "contributions": {"checks": {"dir": "checks", "enable": ["secret_guard"]}},
+                        "contributions": {
+                            "tools": [
+                                {
+                                    "scenario": "scan secrets",
+                                    "script": "scripts/scan.py",
+                                    "summary": "scan tool",
+                                    "usage": "awkit run secret-guard scan",
+                                }
+                            ]
+                        },
                     }
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "secret_guard"]).returncode, 0)
+            r = _awkit(["run", "secret-guard", "scan", "--dest", str(dest)])
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            self.assertIn("SCAN_OK", r.stdout)
             self.assertEqual(_awkit(["plugin", "sync", "--dest", str(dest)]).returncode, 0)
             self.assertTrue((dest / ".awkit" / "PLUGINS.md").is_file())
 
@@ -294,12 +326,9 @@ class PluginsTests(unittest.TestCase):
 
             # 3) 安装第三方本地插件与卸载内置插件（默认保留单文件覆写，--force 才彻底删除）
             local_dir = dest / ".awkit" / "plugins" / "local-demo"
-            (local_dir / "checks").mkdir(parents=True, exist_ok=True)
+            (local_dir / "scripts").mkdir(parents=True, exist_ok=True)
             (local_dir / "SKILL.md").write_text("---\nname: local-demo\ndescription: t\n---\n# local-demo\n", encoding="utf-8")
-            (local_dir / "checks" / "check_local_demo.py").write_text(
-                'from awkit.lint_checks import LintContext\nNAME = "local_demo"\nDESCRIPTION = "d"\ndef run(ctx: LintContext):\n    return [], []\n',
-                encoding="utf-8",
-            )
+            (local_dir / "scripts" / "demo.py").write_text('print("DEMO_OK")\n', encoding="utf-8")
             (local_dir / "plugin.json").write_text(
                 json.dumps(
                     {
@@ -310,7 +339,11 @@ class PluginsTests(unittest.TestCase):
                         "requires_kit": ">=0.2.0",
                         "description": "local demo",
                         "activation": {"when": "test", "skill": "SKILL.md"},
-                        "contributions": {"checks": {"dir": "checks", "enable": ["local_demo"]}},
+                        "contributions": {
+                            "tools": [
+                                {"scenario": "d", "script": "scripts/demo.py", "summary": "d", "usage": "awkit run local-demo demo"}
+                            ]
+                        },
                     }
                 ),
                 encoding="utf-8",
@@ -319,7 +352,7 @@ class PluginsTests(unittest.TestCase):
             rm1 = _awkit(["plugin", "remove", "sci-compute", "--dest", str(dest)])
             self.assertEqual(rm1.returncode, 0, msg=rm1.stdout + rm1.stderr)
             self.assertTrue(ov_req.is_file(), "默认卸载内置插件应保留用户单文件覆写")
-            self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
             rm_force = _awkit(["plugin", "remove", "sci-compute", "--dest", str(dest), "--force"])
             self.assertEqual(rm_force.returncode, 0, msg=rm_force.stdout + rm_force.stderr)
             self.assertFalse(ov_req.exists())
@@ -368,43 +401,7 @@ class PluginsTests(unittest.TestCase):
             self.assertIn("report-cn", hijack_errs)
             shutil.rmtree(hijack_dir)
 
-            # 5) 双插件同名辅助模块隔离 + run(ctx) 内延迟导入不崩溃
-            for idx, pid in ((1, "plug-alpha"), (2, "plug-beta")):
-                pdir = dest / ".awkit" / "plugins" / pid
-                (pdir / "checks").mkdir(parents=True, exist_ok=True)
-                (pdir / "scripts").mkdir(parents=True, exist_ok=True)
-                (pdir / "SKILL.md").write_text(f"---\nname: {pid}\ndescription: t\n---\n", encoding="utf-8")
-                (pdir / "scripts" / "shared_helper.py").write_text(f'TAG = "VAL_{idx}"\n', encoding="utf-8")
-                (pdir / "checks" / f"check_{idx}.py").write_text(
-                    f'from awkit.lint_checks import LintContext\n'
-                    f'NAME = "chk_{idx}"\n'
-                    f'DESCRIPTION = "lazy sibling import"\n'
-                    f'def run(ctx: LintContext):\n'
-                    f'    import shared_helper\n'
-                    f'    return [], [shared_helper.TAG]\n',
-                    encoding="utf-8",
-                )
-                (pdir / "plugin.json").write_text(
-                    json.dumps(
-                        {
-                            "schema_version": 1,
-                            "id": pid,
-                            "name": pid,
-                            "version": "0.1.0",
-                            "requires_kit": ">=0.2.0",
-                            "description": "isolation test",
-                            "activation": {"when": "test", "skill": "SKILL.md"},
-                            "contributions": {"checks": {"dir": "checks", "enable": [f"chk_{idx}"]}},
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-            lint_iso = _awkit(["lint", "--dest", str(dest), "--only", "chk_1,chk_2", "--json"])
-            self.assertEqual(lint_iso.returncode, 0, msg=lint_iso.stdout + lint_iso.stderr)
-            iso_warns = json.loads(lint_iso.stdout)["warnings"]
-            self.assertEqual(sorted(iso_warns), ["VAL_1", "VAL_2"])
-
-            # 6) resolve_target_python 优先识别 $VIRTUAL_ENV 与 <dest>/.venv
+            # 5) resolve_target_python 优先识别 $VIRTUAL_ENV 与 <dest>/.venv
             fake_venv = dest / ".venv" / ("Scripts" if os.name == "nt" else "bin")
             fake_venv.mkdir(parents=True, exist_ok=True)
             fake_py = fake_venv / ("python.exe" if os.name == "nt" else "python")
@@ -508,16 +505,11 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
 
             pdir = dest / ".awkit" / "plugins" / "my-helper"
-            (pdir / "checks").mkdir(parents=True, exist_ok=True)
             (pdir / "scripts").mkdir(parents=True, exist_ok=True)
             (pdir / "SKILL.md").write_text("---\nname: my-helper\ndescription: t\n---\n# my-helper\n", encoding="utf-8")
-            (pdir / "checks" / "check_my_helper.py").write_text(
-                'from awkit.lint_checks import LintContext\nNAME = "my_helper"\nDESCRIPTION = "h"\ndef run(ctx: LintContext):\n    return [], []\n',
-                encoding="utf-8",
-            )
             (pdir / "scripts" / "my_helper.py").write_text(
-                "import json\nfrom awkit.plugin_sdk import load_plugin_config\n"
-                'print(json.dumps({"ok": True, "config": load_plugin_config()}))\n',
+                "import json, os, sys\n"
+                'print(json.dumps({"ok": True, "plugin_id": os.environ.get("AWKIT_PLUGIN_ID"), "has_cfg_env": "AWKIT_PLUGIN_CONFIG_JSON" in os.environ, "args": sys.argv[1:]}))\n',
                 encoding="utf-8",
             )
             (pdir / "plugin.json").write_text(
@@ -531,7 +523,6 @@ class PluginsTests(unittest.TestCase):
                         "description": "helper",
                         "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
-                            "checks": {"dir": "checks", "enable": ["my_helper"]},
                             "tools": [
                                 {
                                     "scenario": "run helper",
@@ -546,16 +537,13 @@ class PluginsTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            cfg_p = dest / ".awkit" / "config.json"
-            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
-            cfg["plugins"] = {"my-helper": {"mode": "fast"}}
-            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-            run_res = _awkit(["run", "my-helper", "my_helper", "--dest", str(dest), "--", "--json"])
+            run_res = _awkit(["run", "my-helper", "my_helper", "--dest", str(dest), "--", "--mode", "fast"])
             self.assertEqual(run_res.returncode, 0, msg=run_res.stdout + run_res.stderr)
             run_data = json.loads(run_res.stdout)
             self.assertTrue(run_data["ok"])
-            self.assertEqual(run_data["config"], {"mode": "fast"})
+            self.assertEqual(run_data["plugin_id"], "my-helper")
+            self.assertFalse(run_data["has_cfg_env"])
+            self.assertEqual(run_data["args"], ["--mode", "fast"])
 
             # 声明式 requires_docker 在纯本机模式 add 时触发容器编排提示
             add_rd = _awkit(["plugin", "add", "remote-docker", "--dest", str(dest)])
@@ -579,7 +567,7 @@ class PluginsTests(unittest.TestCase):
                 txt.replace('PROJECT_BANNED_TERMS: list[str] = []', 'PROJECT_BANNED_TERMS: list[str] = ["TEST_OVERRIDE_TERM"]'),
                 encoding="utf-8",
             )
-            l_res = _awkit(["lint", "--dest", str(dest), "--md", "docs/sample.md", "--json"])
+            l_res = _awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--md", "docs/sample.md", "--json"])
             self.assertEqual(l_res.returncode, 1)
             self.assertTrue(any("TEST_OVERRIDE_TERM" in i for i in json.loads(l_res.stdout)["issues"]))
 
@@ -597,7 +585,7 @@ class PluginsTests(unittest.TestCase):
             ov_md = dest / ".awkit" / "plugins" / "report-cn" / "checks" / "check_markdown.py"
             shutil.copy2(PLUGINS_DIR / "report-cn" / "checks" / "check_markdown.py", ov_md)
             (dest / "docs" / "clean.md").write_text("# 标题\n\n正常正文。\n", encoding="utf-8")
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--md", "docs/clean.md"]).returncode, 0)
+            self.assertEqual(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--md", "docs/clean.md"]).returncode, 0)
 
             # 3) plugin_sdk 与 provenance 尊重 AWKIT_PROJECT_ROOT
             (dest / "results").mkdir(parents=True, exist_ok=True)
@@ -663,7 +651,7 @@ class PluginsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(_awkit(["brief", "--dest", str(dest), "--json"]).returncode, 1)
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--json"]).returncode, 1)
+            self.assertEqual(_awkit(["check", "--dest", str(dest), "--json"]).returncode, 1)
             self.assertEqual(_awkit(["docker", "list", "--dest", str(dest), "--json"]).returncode, 1)
             shutil.rmtree(fut_dir)
 
@@ -710,13 +698,12 @@ class PluginsTests(unittest.TestCase):
                 "img-p2:1",
             )
 
-    def test_d060_sdk_resolve_option_remote_docker_and_plugin_json_envelopes(self) -> None:
+    def test_d060_remote_docker_and_plugin_json_envelopes(self) -> None:
         _ensure_scripts_on_path()
         from awkit import plugin_sdk
 
-        self.assertEqual(plugin_sdk.resolve_option("cli", {"k": "cfg"}, "k", default="def"), "cli")
-        self.assertEqual(plugin_sdk.resolve_option(None, {"k": "cfg"}, "missing", "k", default="def"), "cfg")
-        self.assertEqual(plugin_sdk.resolve_option(None, {}, "k", default="def"), "def")
+        self.assertFalse(hasattr(plugin_sdk, "load_plugin_config"))
+        self.assertFalse(hasattr(plugin_sdk, "resolve_option"))
 
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "d060_plug_proj"

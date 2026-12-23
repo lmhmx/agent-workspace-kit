@@ -3,12 +3,9 @@
 """Markdown 技术文档质量检查模块。"""
 from __future__ import annotations
 
-import argparse
 import re
 import sys
 from pathlib import Path
-
-from awkit.lint_checks import LintContext
 
 try:
     import _doc_common
@@ -17,12 +14,12 @@ except ImportError:
     if _checks_dir not in sys.path:
         sys.path.insert(0, _checks_dir)
     import _doc_common
+CheckContext = _doc_common.CheckContext
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
 cjk_char_len = _doc_common.cjk_char_len
-register_shared_args = _doc_common.register_shared_args
 resolve_cli_path = _doc_common.resolve_cli_path
 
 _INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
@@ -32,22 +29,16 @@ _MD_NON_PROSE_RE = re.compile(
 
 NAME = "markdown"
 DESCRIPTION = "检查 Markdown 正文禁用词、科学计数法、零宽空格与可选段落节奏"
-CLI_TRIGGERS = ("md",)
 
 
-def register_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--md", type=Path, action="append", default=[], help="待检查的 Markdown 文件")
-    register_shared_args(parser)
-
-
-def run(ctx: LintContext) -> tuple[list[str], list[str]]:
+def run(ctx: CheckContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
     md_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "md", [])]
     if not md_files:
         md_files = ctx.targets(NAME)
     if not md_files:
-        reason = "未指定 --md 且未配置 .awkit/config.json targets.markdown"
+        reason = "未指定 --md 且规则配置未声明 markdown.files"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

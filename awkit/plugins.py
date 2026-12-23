@@ -301,7 +301,7 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
     builtin = discover_builtin_plugins()
     kit_ver = _resolve_project_kit_version(dest_res)
     cfg = read_project_config(dest_res)
-    enabled_list = [str(x).strip() for x in (cfg.get("enabled_plugins") or []) if isinstance(x, str) and str(x).strip()]
+    enabled_list = [str(x).strip() for x in (cfg.get("plugins") or []) if isinstance(x, str) and str(x).strip()]
 
     if spec in builtin:
         src_dir, pdata = builtin[spec]
@@ -338,7 +338,7 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
     if src_kind == "builtin":
         if pid not in enabled_list:
             enabled_list.append(pid)
-        cfg["enabled_plugins"] = sorted(dict.fromkeys(enabled_list))
+        cfg["plugins"] = sorted(dict.fromkeys(enabled_list))
         write_project_config(dest_res, cfg)
     else:
         dst_dir = dest_res / PROJECT_PLUGINS_REL / pid
@@ -359,7 +359,7 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
 def remove_plugin(dest: Path, plugin_id: str, *, force: bool = False) -> dict[str, Any]:
     dest_res = dest.resolve()
     cfg = read_project_config(dest_res)
-    enabled_list = [str(x).strip() for x in (cfg.get("enabled_plugins") or []) if isinstance(x, str) and str(x).strip()]
+    enabled_list = [str(x).strip() for x in (cfg.get("plugins") or []) if isinstance(x, str) and str(x).strip()]
     local_dir = dest_res / PROJECT_PLUGINS_REL / plugin_id
 
     removed_builtin = plugin_id in enabled_list
@@ -372,7 +372,7 @@ def remove_plugin(dest: Path, plugin_id: str, *, force: bool = False) -> dict[st
 
     overrides_preserved = False
     if removed_builtin:
-        cfg["enabled_plugins"] = [x for x in enabled_list if x != plugin_id]
+        cfg["plugins"] = [x for x in enabled_list if x != plugin_id]
         write_project_config(dest_res, cfg)
     if removed_local:
         shutil.rmtree(local_dir)
@@ -626,7 +626,7 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     dest_res = dest.resolve()
     kit_ver = _resolve_project_kit_version(dest_res)
     try:
-        plugin_cfg = common.read_plugin_config(dest_res, plugin_id, strict=True)
+        common.read_project_config(dest_res, strict=True)
     except ValueError as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
@@ -700,7 +700,6 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
         **os.environ,
         "AWKIT_PROJECT_ROOT": str(dest_res),
         "AWKIT_PLUGIN_ID": plugin_id,
-        "AWKIT_PLUGIN_CONFIG_JSON": json.dumps(plugin_cfg, ensure_ascii=False),
         "PYTHONPATH": new_pp,
         "PYTHONSAFEPATH": "1",
     }

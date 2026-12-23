@@ -351,17 +351,6 @@ def read_project_config(dest: Path, *, strict: bool = True) -> dict[str, Any]:
     return data
 
 
-def read_plugin_config(dest: Path, plugin_id: str, *, strict: bool = True) -> dict[str, Any]:
-    """读取项目 .awkit/config.json 中 plugins.<plugin_id> 的项目级默认配置。"""
-    cfg = read_project_config(dest, strict=strict)
-    plugins_cfg = cfg.get("plugins")
-    if isinstance(plugins_cfg, dict):
-        pcfg = plugins_cfg.get(plugin_id)
-        if isinstance(pcfg, dict):
-            return dict(pcfg)
-    return {}
-
-
 def write_project_config(dest: Path, cfg: dict[str, Any]) -> Path:
     cfg_path = dest / CONFIG_REL
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -461,9 +450,7 @@ def write_devcontainer_file(dest: Path, project_title: str) -> Path:
     return fp
 
 
-KNOWN_CONFIG_KEYS: frozenset[str] = frozenset(
-    {"enabled", "disabled", "enabled_plugins", "verify", "targets", "options", "plugins"}
-)
+KNOWN_CONFIG_KEYS: frozenset[str] = frozenset({"plugins", "verify"})
 
 
 def collect_git_status(
@@ -528,35 +515,13 @@ def validate_project_config(cfg: dict[str, Any]) -> tuple[list[str], list[str]]:
     if unknown:
         warnings.append(f"{CONFIG_REL} 包含未知顶层配置键（可能存在拼写错误）: {unknown}")
 
-    for list_key in ("enabled", "disabled", "enabled_plugins"):
-        if list_key not in cfg or cfg[list_key] is None:
-            continue
-        val = cfg[list_key]
+    if "plugins" in cfg and cfg["plugins"] is not None:
+        val = cfg["plugins"]
         if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
-            errors.append(f"{CONFIG_REL} 的 {list_key} 必须是非空字符串列表")
+            errors.append(f"{CONFIG_REL} 的 plugins 必须是非空字符串列表")
 
-    for dict_key in ("verify", "targets", "options", "plugins"):
-        if dict_key not in cfg or cfg[dict_key] is None:
-            continue
-        if not isinstance(cfg[dict_key], dict):
-            errors.append(f"{CONFIG_REL} 的 {dict_key} 必须是 JSON 对象")
-
-    plugins_cfg = cfg.get("plugins")
-    if isinstance(plugins_cfg, dict):
-        for pid, pcfg in plugins_cfg.items():
-            if not isinstance(pcfg, dict):
-                errors.append(f"{CONFIG_REL} 的 plugins.{pid} 必须是 JSON 对象")
-
-    targets_cfg = cfg.get("targets")
-    if isinstance(targets_cfg, dict):
-        for tname, tval in targets_cfg.items():
-            if isinstance(tval, str):
-                if not tval.strip():
-                    errors.append(f"{CONFIG_REL} 的 targets.{tname} 不能为空字符串")
-            elif isinstance(tval, list):
-                if not all(isinstance(x, str) and x.strip() for x in tval):
-                    errors.append(f"{CONFIG_REL} 的 targets.{tname} 列表元素必须是非空字符串")
-            else:
-                errors.append(f"{CONFIG_REL} 的 targets.{tname} 必须是字符串或字符串列表")
+    if "verify" in cfg and cfg["verify"] is not None:
+        if not isinstance(cfg["verify"], dict):
+            errors.append(f"{CONFIG_REL} 的 verify 必须是 JSON 对象")
 
     return errors, warnings

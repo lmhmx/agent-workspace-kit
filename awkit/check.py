@@ -1,18 +1,33 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""极简治理检查（L2）：校验 .gitignore 密钥兜底、核心文档相对路径断链，以及 reference/ 只读与 releases/ 只增不改保护。"""
+"""工作区底线只读体检（awkit check，纯标准库，Level 3 领域编排层）。
+
+零配置、零插件检查耦合，固定校验 5 项底线：
+1. `.awkit/config.json` 与已启用插件契约/冲突校验；
+2. `.gitignore` 敏感密钥兜底忽略规则（`.env` / `*.pem` / `*.key`）；
+3. 核心文档（`README.md`、`AGENTS.md`、`docs/**/*.md`）大小写敏感相对路径断链；
+4. `reference/` 只读与 `releases/` 只增不改保护（Git 工作区状态）；
+5. `.docker/` 与 `.awkit/PLUGINS.md` 插件同步漂移告警。
+"""
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import re
+import sys
 from pathlib import Path
+from typing import Any
 
-from awkit.common import collect_git_status
-from awkit.lint_checks import LintContext
-from awkit.plugin_sync import check_plugins_sync_status
-
-NAME = "governance"
-DESCRIPTION = "检查 .gitignore 敏感密钥兜底、核心文档断链及 reference/releases 只读冻结保护"
+from .common import (
+    collect_git_status,
+    configure_stdio,
+    read_project_config,
+    resolve_default_dest,
+    validate_project_config,
+)
+from .plugin_schema import check_plugin_conflicts, discover_active_plugins
+from .plugin_sync import check_plugins_sync_status
 
 _LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
 
@@ -129,9 +144,80 @@ def _check_protected_dirs(root: Path) -> tuple[list[str], list[str]]:
     return issues, warnings
 
 
-def run(ctx: LintContext) -> tuple[list[str], list[str]]:
-    issues = _check_gitignore(ctx.root) + _check_doc_links(ctx.root)
-    prot_issues, prot_warnings = _check_protected_dirs(ctx.root)
+def run_check(root: Path, *, as_json: bool = False) -> int:
+    root_res = Path(root).resolve()
+    issues: list[str] = []
+    warnings: list[str] = []
+
+    raw_config: dict[str, Any] = {}
+    cfg_ok = True
+    try:
+        raw_config = read_project_config(root_res, strict=True)
+        cfg_errs, cfg_warns = validate_project_config(raw_config)
+        warnings.extend(cfg_warns)
+        if cfg_errs:
+            issues.extend(cfg_errs)
+            cfg_ok = False
+    except ValueError as exc:
+        issues.append(str(exc))
+        cfg_ok = False
+
+    if cfg_ok:
+        valid_plugins, plugin_errors = discover_active_plugins(root_res, config=raw_config)
+        conflict_errs = check_plugin_conflicts(
+            [(pid, pdir, pdata) for pid, (pdir, pdata, _) in sorted(valid_plugins.items())],
+            root=root_res,
+        )
+        if conflict_errs:
+            plugin_errors["_conflicts"] = conflict_errs
+        for pname, perrs in sorted(plugin_errors.items()):
+            if pname != "_config":
+                issues.append(f"插件 {pname} 校验失败: {'; '.join(perrs)}")
+
+    issues.extend(_check_gitignore(root_res))
+    issues.extend(_check_doc_links(root_res))
+    prot_issues, prot_warnings = _check_protected_dirs(root_res)
     issues.extend(prot_issues)
-    sync_warnings = check_plugins_sync_status(ctx.root)
-    return issues, [*prot_warnings, *sync_warnings]
+    warnings.extend(prot_warnings)
+    if cfg_ok:
+        warnings.extend(check_plugins_sync_status(root_res))
+
+    if as_json:
+        payload: dict[str, Any] = {
+            "ok": not issues,
+            "root": str(root_res),
+            "issues": issues,
+            "warnings": warnings,
+        }
+        if issues:
+            payload["error"] = "; ".join(issues)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1 if issues else 0
+
+    if warnings:
+        print("\n[WARN] 提示性核查项（不阻断门禁）:")
+        for item in warnings:
+            print("  -", item)
+
+    if issues:
+        print("\n[FAIL] 发现以下问题:")
+        for item in issues:
+            print("  -", item)
+        return 1
+
+    print("\n[OK] 工作区底线体检全部通过。")
+    return 0
+
+
+def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
+    if configure_io:
+        configure_stdio()
+    ap = argparse.ArgumentParser(prog="awkit check", description="运行工作区底线只读体检（密钥兜底、文档断链、冻结目录与插件同步漂移）")
+    ap.add_argument("--dest", type=Path, default=None, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
+    ap.add_argument("--json", action="store_true", help="以结构化 JSON 输出检查结果")
+    args = ap.parse_args(argv)
+    return run_check(resolve_default_dest(args.dest), as_json=args.json)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

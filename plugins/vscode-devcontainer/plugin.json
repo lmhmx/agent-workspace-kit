@@ -10,11 +10,6 @@
     "skill": "SKILL.md"
   },
   "contributions": {
-    "checks": {
-      "dir": "checks",
-      "enable": ["devcontainer"],
-      "default_options": {}
-    },
     "tools": [
       {
         "scenario": "初始化本机 VS Code Dev Containers 共享插件卷与覆写编排",

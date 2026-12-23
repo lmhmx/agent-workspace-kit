@@ -4,13 +4,12 @@
 
 核心职责与不变量：
 - 契约校验：`validate_plugin_dir()` 强制路径防穿越（`safe_rel_posix` / `resolve_within_dir`），
-  按 4 类扩展点分治校验（`checks`/`tools`/`docker`/`init_files`）。
+  按 3 类扩展点分治校验（`tools`/`docker`/`init_files`）。
 - 混合发现与单文件覆写：`discover_active_plugins()` 合并内置插件与 `.awkit/plugins/<id>/`
   本地插件（禁止抢注未启用内置 ID）；`resolve_plugin_file()` 优先命中本地单文件覆写。
 """
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import re
@@ -76,25 +75,6 @@ def resolve_within_dir(base_dir: Path, raw: Any, field_name: str) -> tuple[Path 
     if target == base_res:
         return None, f"{field_name} 不能指向插件根目录本身: {raw!r}"
     return target, None
-
-
-def static_check_name(fp: Path) -> str:
-    fallback = fp.stem.removeprefix("check_")
-    try:
-        tree = ast.parse(fp.read_text(encoding="utf-8-sig"), filename=str(fp))
-    except (OSError, SyntaxError):
-        return fallback
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "NAME":
-                    if (
-                        isinstance(node.value, ast.Constant)
-                        and isinstance(node.value.value, str)
-                        and node.value.value.strip()
-                    ):
-                        return node.value.value.strip()
-    return fallback
 
 
 def validate_plugin_dir(
@@ -176,42 +156,6 @@ def validate_plugin_dir(
             _validate_contributions(plugin_dir, contributions, errs)
 
     return data, errs
-
-
-def _validate_checks_contribution(plugin_dir: Path, checks: Any, errs: list[str]) -> None:
-    if not isinstance(checks, dict):
-        errs.append("contributions.checks 必须为 JSON 对象")
-        return
-    has_check_lists = bool(checks.get("enable") or checks.get("on_demand"))
-    if "dir" in checks and checks["dir"] is not None:
-        cdir, cerr = resolve_within_dir(plugin_dir, checks["dir"], "contributions.checks.dir")
-        if cerr:
-            errs.append(cerr)
-        elif cdir is None or not cdir.is_dir():
-            errs.append(f"contributions.checks.dir 目录不存在: {checks['dir']!r}")
-    elif has_check_lists:
-        errs.append("contributions.checks 声明了 enable/on_demand 但缺少 dir")
-
-    en_list: list[str] = []
-    od_list: list[str] = []
-    for key, target_list in (("enable", en_list), ("on_demand", od_list)):
-        if key not in checks or checks[key] is None:
-            continue
-        raw_items = checks[key]
-        if not isinstance(raw_items, list) or not all(isinstance(x, str) and x.strip() for x in raw_items):
-            errs.append(f"contributions.checks.{key} 必须为非空字符串列表")
-            continue
-        cleaned = [x.strip() for x in raw_items]
-        target_list.extend(cleaned)
-        if "governance" in cleaned:
-            errs.append(f"contributions.checks.{key} 禁止声明系统保留模块名 'governance'")
-
-    overlap = sorted(set(en_list) & set(od_list))
-    if overlap:
-        errs.append(f"contributions.checks.enable 与 on_demand 存在重复检查名: {overlap}")
-    if "default_options" in checks and checks["default_options"] is not None:
-        if not isinstance(checks["default_options"], dict):
-            errs.append("contributions.checks.default_options 必须为 JSON 对象")
 
 
 def _validate_tools_contribution(plugin_dir: Path, tools: Any, errs: list[str]) -> None:
@@ -321,9 +265,15 @@ def _validate_init_files_contribution(plugin_dir: Path, init_files: Any, errs: l
             errs.append(f"contributions.init_files 禁止写入受保护路径: {dst_rel!r}")
 
 
+_ALLOWED_CONTRIBUTION_KEYS: frozenset[str] = frozenset({"tools", "docker", "init_files"})
+
+
 def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], errs: list[str]) -> None:
-    if contributions.get("checks") is not None:
-        _validate_checks_contribution(plugin_dir, contributions["checks"], errs)
+    if "checks" in contributions and contributions["checks"] is not None:
+        errs.append("contributions.checks 已移除，请将检查功能作为工具脚本声明在 contributions.tools 中")
+    unknown_keys = sorted(k for k in contributions.keys() if k not in _ALLOWED_CONTRIBUTION_KEYS and k != "checks")
+    if unknown_keys:
+        errs.append(f"contributions 包含未知扩展点: {unknown_keys}（仅支持: tools, docker, init_files）")
     if contributions.get("tools") is not None:
         _validate_tools_contribution(plugin_dir, contributions["tools"], errs)
     if contributions.get("docker") is not None:
@@ -361,7 +311,7 @@ def discover_active_plugins(
     kit_version: str | None = None,
     config: dict[str, Any] | None = None,
 ) -> tuple[dict[str, tuple[Path, dict[str, Any], str]], dict[str, list[str]]]:
-    """混合模式插件发现：读取 .awkit/config.json enabled_plugins（内置）+ 扫描 .awkit/plugins/*（自定义 Drop-in）。"""
+    """混合模式插件发现：读取 .awkit/config.json plugins（内置）+ 扫描 .awkit/plugins/*（自定义 Drop-in）。"""
     valid: dict[str, tuple[Path, dict[str, Any], str]] = {}
     errors: dict[str, list[str]] = {}
     eff_kit_ver = kit_version
@@ -394,7 +344,7 @@ def discover_active_plugins(
         if cfg_errs:
             errors["_config"] = cfg_errs
         else:
-            raw_enabled = cfg_obj.get("enabled_plugins")
+            raw_enabled = cfg_obj.get("plugins")
             if isinstance(raw_enabled, list):
                 enabled_ids = [str(x).strip() for x in raw_enabled if isinstance(x, str) and str(x).strip()]
 
@@ -445,60 +395,19 @@ def check_plugin_conflicts(
     *,
     root: Path | None = None,
 ) -> list[str]:
-    """检测多插件间的 id、质检模块名（含 AST NAME 与单文件覆写）、init_files 目标路径及 base_image 冲突。"""
+    """检测多插件间的 id、init_files 目标路径及 base_image 冲突。"""
     errs: list[str] = []
     seen_ids: set[str] = set()
-    seen_checks: dict[str, str] = {}
     seen_init_files: dict[str, str] = {}
     image_nodes: dict[str, tuple[str, str]] = {}
 
-    for pid, pdir, pdata in plugins:
+    for pid, _pdir, pdata in plugins:
         if pid in seen_ids:
             errs.append(f"插件 id 重复: {pid}")
         else:
             seen_ids.add(pid)
 
         contrib = pdata.get("contributions") or {}
-        checks_cfg = contrib.get("checks") or {}
-        declared_checks: list[str] = []
-        cdir_rel = checks_cfg.get("dir")
-        if isinstance(cdir_rel, str) and cdir_rel.strip():
-            norm_cdir, cerr = safe_rel_posix(cdir_rel, "contributions.checks.dir")
-            if not cerr and norm_cdir:
-                cdir = pdir / Path(*norm_cdir.split("/"))
-                seen_cfiles: set[str] = set()
-                if cdir.is_dir():
-                    for fp in sorted(cdir.glob("check_*.py")):
-                        seen_cfiles.add(fp.name)
-                        eff_fp = (
-                            resolve_plugin_file(root, pid, pdir, f"{norm_cdir}/{fp.name}")
-                            if root is not None
-                            else fp
-                        ) or fp
-                        cname = static_check_name(eff_fp)
-                        if cname not in declared_checks:
-                            declared_checks.append(cname)
-                if root is not None:
-                    ov_cdir = root / ".awkit" / "plugins" / pid / Path(*norm_cdir.split("/"))
-                    if ov_cdir.is_dir():
-                        for fp in sorted(ov_cdir.glob("check_*.py")):
-                            if fp.name in seen_cfiles:
-                                continue
-                            cname = static_check_name(fp)
-                            if cname not in declared_checks:
-                                declared_checks.append(cname)
-        for en_name in list(checks_cfg.get("enable") or []) + list(checks_cfg.get("on_demand") or []):
-            if isinstance(en_name, str) and en_name not in declared_checks:
-                declared_checks.append(en_name)
-
-        for cname in declared_checks:
-            if cname == "governance":
-                errs.append(f"插件 {pid} 声明了系统保留质检名 'governance'")
-            elif cname in seen_checks:
-                errs.append(f"插件质检模块名冲突 ({cname}): {seen_checks[cname]} vs {pid}")
-            else:
-                seen_checks[cname] = pid
-
         for dst_rel in (contrib.get("init_files") or {}).values():
             if isinstance(dst_rel, str) and dst_rel.strip():
                 norm_dst, derr = safe_rel_posix(dst_rel, "init_files")

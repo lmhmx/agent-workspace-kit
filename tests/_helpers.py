@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = REPO_ROOT / "template"
 PLUGINS_DIR = REPO_ROOT / "plugins"
 AWKIT_DIR = REPO_ROOT / "awkit"
-LINT_TOOL = AWKIT_DIR / "lint.py"
+CHECK_TOOL = AWKIT_DIR / "check.py"
 
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
 PLACEHOLDER_RE = re.compile(

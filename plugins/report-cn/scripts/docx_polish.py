@@ -899,10 +899,7 @@ def finalize_docx(
 
 
 try:
-    from awkit.plugin_sdk import (
-        configure_stdio as _configure_stdio,
-        load_plugin_config as _load_plugin_config,
-    )
+    from awkit.plugin_sdk import configure_stdio as _configure_stdio
 except ImportError:
     def _configure_stdio() -> None:
         for stream in (sys.stdout, sys.stderr):
@@ -912,16 +909,6 @@ except ImportError:
                     reconf(encoding="utf-8", errors="replace")
                 except Exception:
                     pass
-
-    def _load_plugin_config() -> dict[str, Any]:
-        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
-        if not raw:
-            return {}
-        try:
-            data = json.loads(raw)
-            return data if isinstance(data, dict) else {}
-        except json.JSONDecodeError:
-            return {}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -961,12 +948,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[docx_polish] {msg}", file=sys.stderr)
         return 2
 
-    pcfg = _load_plugin_config()
     eff_only = args.only
     eff_skip = args.skip
-    if eff_only is None and eff_skip is None:
-        eff_only = pcfg.get("polish_only")
-        eff_skip = pcfg.get("polish_skip")
 
     try:
         steps = resolve_polish_steps(only=eff_only, skip=eff_skip)

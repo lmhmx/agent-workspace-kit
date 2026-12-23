@@ -9,7 +9,7 @@ description: "跨平台初始化 VS Code Dev Containers 共享插件卷（非 ro
 
 1. **插件持久化与跨项目复用**：把容器内 `/tmp/.vscode-server` 挂到宿主机持久化 Docker 卷，避免每次 `docker compose down`、重建镜像或切换项目都重新下载 VS Code Server 与扩展。
 2. **Linux / macOS 非 root 卷权限与多用户隔离**：非 root 宿主机（`HOST_UID != 0`）默认按 UID 命名共享卷 `awkit_vscode_server_<HOST_UID>`（防止多用户服务器互相 `chown` 踩权限），并优先复用本机已有底座镜像执行 `chown -R <UID>:<GID>`（零外网 `alpine` 拉取依赖）；Windows（`HOST_UID=0`）默认使用 `awkit_vscode_server` 并自动跳过 `chown`。
-3. **新机器防漏跑闭环**：安全创建或合并本机已 `.gitignore` 的 `.docker/compose.override.yml`（保留 GPU 透传/网络等自定义项，合并后经 `docker compose config -q` 校验失败即回滚）；若 `.devcontainer/devcontainer.json` 引用了缺失的覆写文件，`awkit lint` 自动告警并给出修复命令。
+3. **新机器防漏跑闭环**：安全创建或合并本机已 `.gitignore` 的 `.docker/compose.override.yml`（保留 GPU 透传/网络等自定义项，合并后经 `docker compose config -q` 校验失败即回滚）；若 `.devcontainer/devcontainer.json` 引用了缺失的覆写文件，`awkit brief` 与 `setup_devcontainer -- --check` 会自动告警并给出修复命令。
 
 ## 1. 快速初始化（首次配置或新机器 `git clone` 后）
 

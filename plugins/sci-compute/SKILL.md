@@ -39,7 +39,6 @@ awkit run sci-compute provenance -- stamp results/exp1.json --script src/sim.py 
 awkit run sci-compute provenance -- inspect --json
 ```
 
-- 项目级默认参数可在 `.awkit/config.json` 的 `plugins.sci-compute` 中配置 `default_note`（`awkit run` 自动透传，CLI `--note` 优先）。
 - 过程缓存（`*.npy`、`*.npz`、`*.h5`、`*.mat`、`*.parquet`、`*.pkl`）已由项目根目录 `.gitignore` 统一忽略，中间草稿统一输出至 `.awkit/tmp/`。
 
 ## 3. 300 DPI 科研绘图与无头后端规范

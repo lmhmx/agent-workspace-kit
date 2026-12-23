@@ -363,11 +363,7 @@ def convert_tex_to_docx(
 
 
 try:
-    from awkit.plugin_sdk import (
-        configure_stdio as _configure_stdio,
-        load_plugin_config as _load_plugin_config,
-        resolve_option as _resolve_option,
-    )
+    from awkit.plugin_sdk import configure_stdio as _configure_stdio
 except ImportError:
     def _configure_stdio() -> None:
         for stream in (sys.stdout, sys.stderr):
@@ -377,24 +373,6 @@ except ImportError:
                     reconf(encoding="utf-8", errors="replace")
                 except Exception:
                     pass
-
-    def _load_plugin_config() -> dict[str, object]:
-        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
-        if not raw:
-            return {}
-        try:
-            data = json.loads(raw)
-            return data if isinstance(data, dict) else {}
-        except json.JSONDecodeError:
-            return {}
-
-    def _resolve_option(cli_value, config: dict, *keys: str, default=None):
-        if cli_value is not None:
-            return cli_value
-        for key in keys:
-            if key in config and config[key] is not None:
-                return config[key]
-        return default
 
 
 def _emit_error(msg: str, as_json: bool) -> int:
@@ -426,7 +404,6 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出转换结果")
     args = ap.parse_args()
 
-    pcfg = _load_plugin_config()
     tex_resolved = args.tex.resolve()
     if not tex_resolved.is_file():
         return _emit_error(f"输入 TeX 文件不存在: {tex_resolved}", args.json)
@@ -438,8 +415,7 @@ def main() -> int:
         return _emit_error(f"引用样式 .csl 文件不存在: {csl_resolved}", args.json)
 
     project_root = _resolve_project_root(tex_resolved)
-    raw_outdir_val = _resolve_option(args.outdir, pcfg, "outdir", default="docs")
-    raw_outdir = raw_outdir_val if isinstance(raw_outdir_val, Path) else Path(str(raw_outdir_val or "docs"))
+    raw_outdir = args.outdir if args.outdir is not None else Path("docs")
     outdir = raw_outdir if raw_outdir.is_absolute() else (project_root / raw_outdir)
     stamp = args.name or datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
     out_docx = (args.out.resolve() if args.out.is_absolute() else (project_root / args.out).resolve()) if args.out else (outdir / f"{stamp}_{args.tex.stem}.docx")
@@ -449,14 +425,7 @@ def main() -> int:
     if args.with_pdf and not args.overwrite and pdf_out.exists():
         return _emit_error(f"输出 PDF 文件已存在（传 --overwrite 允许覆盖）: {pdf_out}", args.json)
 
-    cfg_tpl = pcfg.get("template")
-    if args.template:
-        tpl_path = args.template.resolve()
-    elif isinstance(cfg_tpl, str) and cfg_tpl.strip():
-        cand_tpl = Path(cfg_tpl.strip())
-        tpl_path = (cand_tpl if cand_tpl.is_absolute() else (project_root / cand_tpl)).resolve()
-    else:
-        tpl_path = None
+    tpl_path = args.template.resolve() if args.template else None
     if tpl_path is None:
         tpl_names = ("样式模板.docx", "style.docx")
         cand_dirs = (project_root / "docs" / "templates", tex_resolved.parent.parent / "docs" / "templates")
@@ -473,9 +442,6 @@ def main() -> int:
 
     eff_polish_only = args.polish_only
     eff_polish_skip = args.polish_skip
-    if eff_polish_only is None and eff_polish_skip is None:
-        eff_polish_only = pcfg.get("polish_only")
-        eff_polish_skip = pcfg.get("polish_skip")
 
     try:
         stats = convert_tex_to_docx(

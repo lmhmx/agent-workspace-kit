@@ -1,10 +1,4 @@
 {
-  "enabled": [
-    "governance"
-  ],
-  "enabled_plugins": [],
-  "verify": {},
-  "targets": {},
-  "options": {},
-  "plugins": {}
+  "plugins": [],
+  "verify": {}
 }

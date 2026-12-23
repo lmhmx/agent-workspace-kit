@@ -1,27 +1,20 @@
 {
-  "enabled": [
-    "governance"
-  ],
-  "enabled_plugins": [],
+  "plugins": [],
   "verify": {
     "governance": {
       "cmd": "python -m unittest tests.test_governance",
-      "paths": ["awkit/common.py", "awkit/brief.py", "awkit/lint.py", "awkit/verify.py", "awkit/lint_checks/", "tests/test_governance.py"],
-      "desc": "L2 治理、brief、lint 与 verify 回归"
+      "desc": "工作区治理检查、brief、check 与 verify 回归"
     },
     "plugins": {
       "cmd": "python -m unittest tests.test_plugins",
-      "paths": ["awkit/plugin_schema.py", "awkit/plugin_sync.py", "awkit/plugin_sdk.py", "awkit/plugins.py", "plugins/sci-compute/", "plugins/remote-docker/", "plugins/vscode-devcontainer/", "tests/test_plugins.py"],
       "desc": "Plugin Contract v1 与内置/自定义插件回归"
     },
     "report_cn": {
       "cmd": "python -m unittest tests.test_report_cn",
-      "paths": ["plugins/report-cn/", "tests/test_report_cn.py"],
-      "desc": "report-cn 质检与文档工具脚本回归"
+      "desc": "report-cn check 工具与文档排版脚本回归"
     },
     "lifecycle": {
       "cmd": "python -m unittest tests.test_project_lifecycle",
-      "paths": ["awkit/creator.py", "awkit/docker_images.py", "awkit/wheel_builder.py", "awkit/cli.py", "awkit/docker_base/", "template/", "pyproject.toml", "tests/test_project_lifecycle.py"],
       "desc": "项目派生、Docker 镜像与 wheel 打包回归"
     }
   }

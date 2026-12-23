@@ -13,6 +13,7 @@ from typing import Any
 
 from .common import (
     COMPOSE_REL,
+    DEVCONTAINER_REL,
     PLUGINS_DOC_REL,
     PROJECT_PLUGINS_REL,
     PROJECT_TASKS_REL,
@@ -203,6 +204,55 @@ def _collect_brief_container(root: Path) -> dict[str, Any]:
         return {"configured": True, "mode": "local", "in_container": False, "container": cname, "status": status}
     except Exception:
         return {"configured": True, "mode": "local", "in_container": False, "container": "box", "status": "unavailable"}
+
+
+_LOCAL_OVERRIDE_NAMES = frozenset(
+    {
+        "compose.override.yml",
+        "compose.local.yml",
+        "docker-compose.override.yml",
+    }
+)
+
+
+def _collect_devcontainer_warnings(root: Path) -> list[str]:
+    devc_path = root / DEVCONTAINER_REL
+    if not devc_path.is_file():
+        return []
+    try:
+        raw = devc_path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return []
+    compose_files: list[str] = []
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            dcf = data.get("dockerComposeFile")
+            if isinstance(dcf, str) and dcf.strip():
+                compose_files = [dcf.strip()]
+            elif isinstance(dcf, list):
+                compose_files = [str(item).strip() for item in dcf if isinstance(item, str) and item.strip()]
+    except json.JSONDecodeError:
+        found = re.findall(r'"([^"]*(?:compose\.override\.yml|compose\.local\.yml|docker-compose\.override\.yml))"', raw)
+        compose_files = list(dict.fromkeys(found))
+
+    warnings: list[str] = []
+    for rel in compose_files:
+        norm_rel = rel.replace("\\", "/")
+        resolved = (devc_path.parent / Path(*norm_rel.split("/"))).resolve()
+        if resolved.is_file():
+            continue
+        if resolved.name in _LOCAL_OVERRIDE_NAMES:
+            try:
+                disp = resolved.relative_to(root.resolve()).as_posix()
+            except ValueError:
+                disp = norm_rel
+            warnings.append(
+                f"{DEVCONTAINER_REL} 引用了缺失的本机覆写文件 {disp}"
+                "（直接点击 Reopen in Container 将报错）；请先在宿主机运行："
+                "awkit run vscode-devcontainer setup_devcontainer"
+            )
+    return warnings
 
 
 def _collect_brief_tasks(root: Path) -> list[dict[str, Any]]:
@@ -530,7 +580,6 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
     else:
         valid_plugins, plugin_errors = discover_active_plugins(root, config={})
 
-    plugins_cfg_map = project_cfg.get("plugins") if isinstance(project_cfg.get("plugins"), dict) else {}
     plugins_summary: list[dict[str, Any]] = []
     for pid, (pdir, pdata, source) in sorted(valid_plugins.items()):
         tool_names = [
@@ -538,8 +587,6 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
             for t in ((pdata.get("contributions") or {}).get("tools") or [])
             if isinstance(t, dict) and t.get("script")
         ]
-        pcfg = plugins_cfg_map.get(pid)
-        config_keys = sorted(str(k) for k in pcfg.keys()) if isinstance(pcfg, dict) else []
         ov_count = 0
         if source == "builtin":
             ov_dir = root / PROJECT_PLUGINS_REL / pid
@@ -556,7 +603,6 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
                 "version": str(pdata.get("version", "")),
                 "source": source,
                 "tools": tool_names,
-                "config_keys": config_keys,
                 "override_count": ov_count,
                 "when": str((pdata.get("activation") or {}).get("when", "")),
                 "show_cmd": f"awkit plugin show {pid}",
@@ -572,6 +618,7 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
     readme_status = _extract_readme_status(root / "README.md")
     plugins_doc = PLUGINS_DOC_REL if (root / PLUGINS_DOC_REL).is_file() else None
+    devcontainer_warnings = _collect_devcontainer_warnings(root)
 
     err_parts: list[str] = []
     if config_error:
@@ -603,6 +650,7 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
         "completed_tasks": completed_tasks,
         "git": git_info,
         "container": _collect_brief_container(root),
+        "devcontainer_warnings": devcontainer_warnings,
         "handoff_reminder": handoff_hint,
     }
     if not ok:
@@ -631,12 +679,7 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
     if plugins_summary:
         for p in plugins_summary:
             src_tag = f"[{p['source']}] " if p["source"] == "local" else ""
-            meta_bits: list[str] = []
-            if p.get("config_keys"):
-                meta_bits.append(f"config: {', '.join(p['config_keys'])}")
-            if p.get("override_count"):
-                meta_bits.append(f"override: {p['override_count']}")
-            meta_tag = f" ({'; '.join(meta_bits)})" if meta_bits else ""
+            meta_tag = f" (override: {p['override_count']})" if p.get("override_count") else ""
             print(f"  - {src_tag}{p['id']}{meta_tag}: {p['when']} -> {p['show_cmd']}")
     elif not plugin_errors:
         print("  - （无；可按需运行 awkit plugin add <id> 或放入 .awkit/plugins/<id>/）")
@@ -668,7 +711,7 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
 
     if verify_items:
         vnames = ", ".join(v["name"] for v in verify_items)
-        print(f"[项目验证项 ({len(verify_items)})] {vnames} -> awkit run --verify <name> | --changed | --all")
+        print(f"[项目验证项 ({len(verify_items)})] {vnames} -> awkit run --verify <name> | --all")
     elif verify_error:
         print(f"  [WARN] verify 配置校验失败: {verify_error}")
 
@@ -708,6 +751,8 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
         print(f"[容器] {c['container']} -> {c['status']} (模式=local)")
     else:
         print("[容器] 未启用（本机模式，按项目独立虚拟环境运行）")
+    for dw in devcontainer_warnings:
+        print(f"[WARN] {dw}")
 
     if handoff_hint:
         print("[提醒] 检测到工作区存在业务文件未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")

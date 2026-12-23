@@ -43,4 +43,4 @@
 | 代码或文档中的临时批注与修改指令 | 就地写 `@HUMAN: ...`（AI 改完后标为 `@HUMAN[to be reviewed]` 待人类验收删除） |
 
 ---
-> **AI 协作与可选提速**：AI 协作规范见 [AGENTS.md](AGENTS.md)。本项目不强依赖任何外部工具即可直接由人或 AI 维护；若当前环境已安装 `awkit`，可使用 `awkit brief` / `awkit run --verify --changed` / `awkit lint` / `awkit run --list` 辅助提速。
+> **AI 协作与可选提速**：AI 协作规范见 [AGENTS.md](AGENTS.md)。本项目不强依赖任何外部工具即可直接由人或 AI 维护；若当前环境已安装 `awkit`，可使用 `awkit brief` / `awkit run --verify --all` / `awkit check` / `awkit run --list` 辅助提速。

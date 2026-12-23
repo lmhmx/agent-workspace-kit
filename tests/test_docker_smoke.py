@@ -117,12 +117,12 @@ class DockerSmokeTests(unittest.TestCase):
                 self.assertEqual(six_res.returncode, 0, msg=six_res.stdout + six_res.stderr)
                 self.assertTrue(bool(six_res.stdout.strip()))
 
-                lint_res = _run_cmd(
-                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "lint", "--dest", "/workspace", "--json"],
+                chk_res = _run_cmd(
+                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "check", "--dest", "/workspace", "--json"],
                     cwd=dest,
                 )
-                self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
-                self.assertTrue(json.loads(lint_res.stdout)["ok"])
+                self.assertEqual(chk_res.returncode, 0, msg=chk_res.stdout + chk_res.stderr)
+                self.assertTrue(json.loads(chk_res.stdout)["ok"])
 
                 frz_proj = _run_cmd([*COMPOSE_CMD, "exec", "-T", "box", "pip", "freeze"], cwd=dest)
                 self.assertEqual(frz_proj.returncode, 0, msg=frz_proj.stdout + frz_proj.stderr)
@@ -280,12 +280,12 @@ class DockerSmokeTests(unittest.TestCase):
                     )
                     self.assertEqual(chk.returncode, 0, msg=f"{tool_cmd} 失败: {chk.stdout}\n{chk.stderr}")
 
-                lint_res = _run_cmd(
-                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "lint", "--dest", "/workspace", "--json"],
+                chk_res = _run_cmd(
+                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "check", "--dest", "/workspace", "--json"],
                     cwd=dest,
                 )
-                self.assertEqual(lint_res.returncode, 0, msg=lint_res.stdout + lint_res.stderr)
-                self.assertTrue(json.loads(lint_res.stdout)["ok"])
+                self.assertEqual(chk_res.returncode, 0, msg=chk_res.stdout + chk_res.stderr)
+                self.assertTrue(json.loads(chk_res.stdout)["ok"])
             finally:
                 _compose_down(dest)
 

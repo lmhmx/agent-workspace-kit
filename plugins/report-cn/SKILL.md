@@ -28,7 +28,8 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 | `docx_template` | 生成可视化 Word 样式母版 | `-o/--out <路径>`（默认 `docs/templates/样式模板.docx`）、`--title`、`--org`、`--date`、`--overwrite`、`--json` |
 | `tex_to_docx` | LaTeX → Word（可选 PDF） | `--tex <main.tex>`（必填）、`-o/--out`、`--outdir`、`--name`、`--template <style.docx>`、`--bib <.bib>`、`--csl <.csl>`、`--with-pdf`、`--no-cn-heading`、`--no-toc`、`--no-polish`、`--polish-only <步骤>`、`--polish-skip <步骤>`、`--overwrite`、`--json` |
 | `docx_polish` | Word OOXML 分步精修 | `<input.docx>`、`-o/--out <路径>`（默认原地覆盖）、`--only <步骤>`、`--skip <步骤>`、`--list-steps`、`--no-audit`、`--json`；步骤含 `eq,eq_indent,bookmark,table,figure,page,math_space,bib_etal,zwsp,order` |
-| `docx_ooxml` | 样式母版体检与底层原语 | 主要用于 `check-template <template.docx> [--json]`（也保留 `audit <docx> [--json]`；日常 `.docx` 质检统一走 `awkit lint --docx`） |
+| `check` | 文档红线、禁词与 OOXML 质检 | `--md`/`--tex`/`--docx`/`--pptx`、`--config <json>`、`--banned 词1,词2`、`--prose-style`、`--check-freshness`、`--forbid-dollar`、`--ai-terms-level warn\|error`、`--min-font-pt 10`、`--only`/`--skip`、`--json` |
+| `docx_ooxml` | 样式母版体检与底层原语 | 主要用于 `check-template <template.docx> [--json]`（也保留 `audit <docx> [--json]`；日常 `.docx` 质检统一走 `awkit run report-cn check -- --docx`） |
 | `latex_to_omml` | PPT 原生可编辑 OMML 公式 | 单条 `--latex "E=mc^2"` 或批量 `--input <eq.json> -o/--out <omml.json>`；可选 `--sizes 11,12`、`--color 1A1A1A`、`--cjk-font 微软雅黑` |
 | `render_preview` | 导出逐页 PNG 视觉抽检 | `<input.docx\|.pptx\|.pdf>`、`-o/--outdir <目录>`（默认 `.awkit/tmp/preview/<文件名>`）、`--dpi 150`、`--pages 1-3,8`、`--json` |
 
@@ -41,11 +42,24 @@ awkit run report-cn render_preview -- docs/out.docx --pages 1-3,10 --dpi 150
 ```
 
 ## 4. 自动化质检与项目级定制
-- 按交付物类型运行自动化红线与术语自检：`awkit lint --tex docs/main.tex` | `--md docs/draft.md` | `--docx docs/out.docx` | `--pptx docs/slides.pptx`。
-- **参数与单文件覆写定制**：
-  - 项目级默认参数可在 `.awkit/config.json` 的 `plugins.report-cn` 中配置（`awkit run` 自动透传，CLI 显式参数优先）：支持 `polish_only` / `polish_skip`、`title` / `org` / `date`、`outdir` / `template`、`dpi` / `preview_pages`；
-  - 词表与质检选项在 `.awkit/config.json` 的 `options` 中配置：支持 `banned_terms` / `allowed_terms` / `extra_banned_file` / `check_prose_style`（默认 `false`，控制超长段与括号节奏告警）/ `check_results_freshness`（默认 `false`，控制 `results/` 时间戳滞后提醒）/ `pptx_min_font_pt`（默认 `10.0`）；
-  - 若需项目级微调词表或任意脚本（如 `docx_template.py`），运行 `awkit plugin show report-cn --list` 与 `awkit plugin show report-cn <rel_file>` 查看原文后，直接写入 `.awkit/plugins/report-cn/<rel_file>` 覆写。
+- 按交付物类型运行自动化红线与术语自检（所有参数通过 CLI 显式传入，或显式传 `--config <json>`）：
+  ```bash
+  awkit run report-cn check -- --tex docs/main.tex
+  awkit run report-cn check -- --md docs/draft.md --prose-style --banned 内部代号A,内部代号B
+  awkit run report-cn check -- --config docs/dev/report_check.json --json
+  ```
+- **JSON 规则文件格式**（按需存放于 `docs/dev/` 等业务可见目录，禁止在顶层写 `files`，待检文件须写入对应格式键的 `files`）：
+  ```json
+  {
+    "banned_terms": ["内部代号A"],
+    "allowed_terms": [],
+    "check_prose_style": false,
+    "check_results_freshness": false,
+    "docx": { "files": ["docs/out.docx"], "ai_terms_level": "error" }
+  }
+  ```
+- **单文件覆写定制**：若需项目级微调词表或任意脚本（如 `checks/terms/general.json`、`docx_template.py`），运行 `awkit plugin show report-cn --list` 与 `awkit plugin show report-cn <rel_file>` 查看原文后，直接写入 `.awkit/plugins/report-cn/<rel_file>` 覆写。
+- **接入项目验证**：可在 `.awkit/config.json` 的 `verify` 中登记固化命令（如 `"report": "awkit run report-cn check -- --config docs/dev/report_check.json"`）。
 
 ## 5. 逐页视觉抽检与避坑提示
 - **禁止仅凭退出码 0 判通过**：交付前须用 `render_preview` 导出逐页 PNG（大文档可用 `--pages` 抽检改动页）核查断页、公式对齐、图表压字与中文字体渲染。

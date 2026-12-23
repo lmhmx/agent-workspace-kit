@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D062`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 与索引漂移检查、`report-cn` 质检分级降噪、L1/L2 单向依赖扶正及 P0/P1 清债）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D063`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`check`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、极简 `config.json`（仅 `plugins`/`verify`）、3 扩展点插件契约（`tools`/`docker`/`init_files`）、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、注释级 `@HUMAN` 全项目扫描、零配置工作区底线 `awkit check`、`report-cn check` 独立工具）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -428,3 +428,13 @@
   - TeX 独生子四级标题、小节标题含括号、图表题注含中文括号、Unicode `×`、中文正文 `---` 降级为 WARN；保留 `''`/`verbatim`/科学计数法/`\!`/缺图/断链等硬拦截；DOCX 重复编号检查泛化至 `heading 1`–`heading 4`。
   - `check_results_freshness` 与文风节奏检查 `check_prose_style`（>350 字/括号堆砌）改为默认关闭（`false`），统一在 `.awkit/config.json` 的 `options` 按需开启；日常 `.docx` 质检统一推荐 `awkit lint --docx`。
 - **原因与否决方案**：消除跨项目误报、Git 检出重置 `mtime` 假告警与五号字 `10.5pt`/表格留空等噪音，同时保留需要严格终稿审校时一键开启的能力。
+
+## D063 架构 A 重构：纯化 `awkit check`、精简插件契约至 3 扩展点与极简 `config.json`
+
+- **日期**：2026-12-24 ｜ **状态**：生效
+- **决策**：彻底分离“核心工作区底线治理”、“插件领域工具”与“项目验证”：`awkit lint` 更名纯化为 `awkit check`；插件契约取消 `checks` 扩展点（仅留 `tools`/`docker`/`init_files`）；`.awkit/config.json` 收口为 `plugins` 与 `verify` 两键（移除 `enabled`/`disabled`/`targets`/`options`、`plugins.<id>` 隐式工具参数透传及 `verify` 的 `paths`/`--changed`）。
+- **核心约定与边界**：
+  - 删除 `awkit/lint.py`、`awkit/lint_checks/` 与 `plugins/vscode-devcontainer/checks/`；新增 `awkit/check.py` 固定校验配置/插件契约、密钥兜底、文档断链、`reference/`/`releases/` 保护与同步漂移；Dev Container 缺失本机覆写告警并入 `awkit brief`。
+  - `report-cn` 文档检查重构为独立工具 `awkit run report-cn check`（支持纯 CLI 参数与显式 `--config <json>`，禁止顶层 `files`，取消 `.txt` 规则协议与隐藏配置目录）。
+  - `awkit run --verify` 仅保留按显式名称与 `--all` 运行（移除 `paths` 与 `--changed` 演进候选）；所有插件工具回归纯 CLI 显式传参。
+- **原因与否决方案**：消除核心与插件的双向耦合、隐式参数黑箱及 `paths` 漏配静默跳过风险；否决新增 `.awkit/configs/`、保留 `checks` 扩展点与 `verify --changed [ref]`。

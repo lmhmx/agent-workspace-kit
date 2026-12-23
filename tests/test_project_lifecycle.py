@@ -90,7 +90,7 @@ class ProjectLifecycleTests(unittest.TestCase):
                 if fp.is_file() and "__pycache__" not in fp.parts:
                     self.assertFalse(PLACEHOLDER_RE.search(fp.read_text(encoding="utf-8", errors="ignore")))
 
-            self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
 
             # 2) --docker 显式启用容器模式 + --git（仅 git init，不安装 pre-commit）
             docker_dest = Path(tmp) / "docker_proj"
@@ -106,7 +106,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertFalse((docker_dest / ".awkit" / "manifest.json").exists())
             self.assertTrue((docker_dest / ".git").is_dir())
             self.assertFalse((docker_dest / ".git" / "hooks" / "pre-commit").exists())
-            self.assertEqual(_awkit(["lint", "--dest", str(docker_dest)]).returncode, 0)
+            self.assertEqual(_awkit(["check", "--dest", str(docker_dest)]).returncode, 0)
 
             # 3) 已有纯本机项目通过 awkit docker init 按需补装 .docker/ 并同步已启用插件
             late_dest = Path(tmp) / "late_docker_proj"
@@ -230,7 +230,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             b_sub = _awkit(["brief", "--json"], cwd=nested_dir)
             self.assertEqual(b_sub.returncode, 0, msg=b_sub.stdout + b_sub.stderr)
             self.assertEqual(Path(json.loads(b_sub.stdout)["root"]).resolve(), p2.resolve())
-            self.assertEqual(_awkit(["lint", "--only", "governance"], cwd=nested_dir).returncode, 0)
+            self.assertEqual(_awkit(["check"], cwd=nested_dir).returncode, 0)
 
             ig_tmpl = subprocess.run(["git", "init"], cwd=str(p2), check=False, capture_output=True)
             self.assertEqual(ig_tmpl.returncode, 0)
@@ -294,16 +294,16 @@ class ProjectLifecycleTests(unittest.TestCase):
             ov_chk = proj / ".awkit" / "plugins" / "report-cn" / "checks" / "check_markdown.py"
             ov_chk.parent.mkdir(parents=True, exist_ok=True)
             ov_chk.write_text(
-                'from awkit.lint_checks import LintContext\n'
                 'NAME = "markdown"\n'
                 'DESCRIPTION = "override"\n'
-                'def run(ctx: LintContext):\n'
+                'def run(ctx):\n'
                 '    return [], ["OVERRIDE_CHECK_MARKER"]\n',
                 encoding="utf-8",
             )
-            lint_ov = _awkit(["lint", "--dest", str(proj), "--only", "markdown", "--json"])
-            self.assertEqual(lint_ov.returncode, 0, msg=lint_ov.stdout + lint_ov.stderr)
-            self.assertIn("OVERRIDE_CHECK_MARKER", json.loads(lint_ov.stdout)["warnings"])
+            (proj / "docs" / "ov_dummy.md").write_text("# hi\n", encoding="utf-8")
+            chk_ov = _awkit(["run", "report-cn", "check", "--dest", str(proj), "--", "--md", "docs/ov_dummy.md", "--json"])
+            self.assertEqual(chk_ov.returncode, 0, msg=chk_ov.stdout + chk_ov.stderr)
+            self.assertIn("OVERRIDE_CHECK_MARKER", json.loads(chk_ov.stdout)["warnings"])
 
             ov_req = proj / ".awkit" / "plugins" / "sci-compute" / "requirements.txt"
             ov_req.parent.mkdir(parents=True, exist_ok=True)
@@ -343,7 +343,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             readme_txt = (dest / "README.md").read_text(encoding="utf-8")
             self.assertIn("`my-auto-proj`", readme_txt)
-            self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
+            self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
 
     def test_docker_fail_closed_override_and_in_place_protections(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

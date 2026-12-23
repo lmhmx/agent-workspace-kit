@@ -20,7 +20,7 @@
 ## A2. 运行环境与常用命令
 - **运行环境**：纯 Python 3.11+ 本机模式，核心引擎与全部回归测试零第三方依赖。
 - **常用命令**：
-  - 状态快照与双基线体检：`python -m awkit brief` | `python -m awkit lint` | `python -m awkit lint --dest template`
+  - 状态快照与双基线体检：`python -m awkit brief` | `python -m awkit check` | `python -m awkit check --dest template`
   - 回归测试与插件列表：`python tests/test_template.py -v -j auto` | `python -m awkit plugin list`
   - 本机可编辑安装：`pip install -e . --no-build-isolation --no-deps`
 
@@ -35,7 +35,7 @@
 | 修改模板核心组件前核查架构联动矩阵与三层解耦细则 | [specification-模板维护与联动矩阵.md](docs/dev/specification-模板维护与联动矩阵.md) |
 | 理解 `awkit/` 核心引擎架构、模块分层与二次开发流程 | [architecture.md](docs/architecture.md) |
 | 查看或追加模板演进关键决策 | [decisions.md](docs/dev/decisions.md) |
-| 调整本仓库质检开关 | [config.json](.awkit/config.json) |
+| 调整本仓库验证命令与插件声明 | [config.json](.awkit/config.json) |
 | 开发或审计 Plugin Contract v1 插件契约 | [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md) |
 | 编辑内层通用底座规范载荷 | [template/AGENTS.md](template/AGENTS.md) |
 

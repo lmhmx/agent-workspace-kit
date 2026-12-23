@@ -5,12 +5,12 @@
 用法示例：
     awkit init --dest ../my_proj --name my_proj --plugins sci-compute,report-cn
     awkit brief
-    awkit lint
+    awkit check
     awkit plugin list
     awkit plugin add report-cn --dest .
     awkit docker build --dest .
     awkit run --list
-    awkit run --verify --changed
+    awkit run --verify --all
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import brief, common, creator, docker_images, lint, verify
+from . import brief, check, common, creator, docker_images, verify
 from .common import (
     COMPOSE_REL,
     DOCKER_ENV_REL,
@@ -123,7 +123,7 @@ def _cmd_plugin_add(argv: list[str]) -> int:
         return 0
 
     if info["source"] == "builtin":
-        print(f"[OK] 已启用内置插件 `{pid}` (v{info['version']}) -> .awkit/config.json (enabled_plugins)")
+        print(f"[OK] 已启用内置插件 `{pid}` (v{info['version']}) -> .awkit/config.json (plugins)")
     else:
         print(f"[OK] 已安装本地插件 `{pid}` (v{info['version']}) -> {dest_res / PROJECT_PLUGINS_REL / pid}")
     if sync.get("compose_updated"):
@@ -452,8 +452,8 @@ def _cmd_brief(argv: list[str]) -> int:
     return brief.run_brief(resolve_default_dest(args.dest), as_json=args.json, all_human=args.all_human)
 
 
-def _cmd_lint(argv: list[str]) -> int:
-    return lint.main(argv, configure_io=False)
+def _cmd_check(argv: list[str]) -> int:
+    return check.main(argv, configure_io=False)
 
 
 def _print_plugin_tools_list(dest: Path, as_json: bool) -> int:
@@ -476,11 +476,10 @@ def _print_plugin_tools_list(dest: Path, as_json: bool) -> int:
 def _cmd_run_verify(argv: list[str]) -> int:
     vap = argparse.ArgumentParser(
         prog="awkit run --verify",
-        description="按模块名称、Git 改动路径（--changed）或全量（--all）运行 .awkit/config.json 声明的业务验证项",
+        description="按模块名称或全量（--all）运行 .awkit/config.json 声明的业务验证项",
     )
     vap.add_argument("names", nargs="*", help="要运行的验证项名称（支持空格或逗号分隔，如 unit,sim；省略时列出全部可选项）")
     vap.add_argument("--list", action="store_true", help="列出当前项目声明的业务验证项")
-    vap.add_argument("--changed", action="store_true", help="仅运行 paths 命中当前 Git 改动文件的验证项")
     vap.add_argument("--all", dest="run_all", action="store_true", help="运行全部已声明的验证项")
     vap.add_argument("--docker", dest="in_docker", action="store_true", help="在 Docker box 容器内转发执行验证命令")
     vap.add_argument("--fail-fast", action="store_true", help="首个验证项失败后立即中止后续执行")
@@ -491,7 +490,6 @@ def _cmd_run_verify(argv: list[str]) -> int:
     return verify.run_verify(
         resolve_default_dest(vargs.dest),
         names=vargs.names,
-        changed=vargs.changed,
         run_all=vargs.run_all,
         list_only=vargs.list,
         in_docker=vargs.in_docker,
@@ -559,7 +557,7 @@ def _cmd_run(argv: list[str]) -> int:
     ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 report-cn / sci-compute；省略或传 --list 时列出可用插件工具）")
     ap.add_argument("tool", nargs="?", help="工具脚本名（如 tex_to_docx / provenance，不含 .py 亦可）")
     ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
-    ap.add_argument("--verify", action="store_true", help="切换为按模块业务验证模式（awkit run --verify <name> | --changed | --all | --list）")
+    ap.add_argument("--verify", action="store_true", help="切换为按模块业务验证模式（awkit run --verify <name> | --all | --list）")
     ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     if "--" in argv:
@@ -665,19 +663,19 @@ def build_parser() -> argparse.ArgumentParser:
     epilog = (
         "常见场景速查（人类与 AI 通用）：\n"
         "  1. 开工快照、工具清单与基础体检：\n"
-        "       awkit brief | awkit run --list | awkit lint\n"
+        "       awkit brief | awkit run --list | awkit check\n"
         "  2. 新建项目（默认纯本机模式；支持 --plugins / --docker / --archive-existing / --build-image）：\n"
         "       awkit init --dest <目录> --name <项目名> --plugins <逗号分隔ID|all|none>\n"
         "  3. 插件与容器/基础镜像管理：\n"
         "       awkit plugin list | awkit plugin add <id> | awkit plugin show <id>\n"
         "       awkit docker init | awkit docker list | awkit docker build --dest .\n"
-        "       awkit run <plugin_id> <tool> [args...] | awkit run --verify --changed\n"
+        "       awkit run <plugin_id> <tool> [args...] | awkit run --verify <name> | --all\n"
         "\n"
         "提示：各子命令均支持 --help。"
     )
     ap = argparse.ArgumentParser(
         prog="awkit",
-        description="Agent Workspace Kit 轻量小工具箱 CLI（6 项核心命令：init / brief / lint / plugin / docker / run）",
+        description="Agent Workspace Kit 轻量小工具箱 CLI（6 项核心命令：init / brief / check / plugin / docker / run）",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -685,7 +683,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="command", metavar="<command>")
     sub.add_parser("init", add_help=False, help="派生新业务项目（默认纯本机模式；支持 --plugins / --docker / --archive-existing）")
     sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（进展、聚焦、@HUMAN、任务、插件、Git、容器）")
-    sub.add_parser("lint", add_help=False, help="运行只读体检与插件业务检查（如 report-cn 文档自检）")
+    sub.add_parser("check", add_help=False, help="运行工作区底线只读体检（密钥兜底、文档断链、冻结目录与插件同步漂移）")
     sub.add_parser("plugin", add_help=False, help="插件管理（list / show / add / remove / sync / requirements）")
     sub.add_parser("docker", add_help=False, help="项目容器编排与宿主机共享基础镜像管理（init / build / list / show）")
     sub.add_parser("run", add_help=False, help="运行插件脚本工具或按模块业务验证（awkit run <plugin> <tool> | --list | --verify）")
@@ -703,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "init": _cmd_init,
         "brief": _cmd_brief,
-        "lint": _cmd_lint,
+        "check": _cmd_check,
         "plugin": _cmd_plugin,
         "docker": _cmd_docker,
         "run": _cmd_run,

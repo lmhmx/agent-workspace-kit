@@ -6,7 +6,7 @@
 - 通过注释锚点块幂等更新 `.docker/requirements.txt`、`.docker/apt-packages.txt`、`.docker/compose.yml`、
   `.docker/.env`、`init_files` 与只读插件能力索引 `.awkit/PLUGINS.md`。
 - 提供单一真源的插件能力摘要（`summarize_plugin_capabilities`）与卡片渲染（`render_plugin_card_md`），
-  以及 `check_plugins_sync_status()` 供 `check_governance` 检测 `.docker/` 与 `.awkit/PLUGINS.md` 同步漂移。
+  以及 `check_plugins_sync_status()` 供 `awkit check` 检测 `.docker/` 与 `.awkit/PLUGINS.md` 同步漂移。
 """
 from __future__ import annotations
 
@@ -106,10 +106,6 @@ def summarize_plugin_capabilities(
 ) -> dict[str, Any]:
     """单一真源：将 plugin.json 与依赖文件汇总为面向人类与 AI 的结构化能力摘要。"""
     contrib = pdata.get("contributions") or {}
-    checks_cfg = contrib.get("checks") or {}
-    en_checks = [str(x).strip() for x in (checks_cfg.get("enable") or []) if isinstance(x, str) and x.strip()]
-    od_checks = [str(x).strip() for x in (checks_cfg.get("on_demand") or []) if isinstance(x, str) and x.strip()]
-
     tools_summary: list[dict[str, str]] = []
     for item in contrib.get("tools") or []:
         if not isinstance(item, dict) or not item.get("script"):
@@ -145,10 +141,7 @@ def summarize_plugin_capabilities(
             if isinstance(src_k, str) and isinstance(dst_v, str):
                 init_files[src_k] = dst_v
 
-    total_checks = len(en_checks) + len(od_checks)
     tags: list[str] = []
-    if total_checks:
-        tags.append(f"{total_checks} 质检")
     if tools_summary:
         tags.append(f"{len(tools_summary)} 工具")
     if base_img:
@@ -178,10 +171,6 @@ def summarize_plugin_capabilities(
         "skill": skill_rel,
         "category": "docker" if req_docker else "domain",
         "requires_docker": req_docker,
-        "checks": {
-            "enable": en_checks,
-            "on_demand": od_checks,
-        },
         "tools": tools_summary,
         "docker": {
             "requires_docker": req_docker,
@@ -212,17 +201,6 @@ def render_plugin_card_md(info: dict[str, Any], *, heading_level: int = 1) -> st
         lines.append(f"- **触发场景**：{info['when']}")
     if info.get("tags"):
         lines.append(f"- **能力概览**：`{' | '.join(info['tags'])}`")
-
-    checks = info.get("checks") or {}
-    en_c = checks.get("enable") or []
-    od_c = checks.get("on_demand") or []
-    if en_c or od_c:
-        bits: list[str] = []
-        if en_c:
-            bits.append(f"默认启用 {', '.join(f'`{c}`' for c in en_c)}")
-        if od_c:
-            bits.append(f"按需触发 {', '.join(f'`{c}`' for c in od_c)}")
-        lines.append(f"- **质检检查（`awkit lint`）**：{'；'.join(bits)}")
 
     docker = info.get("docker") or {}
     env_bits: list[str] = []

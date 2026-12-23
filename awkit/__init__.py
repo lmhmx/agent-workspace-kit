@@ -11,7 +11,7 @@ __all__ = [
     "wheel_builder",
     "verify",
     "brief",
-    "lint",
+    "check",
     "plugins",
     "docker_images",
     "creator",

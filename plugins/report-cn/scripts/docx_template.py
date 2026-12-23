@@ -693,11 +693,7 @@ def generate_style_template(
 
 
 try:
-    from awkit.plugin_sdk import (
-        configure_stdio as _configure_stdio,
-        load_plugin_config as _load_plugin_config,
-        resolve_option as _resolve_option,
-    )
+    from awkit.plugin_sdk import configure_stdio as _configure_stdio
 except ImportError:
     def _configure_stdio() -> None:
         for stream in (sys.stdout, sys.stderr):
@@ -708,40 +704,21 @@ except ImportError:
                 except Exception:
                     pass
 
-    def _load_plugin_config() -> dict[str, object]:
-        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
-        if not raw:
-            return {}
-        try:
-            data = json.loads(raw)
-            return data if isinstance(data, dict) else {}
-        except json.JSONDecodeError:
-            return {}
-
-    def _resolve_option(cli_value, config: dict, *keys: str, default=None):
-        if cli_value is not None:
-            return cli_value
-        for key in keys:
-            if key in config and config[key] is not None:
-                return config[key]
-        return default
-
 
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-o", "--out", type=Path, default=None, help=f"输出样式模板路径（默认 <项目根>/{DEFAULT_OUT}）")
-    ap.add_argument("--title", default=None, help="封面主标题示例文本")
-    ap.add_argument("--org", default=None, help="封面单位示例文本")
-    ap.add_argument("--date", default=None, help="封面日期示例文本")
+    ap.add_argument("--title", default="技术研究报告标题示例", help="封面主标题示例文本")
+    ap.add_argument("--org", default="研发单位名称示例", help="封面单位示例文本")
+    ap.add_argument("--date", default="二零二六年十二月", help="封面日期示例文本")
     ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的样式模板")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
 
-    pcfg = _load_plugin_config()
-    eff_title = str(_resolve_option(args.title, pcfg, "title", default="技术研究报告标题示例") or "技术研究报告标题示例")
-    eff_org = str(_resolve_option(args.org, pcfg, "org", default="研发单位名称示例") or "研发单位名称示例")
-    eff_date = str(_resolve_option(args.date, pcfg, "date", default="二零二六年十二月") or "二零二六年十二月")
+    eff_title = args.title or "技术研究报告标题示例"
+    eff_org = args.org or "研发单位名称示例"
+    eff_date = args.date or "二零二六年十二月"
 
     out_path = args.out if args.out is not None else (_resolve_project_root() / DEFAULT_OUT)
     if out_path.exists() and not args.overwrite:

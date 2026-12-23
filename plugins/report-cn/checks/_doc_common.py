@@ -1,22 +1,104 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""文档类质检模块共享常量、参数注册与禁用词加载工具。"""
+"""文档类质检模块共享常量、上下文（CheckContext）与禁用词加载工具（纯标准库）。"""
 from __future__ import annotations
 
 import argparse
 import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
-try:
-    from awkit.lint_checks import resolve_path
-except ImportError:
-    def resolve_path(root: Path, path: Path) -> Path:
-        return path if path.is_absolute() else (root / path)
+FORMAT_NAMES: tuple[str, ...] = ("markdown", "tex", "docx", "pptx")
 
-if TYPE_CHECKING:
-    from awkit.lint_checks import LintContext
+DEFAULT_OPTIONS: dict[str, Any] = {
+    "ai_terms_level": "warn",
+    "ai_terms_max_count": 2,
+    "term_max_counts": {},
+    "allowed_terms": [],
+    "banned_terms": [],
+    "check_prose_style": False,
+    "check_results_freshness": False,
+    "results_dir": "results",
+    "tex_forbid_dollar": False,
+    "pptx_min_font_pt": 10.0,
+}
+
+
+def resolve_path(root: Path, path: Path) -> Path:
+    return path if path.is_absolute() else (root / path)
+
+
+class CheckContext:
+    def __init__(
+        self,
+        root: Path,
+        config: dict[str, Any] | None = None,
+        args: argparse.Namespace | None = None,
+        skipped: list[dict[str, str]] | None = None,
+    ) -> None:
+        self.root = root
+        self.config = config if config is not None else {}
+        self.args = args if args is not None else argparse.Namespace()
+        self.skipped = skipped if skipped is not None else []
+
+    def options(self, check_name: str | None = None) -> dict[str, Any]:
+        """合并检查选项：DEFAULT_OPTIONS < config 顶层通用键 < config[check_name] < CLI 覆盖。"""
+        opts: dict[str, Any] = dict(DEFAULT_OPTIONS)
+        raw_cfg = self.config if isinstance(self.config, dict) else {}
+        for k, v in raw_cfg.items():
+            if k in FORMAT_NAMES:
+                continue
+            opts[k] = v
+        if check_name and isinstance(raw_cfg.get(check_name), dict):
+            for k, v in raw_cfg[check_name].items():
+                if k != "files":
+                    opts[k] = v
+        if getattr(self.args, "prose_style", False):
+            opts["check_prose_style"] = True
+        if getattr(self.args, "check_freshness", False):
+            opts["check_results_freshness"] = True
+        if getattr(self.args, "forbid_dollar", False):
+            opts["tex_forbid_dollar"] = True
+        cli_level = getattr(self.args, "ai_terms_level", None)
+        if cli_level is not None:
+            opts["ai_terms_level"] = cli_level
+        cli_min_font = getattr(self.args, "min_font_pt", None)
+        if cli_min_font is not None:
+            opts["pptx_min_font_pt"] = float(cli_min_font)
+        return opts
+
+    def mark_skipped(self, check_name: str, reason: str) -> None:
+        self.skipped.append({"check": check_name, "reason": reason})
+
+    def targets(self, check_name: str) -> list[Path]:
+        section = self.config.get(check_name) if isinstance(self.config, dict) else None
+        raw = section.get("files", []) if isinstance(section, dict) else []
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list):
+            return []
+        resolved: list[Path] = []
+        seen: set[Path] = set()
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            pat = item.strip()
+            has_glob = any(ch in pat for ch in ("*", "?", "["))
+            if has_glob and not Path(pat).is_absolute():
+                matches = sorted(p for p in self.root.glob(pat) if p.is_file())
+                if matches:
+                    for m in matches:
+                        if m not in seen:
+                            seen.add(m)
+                            resolved.append(m)
+                    continue
+            p = resolve_path(self.root, Path(pat))
+            if p not in seen:
+                seen.add(p)
+                resolved.append(p)
+        return resolved
+
 
 _DEFAULT_AI_TERMS: list[str] = [
     "筑底", "护航", "兜底", "托底", "第一梯队", "前三强", "短板",
@@ -56,12 +138,6 @@ SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+(?![A
 LONG_CN_PAREN_RE = re.compile(r"（[^（）]{25,}）")
 
 
-def register_shared_args(parser: argparse.ArgumentParser) -> None:
-    """为文档类质检插件安全注册共享的 --extra-banned 参数（避免多模块重复注册冲突）。"""
-    if not any("--extra-banned" in act.option_strings for act in parser._actions):
-        parser.add_argument("--extra-banned", type=Path, help="可选：额外禁用词文件（.txt 或 .json）")
-
-
 def resolve_cli_path(root: Path, raw: Path | str) -> Path:
     """解析 CLI 传入的路径：优先相对 root，若不存在且相对 CWD 存在则回退至 CWD。"""
     p = raw if isinstance(raw, Path) else Path(raw)
@@ -80,24 +156,18 @@ def cjk_char_len(text: str) -> int:
     return len(re.sub(r"\s+", "", text))
 
 
-def load_extra_banned(path: Path | None) -> list[str]:
-    if path is None:
+def _parse_cli_banned(raw_items: Any) -> list[str]:
+    if not raw_items:
         return []
-    if not path.is_file():
-        raise FileNotFoundError(f"额外禁用词文件不存在: {path}")
-    text = path.read_text(encoding="utf-8-sig").strip()
-    if not text:
-        return []
-    if path.suffix.lower() == ".json":
-        data = json.loads(text)
-        if not isinstance(data, list):
-            raise ValueError("--extra-banned JSON 文件必须为字符串数组")
-        return [str(x).strip() for x in data if str(x).strip()]
-    return [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
+    out: list[str] = []
+    if isinstance(raw_items, str):
+        raw_items = [raw_items]
+    for item in raw_items:
+        for tok in str(item).split(","):
+            t = tok.strip()
+            if t:
+                out.append(t)
+    return out
 
 
 def make_snippet(text: str, term: str, radius: int = 18) -> str:
@@ -128,7 +198,7 @@ def _scan_units(units: list[tuple[str, str]], term: str, max_samples: int) -> tu
 def check_terms_in_units(
     prefix: str,
     units: list[tuple[str, str]],
-    ctx: LintContext,
+    ctx: CheckContext,
     max_samples: int = 5,
     check_name: str | None = None,
 ) -> tuple[list[str], list[str]]:
@@ -140,18 +210,10 @@ def check_terms_in_units(
     term_max_counts = {str(k): int(v) for k, v in opts.get("term_max_counts", {}).items()}
     allowed = {str(x).strip() for x in opts.get("allowed_terms", []) if str(x).strip()}
     cfg_banned = [str(x).strip() for x in opts.get("banned_terms", []) if str(x).strip()]
-    raw_extra = getattr(ctx.args, "extra_banned", None)
-    extra_path = resolve_cli_path(ctx.root, raw_extra) if raw_extra else None
-    cli_banned = load_extra_banned(extra_path) if extra_path else []
-    cfg_extra_file = opts.get("extra_banned_file")
-    file_banned: list[str] = []
-    if isinstance(cfg_extra_file, str) and cfg_extra_file.strip():
-        fp = resolve_cli_path(ctx.root, cfg_extra_file.strip())
-        if fp.is_file():
-            file_banned = load_extra_banned(fp)
+    cli_banned = _parse_cli_banned(getattr(ctx.args, "banned", None))
 
     base_ai_terms = load_general_terms(ctx.root)
-    hard_banned = [t for t in dict.fromkeys(PROJECT_BANNED_TERMS + cfg_banned + file_banned + cli_banned) if t not in allowed]
+    hard_banned = [t for t in dict.fromkeys(PROJECT_BANNED_TERMS + cfg_banned + cli_banned) if t not in allowed]
     soft_terms = [
         t
         for t in dict.fromkeys(list(base_ai_terms) + list(term_max_counts.keys()))
@@ -187,7 +249,7 @@ _RESULT_DATA_EXTS: frozenset[str] = frozenset(
 
 def check_deliverable_freshness(
     doc_path: Path,
-    ctx: LintContext,
+    ctx: CheckContext,
     *,
     prefix: str = "",
     check_name: str | None = None,

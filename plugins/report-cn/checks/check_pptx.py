@@ -3,15 +3,12 @@
 """PowerPoint (.pptx) OOXML、缺失媒体与字号检查模块。"""
 from __future__ import annotations
 
-import argparse
 import posixpath
 import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-
-from awkit.lint_checks import LintContext
 
 try:
     import _doc_common
@@ -20,24 +17,18 @@ except ImportError:
     if _checks_dir not in sys.path:
         sys.path.insert(0, _checks_dir)
     import _doc_common
+CheckContext = _doc_common.CheckContext
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
-register_shared_args = _doc_common.register_shared_args
 resolve_cli_path = _doc_common.resolve_cli_path
 
 NAME = "pptx"
 DESCRIPTION = "检查 PowerPoint (.pptx) OOXML、缺失媒体、字号与禁词"
-CLI_TRIGGERS = ("pptx",)
-
-
-def register_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--pptx", type=Path, action="append", default=[], help="待检查的 PowerPoint (.pptx) 文件")
-    register_shared_args(parser)
 
 
 def _lint_single_pptx(
-    pptx_path: Path, ctx: LintContext, min_font_pt: float = 10.0
+    pptx_path: Path, ctx: CheckContext, min_font_pt: float = 10.0
 ) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
@@ -210,14 +201,14 @@ def _lint_single_pptx(
     return issues, warnings
 
 
-def run(ctx: LintContext) -> tuple[list[str], list[str]]:
+def run(ctx: CheckContext) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
     pptx_files = [resolve_cli_path(ctx.root, p) for p in getattr(ctx.args, "pptx", [])]
     if not pptx_files:
         pptx_files = ctx.targets(NAME)
     if not pptx_files:
-        reason = "未指定 --pptx 且未配置 .awkit/config.json targets.pptx"
+        reason = "未指定 --pptx 且规则配置未声明 pptx.files"
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings

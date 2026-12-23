@@ -371,17 +371,15 @@ def _copy_template_and_plugins(ctx: _InitContext) -> tuple[list[str], list[str]]
             )
     proj_cfg = read_project_config(ctx.dest_resolved)
     if ctx.in_place:
-        if not isinstance(proj_cfg.get("enabled"), list):
-            proj_cfg["enabled"] = ["governance"]
         existing_plugins = [
             str(x).strip()
-            for x in (proj_cfg.get("enabled_plugins") or [])
+            for x in (proj_cfg.get("plugins") or [])
             if isinstance(x, str) and str(x).strip()
         ]
-        merged_plugins = list(dict.fromkeys([*existing_plugins, *builtin_selected_ids]))
-        proj_cfg["enabled_plugins"] = merged_plugins
+        proj_cfg["plugins"] = list(dict.fromkeys([*existing_plugins, *builtin_selected_ids]))
     else:
-        proj_cfg["enabled_plugins"] = builtin_selected_ids
+        proj_cfg["plugins"] = builtin_selected_ids
+    proj_cfg.setdefault("verify", {})
     write_project_config(ctx.dest_resolved, proj_cfg)
     return created_rel, skipped_rel
 
@@ -544,13 +542,13 @@ def _print_post_init_guidance(
             f"请你先盘点 `{archive_name_used}/` 的全部内容并给出迁移方案（确认后再动手）：\n"
             "1. 按 AGENTS.md B2 的文件归属规则，将正式源码与文档归位至 src/、docs/（外部原始只读参考资料可按需放 reference/）；\n"
             f"{dep_migrate_line}"
-            "3. 刷新 README.md「当前进展」与 AGENTS.md Part A（A1–A4）操作规范，并运行 `awkit lint` 校验通过；\n"
+            "3. 刷新 README.md「当前进展」与 AGENTS.md Part A（A1–A4）操作规范，并运行 `awkit check` 校验通过；\n"
             f"4. 经我确认迁移无误后，再清理 `{archive_name_used}/`。\n"
             "------------------------------------------------------------"
         )
     if not ctx.docker_enabled:
         host_steps: list[str] = [
-            f"  1) 进入项目并运行基线体检：cd {ctx.dest_resolved} && awkit brief && awkit lint",
+            f"  1) 进入项目并运行基线体检：cd {ctx.dest_resolved} && awkit brief && awkit check",
         ]
         dep_plugins: list[str] = []
         container_toolchain_plugins: list[str] = []
@@ -598,7 +596,7 @@ def _print_post_init_guidance(
         bootstrap,
         ready_heading=f"\n后续步骤（本机已有 {ctx.box_base_img}）：",
         missing_heading="\n后续步骤：",
-        extra_steps=[f"运行基线体检：awkit brief && docker compose -f {COMPOSE_REL} exec box awkit lint"],
+        extra_steps=[f"运行基线体检：awkit brief && docker compose -f {COMPOSE_REL} exec box awkit check"],
     )
     if guidance:
         print("\n".join(guidance))
