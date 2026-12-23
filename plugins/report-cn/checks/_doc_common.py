@@ -26,12 +26,17 @@ _DEFAULT_AI_TERMS: list[str] = [
 
 
 def load_general_terms(root: Path | None = None) -> list[str]:
-    terms_path = Path(__file__).resolve().parent / "terms" / "general.json"
+    candidates: list[Path] = []
     if root is not None:
-        override = root / ".awkit" / "plugins" / "report-cn" / "checks" / "terms" / "general.json"
-        if override.is_file():
-            terms_path = override
-    if not terms_path.is_file():
+        candidates.append(root / ".awkit" / "plugins" / "report-cn" / "checks" / "terms" / "general.json")
+    candidates.append(Path(__file__).resolve().parent / "terms" / "general.json")
+    try:
+        from awkit.common import PLUGINS_DIR
+        candidates.append(PLUGINS_DIR / "report-cn" / "checks" / "terms" / "general.json")
+    except ImportError:
+        pass
+    terms_path = next((p for p in candidates if p.is_file()), None)
+    if terms_path is None:
         return list(_DEFAULT_AI_TERMS)
     try:
         data = json.loads(terms_path.read_text(encoding="utf-8-sig"))

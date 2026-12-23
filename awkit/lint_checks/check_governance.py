@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 from awkit.lint_checks import LintContext
-from awkit.plugin_runtime import check_plugins_sync_status
+from awkit.plugin_sync import check_plugins_sync_status
 
 NAME = "governance"
 DESCRIPTION = "检查 .gitignore 敏感密钥兜底、核心文档断链及 reference/releases 只读冻结保护"
@@ -57,34 +57,54 @@ def _check_gitignore(root: Path) -> list[str]:
 
 
 def _check_doc_links(root: Path) -> list[str]:
-    md_files: list[Path] = [root / "README.md", root / "AGENTS.md"]
-    for folder in (root / "docs", root / "docs" / "dev", root / "docs" / "dev" / "tasks"):
-        if folder.is_dir():
-            md_files.extend(sorted(folder.glob("*.md")))
+    md_files: list[Path] = []
+    seen: set[Path] = set()
+    for cand in (root / "README.md", root / "AGENTS.md"):
+        if cand not in seen:
+            seen.add(cand)
+            md_files.append(cand)
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        for fp in sorted(docs_dir.rglob("*.md")):
+            rel_parts = fp.relative_to(docs_dir).parts
+            if any(part.startswith(".") for part in rel_parts):
+                continue
+            if fp not in seen:
+                seen.add(fp)
+                md_files.append(fp)
     broken: list[str] = []
     for fp in md_files:
         if not fp.is_file():
             continue
         raw = fp.read_text(encoding="utf-8-sig", errors="replace")
-        cleaned = re.sub(r"`[^`\n]+`", "", re.sub(r"```[\s\S]*?```", "", raw))
+        cleaned = re.sub(r"<!--[\s\S]*?-->", "", raw)
+        cleaned = re.sub(r"`[^`\n]+`", "", re.sub(r"```[\s\S]*?```", "", cleaned))
         for m in _LINK_RE.finditer(cleaned):
             rel = m.group(1).strip()
-            if not rel or rel.startswith(("http://", "https://", "mailto:", "#")) or "<" in rel:
+            if (
+                not rel
+                or rel.startswith(("http://", "https://", "mailto:", "tel:", "file:", "data:", "#"))
+                or "<" in rel
+            ):
                 continue
             if not _exists_case_sensitive(fp.parent, rel):
                 broken.append(f"{fp.relative_to(root).as_posix()} -> {rel}")
     return [f"核心文档相对链接断链 {len(broken)} 处: {broken[:5]}"] if broken else []
 
 
-def _parse_porcelain_entry(line: str) -> tuple[str, str, str]:
+def _parse_porcelain_entry(line: str) -> tuple[str, str, list[str]]:
     x = line[0]
     y = line[1]
     raw = line[3:].strip()
-    if " -> " in raw:
-        raw = raw.split(" -> ")[-1].strip()
-    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
-        raw = raw[1:-1]
-    return x, y, raw.replace("\\", "/")
+    parts = [p.strip() for p in raw.split(" -> ")] if " -> " in raw else [raw]
+    cleaned: list[str] = []
+    for p in parts:
+        if len(p) >= 2 and p.startswith('"') and p.endswith('"'):
+            p = p[1:-1]
+        norm = p.replace("\\", "/")
+        if norm:
+            cleaned.append(norm)
+    return x, y, cleaned
 
 
 def _check_protected_dirs(root: Path) -> tuple[list[str], list[str]]:
@@ -111,18 +131,21 @@ def _check_protected_dirs(root: Path) -> tuple[list[str], list[str]]:
     for line in res.stdout.splitlines():
         if len(line) < 4:
             continue
-        x, y, rel = _parse_porcelain_entry(line)
+        x, y, rels = _parse_porcelain_entry(line)
         xy = f"{x}{y}"
-        is_modified = (x in "MDRT") or (y in "MDRT")
+        is_modified = (x in "MDRTU") or (y in "MDRTU")
         is_new = xy == "??" or x == "A"
-        if rel == "reference" or rel.startswith("reference/"):
-            if is_modified:
-                ref_bad.append(rel)
-            elif is_new:
-                ref_new.append(rel)
-        elif rel == "releases" or rel.startswith("releases/"):
-            if is_modified:
-                rel_bad.append(rel)
+        for idx, rel in enumerate(rels):
+            is_rename_src = len(rels) > 1 and idx == 0
+            if rel == "reference" or rel.startswith("reference/"):
+                if is_modified or is_rename_src:
+                    if rel not in ref_bad:
+                        ref_bad.append(rel)
+                elif is_new and rel not in ref_new:
+                    ref_new.append(rel)
+            elif rel == "releases" or rel.startswith("releases/"):
+                if (is_modified or is_rename_src) and rel not in rel_bad:
+                    rel_bad.append(rel)
 
     issues: list[str] = []
     warnings: list[str] = []

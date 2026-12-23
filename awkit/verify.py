@@ -26,22 +26,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .common import COMPOSE_REL, CONFIG_REL, is_in_container, read_docker_env
+from .common import COMPOSE_REL, CONFIG_REL, is_in_container, read_docker_env, read_project_config
 
 VERIFY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 
 def list_verify_specs(root: Path) -> dict[str, dict[str, Any]]:
     """读取并校验 `.awkit/config.json` 中的可选 `verify` 映射。"""
-    cfg_path = root / CONFIG_REL
-    if not cfg_path.is_file():
+    cfg = read_project_config(root, strict=True)
+    if not cfg:
         return {}
-    try:
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{CONFIG_REL} JSON 解析失败: {exc}") from exc
-    if not isinstance(cfg, dict):
-        raise ValueError(f"{CONFIG_REL} 根节点必须是 JSON 对象")
 
     raw_verify = cfg.get("verify")
     if raw_verify is None:
@@ -214,7 +208,7 @@ def run_verify(
         if as_json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
         else:
-            print(f"[ERROR] {exc}", file=sys.stderr)
+            print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
     # 默认无目标时按 --list 展示
@@ -251,7 +245,7 @@ def run_verify(
             if as_json:
                 print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
             else:
-                print(f"[ERROR] {msg}", file=sys.stderr)
+                print(f"[FAIL] {msg}", file=sys.stderr)
             return 1
         docker_target = (read_docker_env(root_res).get("DOCKER_TARGET") or "local").strip().lower()
         if docker_target == "remote-ssh":
@@ -262,7 +256,7 @@ def run_verify(
             if as_json:
                 print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
             else:
-                print(f"[ERROR] {msg}", file=sys.stderr)
+                print(f"[FAIL] {msg}", file=sys.stderr)
             return 1
 
     selected: list[tuple[str, list[str]]] = []
@@ -277,7 +271,7 @@ def run_verify(
             if as_json:
                 print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
             else:
-                print(f"[ERROR] {msg}", file=sys.stderr)
+                print(f"[FAIL] {msg}", file=sys.stderr)
             return 1
         if not selected:
             msg = (
@@ -308,7 +302,7 @@ def run_verify(
             if as_json:
                 print(json.dumps({"ok": False, "error": msg, "available": list(specs)}, ensure_ascii=False, indent=2))
             else:
-                print(f"[ERROR] {msg}", file=sys.stderr)
+                print(f"[FAIL] {msg}", file=sys.stderr)
             return 1
         selected = [(n, []) for n in parsed_names]
 

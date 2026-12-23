@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import posixpath
 import re
 import sys
@@ -14,23 +13,13 @@ from pathlib import Path
 
 from awkit.lint_checks import LintContext
 
-
-def _load_doc_common():
-    common_path = Path(__file__).resolve().parent / "_doc_common.py"
-    mod_name = "_report_cn_doc_common"
-    existing = sys.modules.get(mod_name)
-    if existing is not None and getattr(existing, "__file__", None) == str(common_path):
-        return existing
-    spec = importlib.util.spec_from_file_location(mod_name, common_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"无法加载插件共享模块: {common_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-_doc_common = _load_doc_common()
+try:
+    import _doc_common
+except ImportError:
+    _checks_dir = str(Path(__file__).resolve().parent)
+    if _checks_dir not in sys.path:
+        sys.path.insert(0, _checks_dir)
+    import _doc_common
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units

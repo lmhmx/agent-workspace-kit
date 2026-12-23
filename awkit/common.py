@@ -332,21 +332,27 @@ def parse_kit_version() -> str:
     return raw
 
 
-def read_project_config(dest: Path) -> dict[str, Any]:
-    """读取项目 .awkit/config.json（缺失时返回空字典）。"""
+def read_project_config(dest: Path, *, strict: bool = True) -> dict[str, Any]:
+    """读取项目 .awkit/config.json（缺失时返回空字典；strict=True 时解析失败抛 ValueError）。"""
     cfg_path = dest / CONFIG_REL
     if not cfg_path.is_file():
         return {}
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError) as exc:
+        if strict:
+            raise ValueError(f"{CONFIG_REL} 解析失败: {exc}") from exc
         return {}
+    if not isinstance(data, dict):
+        if strict:
+            raise ValueError(f"{CONFIG_REL} 根节点必须是 JSON 对象")
+        return {}
+    return data
 
 
-def read_plugin_config(dest: Path, plugin_id: str) -> dict[str, Any]:
+def read_plugin_config(dest: Path, plugin_id: str, *, strict: bool = True) -> dict[str, Any]:
     """读取项目 .awkit/config.json 中 plugins.<plugin_id> 的项目级默认配置。"""
-    cfg = read_project_config(dest)
+    cfg = read_project_config(dest, strict=strict)
     plugins_cfg = cfg.get("plugins")
     if isinstance(plugins_cfg, dict):
         pcfg = plugins_cfg.get(plugin_id)
@@ -422,11 +428,13 @@ def parse_bridges(raw: str) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
-def write_bridge_files(dest: Path, bridges: list[str]) -> list[str]:
+def write_bridge_files(dest: Path, bridges: list[str], *, overwrite: bool = True) -> list[str]:
     written: list[str] = []
     for key in bridges:
         rel, content = BRIDGE_SPECS[key]
         fp = dest / rel
+        if not overwrite and (fp.exists() or fp.is_symlink()):
+            continue
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8", newline="\n")
         written.append(rel)

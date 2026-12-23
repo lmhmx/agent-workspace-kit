@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D057`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place` 及 L1/L2 单向依赖扶正）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D058`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place`、L1/L2 单向依赖扶正及 P0/P1 模块拆分与 fail-closed 加固）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -378,3 +378,13 @@
   - `Plugin Contract v1` 新增可选 `contributions.docker.requires_docker` 消除插件名硬编码；`awkit lint` 对损坏/未知插件 fail-closed 并纳入 `docs/*.md` 断链检查。
   - `awkit brief` 退出码对齐 `ok`、支持 `--all-human` 与 Python 三引号屏蔽；`awkit run --verify` 自动注入 `.venv` 到 `PATH`、阻断 `remote-ssh` 误跑 `--docker` 并支持 `--fail-fast`；`awkit init` 支持省略 `--name` 自动推断，`awkit plugin new` 新增 `--with-tool`。
 - **原因与否决方案**：守住四层单向 DAG 与 fail-closed 门禁底线，降低老项目接入、自定义插件开发与日常分模块验证的摩擦。
+
+## D058 P0/P1 架构清债：`brief`/`plugin_schema`/`plugin_sync` 拆分、单文件覆写修复与全链路 fail-closed
+
+- **日期**：2026-12-23 ｜ **状态**：生效
+- **决策**：拆出 `awkit/brief.py` 与 `awkit/plugin_sdk.py`，将 `plugin_runtime.py` 拆分为 `plugin_schema.py` 与 `plugin_sync.py`（移除冗余 `resolve_docker_bootstrap_plan` 与 `lint_checks` 重导出），彻底解除 L3 `plugins.py` ↔ `docker_images.py` 横向耦合，并修复多处单文件覆写与 fail-closed 盲区。
+- **核心约定与边界**：
+  - `read_project_config(..., strict=True)` 默认 fail-closed，损坏 `.awkit/config.json` 时 `brief`/`lint`/`remove_plugin`/`init --in-place`/`run` 均明确报错退出而不覆写原文件；`docker_images.py` 对损坏本地插件 fail-closed 并支持 `override_context` 合并构建。
+  - `report-cn` 检查器改为经 `_plugin_import_scope`（`ov_checks > ov_scripts > checks > scripts`）导入 `_doc_common` 与 `docx_ooxml`，修复单文件覆写失效与崩溃；`check_governance.py` 递归校验 `docs/` 子目录断链、剥离 HTML 注释并拦截 `releases/`/`reference/` 重命名移出；`brief.py` 移除 `--agents` 死参数并修复 Rust 生命周期引号误吞。
+  - `awkit run` 仅在进入工具参数前解析 `--dest`，`verify.py` 统一使用 `[FAIL]` 前缀，JSON 失败统一含 `ok: false` 与 `error` 字段。
+- **原因与否决方案**：消除上帝模块、双实现漂移与静默吞错隐患，为后续功能扩展提供清晰、可测试的四层单向架构底座。

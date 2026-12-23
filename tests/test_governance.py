@@ -86,7 +86,7 @@ class GovernanceTests(unittest.TestCase):
     def test_version_and_docker_stack_alignment(self) -> None:
         _ensure_scripts_on_path()
         from awkit import common as kit_common
-        from awkit import plugin_runtime as rt
+        from awkit import plugin_sync as psync
 
         _, img_major = _tpl_version_and_series()
         base_img = f"common-ai-base:{img_major}"
@@ -118,7 +118,7 @@ class GovernanceTests(unittest.TestCase):
 
         tpl_compose = (AWKIT_DIR / "docker_base" / "project_template" / "compose.yml").read_text(encoding="utf-8")
         self.assertEqual(kit_common.parse_base_image(), base_img)
-        self.assertEqual(rt.parse_default_base_image_from_compose(tpl_compose), base_img)
+        self.assertEqual(kit_common.parse_default_base_image_from_compose(tpl_compose), base_img)
 
     def test_l2_governance_gates_and_free_editing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -392,7 +392,24 @@ class GovernanceTests(unittest.TestCase):
     def test_l1_dependency_lint_fail_closed_brief_and_verify_enhancements(self) -> None:
         import ast
 
-        # 1) awkit/common.py 严格保持 L1 零同包导入
+        # 1) 4 层单向依赖 DAG 守卫 + lint_checks 极窄公开契约
+        def _imports_of(rel_path: str) -> list[str]:
+            src = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+            tree = ast.parse(src)
+            mods: list[str] = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    self.assertNotEqual(node.level, 0 if rel_path == "awkit/common.py" else -1)
+                    if node.level > 0:
+                        mods.append(node.module or "")
+                    elif node.module and node.module.startswith("awkit"):
+                        mods.append(node.module.removeprefix("awkit."))
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.startswith("awkit"):
+                            mods.append(alias.name.removeprefix("awkit."))
+            return mods
+
         common_src = (REPO_ROOT / "awkit" / "common.py").read_text(encoding="utf-8")
         tree = ast.parse(common_src)
         for node in ast.walk(tree):
@@ -403,6 +420,30 @@ class GovernanceTests(unittest.TestCase):
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     self.assertFalse(alias.name.startswith("awkit"), f"common.py 禁止导入 awkit: {alias.name}")
+
+        l3_l4_mods = {"brief", "lint", "plugins", "docker_images", "creator", "cli"}
+        for l2_path in (
+            "awkit/plugin_sdk.py",
+            "awkit/plugin_schema.py",
+            "awkit/plugin_sync.py",
+            "awkit/verify.py",
+            "awkit/lint_checks/__init__.py",
+            "awkit/lint_checks/check_governance.py",
+        ):
+            bad_l2 = [m for m in _imports_of(l2_path) if m.split(".")[0] in l3_l4_mods]
+            self.assertEqual(bad_l2, [], f"{l2_path} 禁止反向依赖 L3/L4: {bad_l2}")
+
+        for l3_path in ("awkit/brief.py", "awkit/lint.py", "awkit/plugins.py", "awkit/docker_images.py", "awkit/creator.py"):
+            bad_l3 = [m for m in _imports_of(l3_path) if m.split(".")[0] == "cli"]
+            self.assertEqual(bad_l3, [], f"{l3_path} 禁止反向依赖 L4 cli: {bad_l3}")
+        self.assertNotIn("docker_images", [m.split(".")[0] for m in _imports_of("awkit/plugins.py")])
+        self.assertNotIn("plugins", [m.split(".")[0] for m in _imports_of("awkit/docker_images.py")])
+
+        _ensure_scripts_on_path()
+        import awkit.lint_checks as lc_pkg
+        self.assertEqual(lc_pkg.__all__, ["LintContext", "resolve_path"])
+        self.assertFalse(hasattr(lc_pkg, "BOX_BASE_IMAGE_BEGIN"))
+        self.assertFalse(hasattr(lc_pkg, "write_docker_env"))
 
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "enh_proj"
@@ -477,6 +518,62 @@ class GovernanceTests(unittest.TestCase):
             rem_res = _awkit(["run", "--verify", "v_env", "--docker", "--json", "--dest", str(dest)])
             self.assertEqual(rem_res.returncode, 1)
             self.assertIn("remote-ssh", json.loads(rem_res.stdout)["error"])
+
+    def test_p0_governance_brief_and_corrupt_config_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "p0_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "p0_proj", "--plugins", "none"]).returncode, 0)
+            self.assertEqual(_run(["git", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.email", "t@example.com"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "config", "user.name", "Tester"], cwd=dest).returncode, 0)
+
+            # 1) check_governance: 子目录 docs/nested/sub.md 断链可检出，HTML 注释内示例链接不误报
+            (dest / "docs" / "nested").mkdir(parents=True, exist_ok=True)
+            (dest / "docs" / "nested" / "sub.md").write_text(
+                "<!-- [示例](not_exist_comment.md) -->\n正文 [真断链](missing_nested.md)\n",
+                encoding="utf-8",
+            )
+            g_nested = _awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"])
+            self.assertEqual(g_nested.returncode, 1)
+            issues_txt = "\n".join(json.loads(g_nested.stdout)["issues"])
+            self.assertIn("missing_nested.md", issues_txt)
+            self.assertNotIn("not_exist_comment.md", issues_txt)
+            (dest / "docs" / "nested" / "sub.md").write_text("<!-- [示例](not_exist_comment.md) -->\n正常文档。\n", encoding="utf-8")
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "governance"]).returncode, 0)
+
+            # 2) check_governance: git mv releases/v1.txt moved_out.txt 必须被拦截
+            (dest / "releases").mkdir(parents=True, exist_ok=True)
+            (dest / "releases" / "v1.txt").write_text("frozen\n", encoding="utf-8")
+            self.assertEqual(_run(["git", "add", "-A"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "commit", "-m", "init"], cwd=dest).returncode, 0)
+            self.assertEqual(_run(["git", "mv", "releases/v1.txt", "moved_out.txt"], cwd=dest).returncode, 0)
+            mv_res = _awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"])
+            self.assertEqual(mv_res.returncode, 1)
+            self.assertTrue(any("releases/" in i for i in json.loads(mv_res.stdout)["issues"]))
+            self.assertEqual(_run(["git", "reset", "--hard", "HEAD"], cwd=dest).returncode, 0)
+
+            # 3) brief: Rust 生命周期 'a 不误吞后续 // @HUMAN 注释，且已移除 --agents 死参数
+            (dest / "src" / "lib.rs").write_text(
+                "pub fn f<'a>(x: &'a str) -> &'a str { x } // @HUMAN: 检查生命周期\n",
+                encoding="utf-8",
+            )
+            b_rust = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(any(h["file"] == "src/lib.rs" and h["status"] == "open" for h in b_rust["human_notes"]), msg=b_rust)
+            self.assertEqual(_awkit(["brief", "--dest", str(dest), "--agents", "AGENTS.md"]).returncode, 2)
+
+            # 4) 损坏 .awkit/config.json: brief/lint/remove/init --in-place/run 均 fail-closed 且不覆写原文件
+            cfg_p = dest / ".awkit" / "config.json"
+            bad_bytes = b'{"enabled": ["governance", '
+            cfg_p.write_bytes(bad_bytes)
+            b_bad = _awkit(["brief", "--dest", str(dest), "--json"])
+            self.assertEqual(b_bad.returncode, 1)
+            b_bad_j = json.loads(b_bad.stdout)
+            self.assertFalse(b_bad_j["ok"])
+            self.assertTrue(bool(b_bad_j.get("config_error")))
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--json"]).returncode, 1)
+            self.assertEqual(_awkit(["plugin", "remove", "sci-compute", "--dest", str(dest)]).returncode, 1)
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--in-place"]).returncode, 1)
+            self.assertEqual(cfg_p.read_bytes(), bad_bytes, "损坏的 config.json 绝不能被覆写")
 
 
 if __name__ == "__main__":

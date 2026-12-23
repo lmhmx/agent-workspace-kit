@@ -6,12 +6,12 @@
   "verify": {
     "governance": {
       "cmd": "python -m unittest tests.test_governance",
-      "paths": ["awkit/common.py", "awkit/lint.py", "awkit/verify.py", "awkit/lint_checks/", "tests/test_governance.py"],
+      "paths": ["awkit/common.py", "awkit/brief.py", "awkit/lint.py", "awkit/verify.py", "awkit/lint_checks/", "tests/test_governance.py"],
       "desc": "L2 治理、brief、lint 与 verify 回归"
     },
     "plugins": {
       "cmd": "python -m unittest tests.test_plugins",
-      "paths": ["awkit/plugin_runtime.py", "awkit/plugins.py", "plugins/sci-compute/", "plugins/remote-docker/", "plugins/vscode-devcontainer/", "tests/test_plugins.py"],
+      "paths": ["awkit/plugin_schema.py", "awkit/plugin_sync.py", "awkit/plugin_sdk.py", "awkit/plugins.py", "plugins/sci-compute/", "plugins/remote-docker/", "plugins/vscode-devcontainer/", "tests/test_plugins.py"],
       "desc": "Plugin Contract v1 与内置/自定义插件回归"
     },
     "report_cn": {

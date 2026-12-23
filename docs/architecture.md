@@ -26,12 +26,15 @@ Level 4 · CLI 薄封装层
 
 Level 3 · 领域编排层（6 项独立小工具命令，彼此解耦）
   ├── creator.py                        # init 一次性项目派生
-  ├── lint.py                           # brief 只读快照 + lint 只读业务检查调度
+  ├── brief.py                          # brief 只读开工快照（README、@HUMAN 批注、Git、容器）
+  ├── lint.py                           # lint 只读业务检查调度与插件隔离作用域
   ├── plugins.py                        # plugin 生命周期管理 + run 插件脚本调度
   └── docker_images.py                  # docker 按需项目容器脚手架（init）与共享基础镜像注册表、拓扑构建与离线打包
 
 Level 2 · 单源运行时与支撑层（禁止依赖 Level 3/4）
-  ├── plugin_runtime.py                 # 插件契约校验、冲突检测、混合发现与宿主同步单源
+  ├── plugin_schema.py                  # 插件契约校验、冲突检测、混合发现与单文件覆写解析
+  ├── plugin_sync.py                    # 插件宿主同步（.docker/ 依赖、compose 区块、seeds、.env）与漂移检查
+  ├── plugin_sdk.py                     # 供插件脚本复用的极薄 SDK（stdio、寻根、配置与 .env 读取）
   ├── verify.py                         # 按模块/按 Git 改动路径分别执行的业务验证调度器
   └── lint_checks/                      # LintContext 与极简 check_governance.py（密钥、断链、reference/releases 保护与 .docker/ 同步漂移）
 
@@ -57,7 +60,7 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 | 开发需求 | 必改模块 | 联动核查 / 同步更新 |
 |---|---|---|
 | **新增或调整 CLI 子命令** | 对应领域模块 + `awkit/cli.py`（保持薄封装） | `common.resolve_default_dest()` 向上寻根；`tests/test_project_lifecycle.py` |
-| **扩展 Plugin Contract v1 字段** | `awkit/plugin_runtime.py`（校验 + `sync_plugins`） | `PLUGIN_CONTRACT.md`；`tests/test_plugins.py` |
+| **扩展 Plugin Contract v1 字段** | `awkit/plugin_schema.py` + `awkit/plugin_sync.py` | `PLUGIN_CONTRACT.md`；`tests/test_plugins.py` |
 | **修改 `template/` 或内置插件** | `template/` 或 `plugins/<id>/` | 先核查 [specification-模板维护与联动矩阵.md](dev/specification-模板维护与联动矩阵.md) |
 | **新增随 wheel 分发的顶层资源** | `pyproject.toml`（`force-include`） | `awkit/common.py:_resolve_kit_roots`；`tests/test_project_lifecycle.py`（wheel 用例） |
 

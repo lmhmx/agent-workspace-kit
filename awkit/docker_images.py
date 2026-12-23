@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import common, plugin_runtime
+from . import common, plugin_schema, plugin_sync
 from .common import (
     COMPOSE_REL,
     DEVCONTAINER_REL,
@@ -45,10 +45,11 @@ class BaseImageSpec:
     dockerfile: Path
     context: Path
     source: str
+    override_context: Path | None = None
 
 
-def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
-    """收集全部共享基础镜像：内置 base + 所有声明了 base_dockerfile 的内置/自定义插件。"""
+def collect_base_images_checked(dest: Path | None = None) -> tuple[dict[str, BaseImageSpec], dict[str, list[str]]]:
+    """收集全部共享基础镜像并校验本地插件（fail-closed 返回错误映射）。"""
     default_base_img = common.parse_base_image()
     registry: dict[str, BaseImageSpec] = {
         "base": BaseImageSpec(
@@ -60,17 +61,24 @@ def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
             source="builtin",
         )
     }
+    plugin_errors: dict[str, list[str]] = {}
 
     def _scan_dir(pdir: Path, source_label: str) -> None:
         pj = pdir / "plugin.json"
         if not pj.is_file():
             return
-        try:
-            pdata = json.loads(pj.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
-            return
-        if not isinstance(pdata, dict):
-            return
+        if source_label == "local":
+            pdata, perrs = plugin_schema.validate_plugin_dir(pdir)
+            if perrs or pdata is None:
+                plugin_errors[pdir.name] = perrs or ["plugin.json 校验失败"]
+                return
+        else:
+            try:
+                pdata = json.loads(pj.read_text(encoding="utf-8-sig"))
+            except (OSError, json.JSONDecodeError):
+                return
+            if not isinstance(pdata, dict):
+                return
         pid = str(pdata.get("id") or pdir.name).strip()
         docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
         if not isinstance(docker_cfg, dict):
@@ -79,23 +87,30 @@ def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
         bimg = docker_cfg.get("base_image")
         if not isinstance(df_rel, str) or not df_rel.strip() or not isinstance(bimg, str) or not bimg.strip():
             return
-        df_path, df_err = plugin_runtime.resolve_within_dir(pdir, df_rel, "contributions.docker.base_dockerfile")
+        df_path, df_err = plugin_schema.resolve_within_dir(pdir, df_rel, "contributions.docker.base_dockerfile")
         if df_err or df_path is None:
             return
         eff_df = (
-            plugin_runtime.resolve_plugin_file(dest, pid, pdir, df_rel)
+            plugin_schema.resolve_plugin_file(dest, pid, pdir, df_rel)
             if dest is not None
             else df_path
         ) or df_path
         if not eff_df.is_file():
             return
-        eff_source = "override" if eff_df != df_path else source_label
         ctx_rel = docker_cfg.get("base_context")
+        ov_ctx_dir: Path | None = None
         if isinstance(ctx_rel, str) and ctx_rel.strip():
-            ctx_path, ctx_err = plugin_runtime.resolve_within_dir(pdir, ctx_rel, "contributions.docker.base_context")
-            ctx_dir = ctx_path if (not ctx_err and ctx_path is not None and ctx_path.is_dir()) else eff_df.parent
+            ctx_path, ctx_err = plugin_schema.resolve_within_dir(pdir, ctx_rel, "contributions.docker.base_context")
+            ctx_dir = ctx_path if (not ctx_err and ctx_path is not None and ctx_path.is_dir()) else df_path.parent
+            if dest is not None:
+                ov_cand = dest / common.PROJECT_PLUGINS_REL / pid / Path(*ctx_rel.strip().replace("\\", "/").split("/"))
+                if ov_cand.is_dir() and any(p.is_file() for p in ov_cand.rglob("*")):
+                    ov_ctx_dir = ov_cand.resolve()
         else:
-            ctx_dir = eff_df.parent
+            ctx_dir = df_path.parent
+            if dest is not None and eff_df != df_path:
+                ov_ctx_dir = eff_df.parent
+        eff_source = "override" if (eff_df != df_path or ov_ctx_dir is not None) else source_label
         raw_from = docker_cfg.get("base_from")
         base_from = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else "base"
         registry[pid] = BaseImageSpec(
@@ -105,6 +120,7 @@ def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
             dockerfile=eff_df,
             context=ctx_dir,
             source=eff_source,
+            override_context=ov_ctx_dir,
         )
 
     if common.PLUGINS_DIR.is_dir():
@@ -119,6 +135,12 @@ def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
                 if entry.is_dir() and not entry.name.startswith("."):
                     _scan_dir(entry, "local")
 
+    return registry, plugin_errors
+
+
+def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
+    """收集全部共享基础镜像：内置 base + 所有声明了 base_dockerfile 的内置/自定义插件。"""
+    registry, _ = collect_base_images_checked(dest)
     return registry
 
 
@@ -149,7 +171,10 @@ def resolve_build_order(registry: dict[str, BaseImageSpec], target_names: list[s
 
 def required_images_for_project(dest: Path, registry: dict[str, BaseImageSpec]) -> list[BaseImageSpec]:
     """返回项目当前启用插件所需的基础镜像构建链（默认仅 ['base']）。"""
-    active, _ = plugin_runtime.discover_active_plugins(dest, common.PLUGINS_DIR)
+    active, plugin_errs = plugin_schema.discover_active_plugins(dest, common.PLUGINS_DIR)
+    if plugin_errs:
+        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(plugin_errs.items())]
+        raise ValueError("项目插件校验失败: " + "; ".join(msgs))
     target_names: list[str] = ["base"]
     for pid, (_, pdata, _) in sorted(active.items()):
         bimg = ((pdata.get("contributions") or {}).get("docker") or {}).get("base_image")
@@ -362,7 +387,11 @@ def cmd_build_image(
         return 1
 
     dest_res = dest.resolve()
-    registry = collect_base_images(dest_res if dest_res.is_dir() else None)
+    registry, scan_errs = collect_base_images_checked(dest_res if dest_res.is_dir() else None)
+    if scan_errs:
+        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items())]
+        print(f"[FAIL] 插件契约校验失败: {'; '.join(msgs)}", file=sys.stderr)
+        return 1
     try:
         if build_all:
             plan = resolve_build_order(registry, sorted(registry.keys()))
@@ -405,6 +434,28 @@ def cmd_build_image(
                 eff_spec = replace(spec, dockerfile=tmp_ctx / spec.dockerfile.name, context=tmp_ctx)
                 cmd = build_image_command(eff_spec, registry=registry, build_args=build_args, no_cache=no_cache)
                 res = subprocess.run(cmd, check=False)
+        elif spec.override_context is not None:
+            with tempfile.TemporaryDirectory(prefix=f"awkit-{spec.name}-ctx-") as tmp_dir:
+                tmp_ctx = Path(tmp_dir)
+                shutil.copytree(
+                    spec.context,
+                    tmp_ctx,
+                    dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+                )
+                if spec.override_context.is_dir():
+                    shutil.copytree(
+                        spec.override_context,
+                        tmp_ctx,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+                    )
+                eff_df_path = tmp_ctx / spec.dockerfile.name
+                if spec.dockerfile.is_file():
+                    shutil.copy2(spec.dockerfile, eff_df_path)
+                eff_spec = replace(spec, dockerfile=eff_df_path, context=tmp_ctx)
+                cmd = build_image_command(eff_spec, registry=registry, build_args=build_args, no_cache=no_cache)
+                res = subprocess.run(cmd, check=False)
         else:
             cmd = build_image_command(spec, registry=registry, build_args=build_args, no_cache=no_cache)
             res = subprocess.run(cmd, check=False)
@@ -422,10 +473,12 @@ def cmd_build_image(
 
 def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
     dest_res = dest.resolve()
-    registry = collect_base_images(dest_res if dest_res.is_dir() else None)
+    registry, scan_errs = collect_base_images_checked(dest_res if dest_res.is_dir() else None)
     chain_err: str | None = None
+    if scan_errs:
+        chain_err = "; ".join(f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items()))
     required: set[str] = set()
-    if dest_res.is_dir():
+    if dest_res.is_dir() and chain_err is None:
         try:
             required = {s.name for s in required_images_for_project(dest_res, registry)}
         except ValueError as exc:
@@ -448,14 +501,16 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
             }
         )
     if as_json:
-        payload: dict[str, Any] = {"images": rows}
+        payload: dict[str, Any] = {"ok": chain_err is None, "images": rows}
         if chain_err:
             payload["error"] = chain_err
+        if scan_errs:
+            payload["errors"] = scan_errs
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1 if chain_err else 0
     print("=== 可用共享基础镜像 ===")
     if chain_err:
-        print(f"  [WARN] 项目基础镜像依赖链异常: {chain_err}")
+        print(f"  [FAIL] 项目基础镜像依赖链异常: {chain_err}", file=sys.stderr)
     for r in rows:
         req_tag = " [本项目需要]" if r["required_by_project"] else ""
         if r["present"] is True:
@@ -479,7 +534,11 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
 
 def cmd_show_image(*, dest: Path, name: str | None = None) -> int:
     dest_res = dest.resolve()
-    registry = collect_base_images(dest_res if dest_res.is_dir() else None)
+    registry, scan_errs = collect_base_images_checked(dest_res if dest_res.is_dir() else None)
+    if scan_errs:
+        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items())]
+        print(f"[FAIL] 插件契约校验失败: {'; '.join(msgs)}", file=sys.stderr)
+        return 1
     target = name.strip() if name and name.strip() else ""
     if not target:
         try:
@@ -507,7 +566,16 @@ def inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict
     if (docker_env.get("DOCKER_TARGET") or "local").strip().lower() == "remote-ssh":
         return {"status": "remote", "mode": "remote-ssh", "missing_images": [], "recommended_command": ""}
 
-    registry = collect_base_images(root)
+    registry, scan_errs = collect_base_images_checked(root)
+    if scan_errs:
+        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items())]
+        return {
+            "status": "invalid_image_chain",
+            "mode": "local",
+            "missing_images": [],
+            "error": "; ".join(msgs),
+            "recommended_command": "",
+        }
     try:
         required = required_images_for_project(root, registry)
     except ValueError as exc:
@@ -658,7 +726,7 @@ def init_project_docker(
     if leftovers:
         raise RuntimeError(f"容器模板存在未替换占位符: {leftovers}")
 
-    active, _ = plugin_runtime.discover_active_plugins(dest_res, common.PLUGINS_DIR)
+    active, _ = plugin_schema.discover_active_plugins(dest_res, common.PLUGINS_DIR)
     needs_host_fonts = any(
         bool((pdata.get("contributions") or {}).get("docker", {}).get("needs_host_fonts"))
         for _, pdata, _ in active.values()
@@ -675,20 +743,13 @@ def init_project_docker(
 
     sync_res: dict[str, Any] = {}
     if sync_plugins:
-        sync_res = plugin_runtime.sync_plugins(
+        sync_res = plugin_sync.sync_plugins(
             dest_res,
             builtin_plugins_dir=common.PLUGINS_DIR,
             kit_version=common.parse_kit_version(),
             sync_skills=False,
         )
-        raw_errs = sync_res.get("errors") or {}
-        flat_errs: list[str] = []
-        if isinstance(raw_errs, dict):
-            for k, v in raw_errs.items():
-                if isinstance(v, list):
-                    flat_errs.extend(f"{k}: {item}" for item in v)
-                else:
-                    flat_errs.append(f"{k}: {v}")
+        flat_errs = plugin_sync.flatten_sync_errors(sync_res.get("errors"))
         sync_res["errors"] = flat_errs
         if flat_errs:
             raise RuntimeError("插件同步校验失败:\n  - " + "\n  - ".join(flat_errs))

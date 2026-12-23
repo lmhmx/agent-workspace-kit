@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -13,23 +12,13 @@ from pathlib import Path
 
 from awkit.lint_checks import LintContext
 
-
-def _load_doc_common():
-    common_path = Path(__file__).resolve().parent / "_doc_common.py"
-    mod_name = "_report_cn_doc_common"
-    existing = sys.modules.get(mod_name)
-    if existing is not None and getattr(existing, "__file__", None) == str(common_path):
-        return existing
-    spec = importlib.util.spec_from_file_location(mod_name, common_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"无法加载插件共享模块: {common_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-_doc_common = _load_doc_common()
+try:
+    import _doc_common
+except ImportError:
+    _checks_dir = str(Path(__file__).resolve().parent)
+    if _checks_dir not in sys.path:
+        sys.path.insert(0, _checks_dir)
+    import _doc_common
 ISOLATED_YANJIU_RE = _doc_common.ISOLATED_YANJIU_RE
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
@@ -49,40 +38,42 @@ def register_args(parser: argparse.ArgumentParser) -> None:
     register_shared_args(parser)
 
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
-if _SCRIPTS_DIR.is_dir() and str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
 try:
     from docx_ooxml import OOXML_ORDER, child_rank
 except ImportError:
-    OOXML_ORDER = {
-        "sectPr": ["headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange"],
-        "pPr": ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"],
-        "rPr": ["ins", "del", "moveFrom", "moveTo", "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"],
-        "tblPr": ["tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription", "tblPrChange"],
-        "tcPr": ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange"],
-        "trPr": ["cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden", "ins", "del", "trPrChange"],
-    }
+    _SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+    if _SCRIPTS_DIR.is_dir() and str(_SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(_SCRIPTS_DIR))
+    try:
+        from docx_ooxml import OOXML_ORDER, child_rank
+    except ImportError:
+        OOXML_ORDER = {
+            "sectPr": ["headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange"],
+            "pPr": ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"],
+            "rPr": ["ins", "del", "moveFrom", "moveTo", "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"],
+            "tblPr": ["tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription", "tblPrChange"],
+            "tcPr": ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange"],
+            "trPr": ["cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden", "ins", "del", "trPrChange"],
+        }
 
-    def child_rank(parent_tag: str, child_tag: str, order: list[str] | None = None) -> int | None:
-        if parent_tag == "sectPr":
-            if child_tag in ("headerReference", "footerReference"):
-                return 0
-            seq = order if order is not None else OOXML_ORDER["sectPr"]
+        def child_rank(parent_tag: str, child_tag: str, order: list[str] | None = None) -> int | None:
+            if parent_tag == "sectPr":
+                if child_tag in ("headerReference", "footerReference"):
+                    return 0
+                seq = order if order is not None else OOXML_ORDER["sectPr"]
+                return seq.index(child_tag) if child_tag in seq else None
+            if parent_tag == "trPr":
+                if child_tag in ("cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden"):
+                    return 0
+                if child_tag == "ins":
+                    return 1
+                if child_tag == "del":
+                    return 2
+                if child_tag == "trPrChange":
+                    return 3
+                return None
+            seq = order if order is not None else OOXML_ORDER.get(parent_tag, [])
             return seq.index(child_tag) if child_tag in seq else None
-        if parent_tag == "trPr":
-            if child_tag in ("cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden"):
-                return 0
-            if child_tag == "ins":
-                return 1
-            if child_tag == "del":
-                return 2
-            if child_tag == "trPrChange":
-                return 3
-            return None
-        seq = order if order is not None else OOXML_ORDER.get(parent_tag, [])
-        return seq.index(child_tag) if child_tag in seq else None
 
 
 def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], list[str]]:

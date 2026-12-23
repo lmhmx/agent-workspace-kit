@@ -51,58 +51,53 @@ class RemoteConfig:
     ssh_opts: tuple[str, ...]
 
 
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+try:
+    from awkit.plugin_sdk import (
+        configure_stdio as _configure_stdio,
+        get_project_root as _sdk_get_root,
+        read_docker_env,
+    )
+except ImportError:
+    def _configure_stdio() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                try:
+                    reconf(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+
+    def _sdk_get_root(explicit: Path | None = None, *, script_file: str | Path | None = None) -> Path:
+        if explicit is not None:
+            return explicit.resolve()
+        env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+        if env_root and Path(env_root).is_dir():
+            return Path(env_root).resolve()
+        return Path.cwd().resolve()
+
+    def read_docker_env(root: Path) -> dict[str, str]:
+        env_path = root / ".docker" / ".env"
+        data: dict[str, str] = {}
+        if not env_path.is_file():
+            return data
+        for raw in env_path.read_text(encoding="utf-8-sig").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                v = v[1:-1]
+            data[k] = v
+        return data
 
 
 def _default_root() -> Path:
-    env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
-    if env_root and Path(env_root).is_dir():
-        return Path(env_root).resolve()
-    script_path = Path(__file__).resolve()
-    script_dir = script_path.parent
-    if (
-        len(script_path.parents) >= 5
-        and script_dir.name == "scripts"
-        and script_path.parents[2].name == "plugins"
-        and script_path.parents[3].name == ".awkit"
-    ):
-        return script_path.parents[4]
-    return Path.cwd().resolve()
+    return _sdk_get_root(script_file=__file__)
 
 
 def _resolve_root(cli_root: Path | None) -> Path:
-    if cli_root is not None:
-        return cli_root.resolve()
-    return _default_root()
-
-
-def read_docker_env(root: Path) -> dict[str, str]:
-    try:
-        from awkit.common import read_docker_env as _kit_read_env
-        return _kit_read_env(root)
-    except ImportError:
-        pass
-    env_path = root / ".docker" / ".env"
-    data: dict[str, str] = {}
-    if not env_path.is_file():
-        return data
-    for raw in env_path.read_text(encoding="utf-8-sig").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
-            v = v[1:-1]
-        data[k] = v
-    return data
+    return _sdk_get_root(cli_root, script_file=__file__)
 
 
 def _has_control_chars(val: str) -> bool:

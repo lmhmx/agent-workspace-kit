@@ -28,7 +28,7 @@ from _helpers import (
 class PluginsTests(unittest.TestCase):
     def test_builtin_plugins_contract_and_registry(self) -> None:
         _ensure_scripts_on_path()
-        from awkit import plugin_runtime as rt
+        from awkit import plugin_schema as ps
         from awkit import plugins as kit_plugins
 
         self.assertFalse((REPO_ROOT / "packs").exists())
@@ -39,7 +39,7 @@ class PluginsTests(unittest.TestCase):
             sorted(builtin.keys()),
             ["remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"],
         )
-        self.assertEqual(rt.check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in builtin.items()]), [])
+        self.assertEqual(ps.check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in builtin.items()]), [])
 
         for pid, (pdir, _pdata) in builtin.items():
             val_res = _awkit(["plugin", "validate", str(pdir), "--json"])
@@ -51,7 +51,7 @@ class PluginsTests(unittest.TestCase):
 
     def test_plugin_contract_negative_validation_and_conflicts(self) -> None:
         _ensure_scripts_on_path()
-        from awkit import plugin_runtime as rt
+        from awkit import plugin_schema as ps
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
@@ -89,7 +89,7 @@ class PluginsTests(unittest.TestCase):
             p2_dir.mkdir()
             p1_data = {"id": "p1", "contributions": {"docker": {"base_image": "img-a:1"}}}
             p2_data = {"id": "p2", "contributions": {"docker": {"base_image": "img-b:1"}}}
-            conflicts = rt.check_plugin_conflicts([("p1", p1_dir, p1_data), ("p2", p2_dir, p2_data)])
+            conflicts = ps.check_plugin_conflicts([("p1", p1_dir, p1_data), ("p2", p2_dir, p2_data)])
             self.assertTrue(any("base_image" in c for c in conflicts), msg=conflicts)
 
     def test_hybrid_plugins_enable_show_export_sync_and_remove(self) -> None:
@@ -439,6 +439,52 @@ class PluginsTests(unittest.TestCase):
             add_rd = _awkit(["plugin", "add", "remote-docker", "--dest", str(dest)])
             self.assertEqual(add_rd.returncode, 0, msg=add_rd.stdout + add_rd.stderr)
             self.assertIn("awkit docker init", add_rd.stdout)
+
+    def test_report_cn_single_file_override_and_sdk_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "ov_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(dest), "--name", "ov_proj", "--plugins", "report-cn,sci-compute"]).returncode,
+                0,
+            )
+            (dest / "docs" / "sample.md").write_text("# 标题\n\nTEST_OVERRIDE_TERM\n", encoding="utf-8")
+
+            # 1) 仅导出 _doc_common.py 时覆写必须生效，且仍能读到内置 general.json 词表
+            self.assertEqual(_awkit(["plugin", "export", "report-cn", "checks/_doc_common.py", "--dest", str(dest)]).returncode, 0)
+            ov_common = dest / ".awkit" / "plugins" / "report-cn" / "checks" / "_doc_common.py"
+            txt = ov_common.read_text(encoding="utf-8")
+            ov_common.write_text(
+                txt.replace('PROJECT_BANNED_TERMS: list[str] = []', 'PROJECT_BANNED_TERMS: list[str] = ["TEST_OVERRIDE_TERM"]'),
+                encoding="utf-8",
+            )
+            l_res = _awkit(["lint", "--dest", str(dest), "--md", "docs/sample.md", "--json"])
+            self.assertEqual(l_res.returncode, 1)
+            self.assertTrue(any("TEST_OVERRIDE_TERM" in i for i in json.loads(l_res.stdout)["issues"]))
+
+            # 验证仍能加载内置 general.json
+            _ensure_scripts_on_path()
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("ov_doc_common_test", ov_common)
+            assert spec and spec.loader
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self.assertIn("赋能", mod.load_general_terms(dest))
+
+            # 2) 清理 _doc_common.py 后仅导出 check_markdown.py 时不崩溃且能导入内置 _doc_common.py
+            ov_common.unlink()
+            self.assertEqual(_awkit(["plugin", "export", "report-cn", "checks/check_markdown.py", "--dest", str(dest)]).returncode, 0)
+            (dest / "docs" / "clean.md").write_text("# 标题\n\n正常正文。\n", encoding="utf-8")
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--md", "docs/clean.md"]).returncode, 0)
+
+            # 3) plugin_sdk 与 provenance 尊重 AWKIT_PROJECT_ROOT
+            (dest / "results").mkdir(parents=True, exist_ok=True)
+            (dest / "results" / "r1.json").write_text('{"val": 1}\n', encoding="utf-8")
+            from _helpers import _run
+            env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "AWKIT_PROJECT_ROOT": str(dest)}
+            prov_script = PLUGINS_DIR / "sci-compute" / "scripts" / "provenance.py"
+            p_res = _run([sys.executable, str(prov_script), "inspect", "--json"], cwd=Path(tmp), env=env)
+            self.assertEqual(p_res.returncode, 0, msg=p_res.stdout + p_res.stderr)
+            self.assertEqual(json.loads(p_res.stdout)[0]["status"], "untracked")
 
 
 if __name__ == "__main__":

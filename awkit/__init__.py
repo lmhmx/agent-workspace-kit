@@ -5,8 +5,11 @@ from __future__ import annotations
 
 __all__ = [
     "common",
-    "plugin_runtime",
+    "plugin_sdk",
+    "plugin_schema",
+    "plugin_sync",
     "verify",
+    "brief",
     "lint",
     "plugins",
     "docker_images",

@@ -35,56 +35,54 @@ class SetupError(RuntimeError):
     """初始化或安全合并失败（fail-closed，保留原有文件不破坏）。"""
 
 
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+try:
+    from awkit.plugin_sdk import (
+        configure_stdio as _configure_stdio,
+        get_project_root as _sdk_get_root,
+        read_docker_env,
+    )
+except ImportError:
+    def _configure_stdio() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                try:
+                    reconf(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+
+    def _sdk_get_root(*, script_file: str | Path | None = None) -> Path:
+        env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+        if env_root and Path(env_root).is_dir():
+            return Path(env_root).resolve()
+        return Path.cwd().resolve()
+
+    def _parse_env_text(text: str) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for raw in text.lstrip("\ufeff").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                v = v[1:-1]
+            if k:
+                result[k] = v
+        return result
+
+    def read_docker_env(root: Path) -> dict[str, str]:
+        fp = root / DOCKER_ENV_REL
+        if not fp.is_file():
+            return {}
+        try:
+            return _parse_env_text(fp.read_text(encoding="utf-8-sig"))
+        except OSError:
+            return {}
 
 
 def _infer_project_root() -> Path:
-    env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
-    if env_root and Path(env_root).is_dir():
-        return Path(env_root).resolve()
-    here = Path(__file__).resolve()
-    if len(here.parents) >= 5 and here.parents[2].name == "plugins" and here.parents[3].name == ".awkit":
-        cand = here.parents[4]
-        if (cand / COMPOSE_REL).is_file() or (cand / "AGENTS.md").is_file():
-            return cand
-    return Path.cwd().resolve()
-
-
-def _parse_env_text(text: str) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for raw in text.lstrip("\ufeff").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
-            v = v[1:-1]
-        if k:
-            result[k] = v
-    return result
-
-
-def read_docker_env(root: Path) -> dict[str, str]:
-    try:
-        from awkit.common import read_docker_env as _kit_read_env
-        return _kit_read_env(root)
-    except ImportError:
-        pass
-    fp = root / DOCKER_ENV_REL
-    if not fp.is_file():
-        return {}
-    try:
-        return _parse_env_text(fp.read_text(encoding="utf-8-sig"))
-    except OSError:
-        return {}
+    return _sdk_get_root(script_file=__file__)
 
 
 def resolve_uid_gid(root: Path, *, system: str | None = None) -> tuple[int, int]:

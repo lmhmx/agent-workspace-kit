@@ -35,37 +35,18 @@ from docx_ooxml import (  # noqa: E402
 )
 
 DEFAULT_OUT = Path("docs/templates/样式模板.docx")
-_ROOT_MARKERS = (".awkit", ".docker", "docs")
-
-
-def _is_project_root(cand: Path) -> bool:
-    return (cand / "AGENTS.md").is_file() and any((cand / m).is_dir() for m in _ROOT_MARKERS)
+try:
+    from awkit.plugin_sdk import get_project_root as _sdk_get_root
+except ImportError:
+    def _sdk_get_root(*, script_file: str | Path | None = None, hint_path: Path | None = None) -> Path:
+        env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+        if env_root and Path(env_root).is_dir():
+            return Path(env_root).resolve()
+        return Path.cwd().resolve()
 
 
 def _resolve_project_root(hint_path: Path | None = None) -> Path:
-    fallback_agents: Path | None = None
-    if hint_path is not None:
-        resolved_hint = hint_path.resolve()
-        cur = resolved_hint if resolved_hint.is_dir() else resolved_hint.parent
-        for cand in (cur, *cur.parents):
-            if _is_project_root(cand):
-                return cand
-            if (cand / "AGENTS.md").is_file() and fallback_agents is None:
-                fallback_agents = cand
-    resolved = Path(__file__).resolve()
-    if len(resolved.parents) >= 5 and resolved.parents[2].name == "plugins" and resolved.parents[3].name == ".awkit":
-        cand = resolved.parents[4]
-        if (cand / "AGENTS.md").is_file() or (cand / ".awkit").is_dir():
-            return cand
-    cwd = Path.cwd().resolve()
-    for cand in (cwd, *cwd.parents):
-        if _is_project_root(cand):
-            return cand
-        if (cand / "AGENTS.md").is_file() and fallback_agents is None:
-            fallback_agents = cand
-    if fallback_agents is not None:
-        return fallback_agents
-    return cwd
+    return _sdk_get_root(script_file=__file__, hint_path=hint_path)
 
 CONTENT_TYPES_XML = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="{CT_NS}">

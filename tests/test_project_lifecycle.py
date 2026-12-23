@@ -29,7 +29,7 @@ class ProjectLifecycleTests(unittest.TestCase):
     def test_kit_common_helpers_and_env_preservation(self) -> None:
         _ensure_scripts_on_path()
         from awkit import common as kit_common
-        from awkit import plugin_runtime as rt
+        from awkit import plugin_schema as ps
 
         self.assertEqual(
             kit_common.detect_host_fonts_dir(system="Windows", env={"WINDIR": r"D:\Windows"}, exists_fn=lambda p: p == "D:/Windows/Fonts"),
@@ -52,16 +52,17 @@ class ProjectLifecycleTests(unittest.TestCase):
             env_path = root / ".docker" / ".env"
             env_path.parent.mkdir(parents=True, exist_ok=True)
             env_path.write_text('\ufeffAPT_MIRROR="example.org"\nHOST_FONTS_DIR=\'old\'\n', encoding="utf-8")
-            parsed = rt.read_docker_env(root)
+            parsed = kit_common.read_docker_env(root)
             self.assertEqual(parsed["APT_MIRROR"], "example.org")
             self.assertEqual(parsed["HOST_FONTS_DIR"], "old")
 
             kit_common.write_docker_env(root, fonts_dir="D:/Fonts", uid_gid=(1000, 1000))
-            env_data = rt.read_docker_env(root)
+            env_data = kit_common.read_docker_env(root)
             self.assertEqual(env_data["APT_MIRROR"], "example.org")
             self.assertEqual(env_data["HOST_FONTS_DIR"], "D:/Fonts")
             self.assertEqual(env_data["HOST_UID"], "1000")
             self.assertEqual(env_data["HOST_GID"], "1000")
+            self.assertIsNotNone(ps.PLUGIN_ID_RE)
 
     def test_create_project_base_only_and_docker_opt_in_e2e(self) -> None:
         _, series = _tpl_version_and_series()
@@ -278,8 +279,14 @@ class ProjectLifecycleTests(unittest.TestCase):
             )
             r1 = _awkit(["run", "report-cn", "docx_ooxml", "--dest", str(proj), "--", "--help"])
             self.assertEqual(r1.returncode, 0, msg=r1.stdout + r1.stderr)
-            r2 = _awkit(["run", "report-cn", "docx_ooxml", "--help", "--dest", str(proj)])
+            r2 = _awkit(["run", "report-cn", "docx_ooxml", "--dest", str(proj), "--help"])
             self.assertEqual(r2.returncode, 0, msg=r2.stdout + r2.stderr)
+            # 工具自身带 --dest 参数时不被外层 awkit run 劫持
+            (proj / "results").mkdir(parents=True, exist_ok=True)
+            (proj / "results" / "m.json").write_text('{"x": 1}\n', encoding="utf-8")
+            r3 = _awkit(["run", "sci-compute", "provenance", "--dest", str(proj), "inspect", "--dest", str(proj), "--json"])
+            self.assertEqual(r3.returncode, 0, msg=r3.stdout + r3.stderr)
+            self.assertEqual(json.loads(r3.stdout)[0]["status"], "untracked")
 
             # 3) awkit plugin export 单文件覆写对 checks/ 与 requirements.txt 均生效
             exp_chk = _awkit(["plugin", "export", "report-cn", "checks/check_markdown.py", "--dest", str(proj)])
@@ -334,6 +341,36 @@ class ProjectLifecycleTests(unittest.TestCase):
             readme_txt = (dest / "README.md").read_text(encoding="utf-8")
             self.assertIn("`my-auto-proj`", readme_txt)
             self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
+
+    def test_docker_fail_closed_override_and_in_place_protections(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            proj = tdir / "dk_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(proj), "--name", "dk_proj", "--docker", "--plugins", "report-cn"]).returncode, 0)
+
+            # 1) 损坏本地 plugin.json 时 docker list / build --dry-run / show 均 fail-closed 返回 1
+            bad_plug = proj / ".awkit" / "plugins" / "bad-img"
+            bad_plug.mkdir(parents=True, exist_ok=True)
+            (bad_plug / "plugin.json").write_text("{broken json", encoding="utf-8")
+            dl_bad = _awkit(["docker", "list", "--dest", str(proj), "--json"])
+            self.assertEqual(dl_bad.returncode, 1)
+            self.assertFalse(json.loads(dl_bad.stdout)["ok"])
+            self.assertEqual(_awkit(["docker", "build", "--dest", str(proj), "--dry-run"]).returncode, 1)
+            self.assertEqual(_awkit(["docker", "show", "--dest", str(proj)]).returncode, 1)
+            import shutil
+            shutil.rmtree(bad_plug)
+
+            # 2) 覆写 report-cn Dockerfile 后 docker list 标记 source == "override"
+            self.assertEqual(_awkit(["plugin", "export", "report-cn", "docker/Dockerfile.report", "--dest", str(proj)]).returncode, 0)
+            dl_ov = json.loads(_awkit(["docker", "list", "--dest", str(proj), "--json"]).stdout)
+            rep_row = next(r for r in dl_ov["images"] if r["name"] == "report-cn")
+            self.assertEqual(rep_row["source"], "override")
+
+            # 3) --in-place 不覆写已有桥接文件与已有本地插件目录
+            (proj / "CLAUDE.md").write_text("CUSTOM_CLAUDE\n", encoding="utf-8")
+            inp = _awkit(["init", "--dest", str(proj), "--in-place", "--bridges", "claude"])
+            self.assertEqual(inp.returncode, 0, msg=inp.stdout + inp.stderr)
+            self.assertEqual((proj / "CLAUDE.md").read_text(encoding="utf-8"), "CUSTOM_CLAUDE\n")
 
 
 if __name__ == "__main__":

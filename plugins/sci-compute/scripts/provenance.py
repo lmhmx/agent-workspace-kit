@@ -24,24 +24,33 @@ import sys
 from typing import Any
 
 
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+try:
+    from awkit.plugin_sdk import configure_stdio as _configure_stdio, get_project_root as _sdk_get_root
+except ImportError:
+    def _configure_stdio() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                try:
+                    reconf(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+
+    def _sdk_get_root(explicit: str | None = None, *, script_file: str | Path | None = None) -> Path:
+        if explicit:
+            return Path(explicit).expanduser().resolve()
+        env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()
+        if env_root and Path(env_root).is_dir():
+            return Path(env_root).resolve()
+        cur = Path.cwd().resolve()
+        for cand in (cur, *cur.parents):
+            if (cand / ".awkit").is_dir() or (cand / ".git").exists():
+                return cand
+        return cur
 
 
 def _find_project_root(explicit: str | None = None) -> Path:
-    if explicit:
-        return Path(explicit).expanduser().resolve()
-    cur = Path.cwd().resolve()
-    for cand in (cur, *cur.parents):
-        if (cand / ".awkit").is_dir() or (cand / ".git").exists():
-            return cand
-    return cur
+    return _sdk_get_root(explicit, script_file=__file__)
 
 
 def _now_iso() -> str:

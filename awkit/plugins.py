@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import common, plugin_runtime
+from . import common, plugin_schema, plugin_sync
 from .common import (
     COMPOSE_REL,
     CONFIG_REL,
@@ -23,18 +23,17 @@ from .common import (
 _DEFAULT_PLUGINS_DIR = common.PLUGINS_DIR
 PLUGINS_DIR = _DEFAULT_PLUGINS_DIR
 
-PLUGIN_ID_RE = plugin_runtime.PLUGIN_ID_RE
-SKILL_STUB_MARKER = plugin_runtime.PLUGIN_SKILL_MARKER_PREFIX
+PLUGIN_ID_RE = plugin_schema.PLUGIN_ID_RE
+SKILL_STUB_MARKER = plugin_sync.PLUGIN_SKILL_MARKER_PREFIX
 
-discover_active_plugins = plugin_runtime.discover_active_plugins
-check_plugin_conflicts = plugin_runtime.check_plugin_conflicts
-render_plugin_skill_stub = plugin_runtime.render_plugin_skill_stub
-apply_compose_plugin_blocks = plugin_runtime.apply_compose_plugin_blocks
-expected_box_base_image = plugin_runtime.expected_box_base_image
-expected_box_volumes = plugin_runtime.expected_box_volumes
-resolve_docker_bootstrap_plan = plugin_runtime.resolve_docker_bootstrap_plan
-sync_plugins = plugin_runtime.sync_plugins
-check_plugins_sync_status = plugin_runtime.check_plugins_sync_status
+discover_active_plugins = plugin_schema.discover_active_plugins
+check_plugin_conflicts = plugin_schema.check_plugin_conflicts
+render_plugin_skill_stub = plugin_sync.render_plugin_skill_stub
+apply_compose_plugin_blocks = plugin_sync.apply_compose_plugin_blocks
+expected_box_base_image = plugin_sync.expected_box_base_image
+expected_box_volumes = plugin_sync.expected_box_volumes
+sync_plugins = plugin_sync.sync_plugins
+check_plugins_sync_status = plugin_sync.check_plugins_sync_status
 
 
 def _effective_plugins_dir(plugins_dir: Path | None = None) -> Path:
@@ -62,7 +61,7 @@ def validate_plugin_dir(
             eff_ver = common.parse_kit_version()
         except Exception:
             eff_ver = None
-    return plugin_runtime.validate_plugin_dir(plugin_dir, kit_version=eff_ver)
+    return plugin_schema.validate_plugin_dir(plugin_dir, kit_version=eff_ver)
 
 
 def discover_builtin_plugins(plugins_dir: Path | None = None) -> dict[str, tuple[Path, dict[str, Any]]]:
@@ -201,20 +200,90 @@ def sync_project_plugins(
         kit_version=eff_ver,
         sync_skills=sync_skills,
     )
-    raw_errs = res.get("errors") or {}
-    flat_errs: list[str] = []
-    if isinstance(raw_errs, dict):
-        for k, v in raw_errs.items():
-            if isinstance(v, list):
-                flat_errs.extend(f"{k}: {item}" for item in v)
-            else:
-                flat_errs.append(f"{k}: {v}")
-    res["errors"] = flat_errs
-    if not flat_errs:
-        from . import docker_images
-
-        res["docker_bootstrap"] = docker_images.inspect_docker_bootstrap(dest.resolve(), kit_version=eff_ver)
+    res["errors"] = plugin_sync.flatten_sync_errors(res.get("errors"))
     return res
+
+
+def list_plugins_status(dest: Path) -> dict[str, Any]:
+    """汇总内置可用插件与当前项目已安装插件状态（供 CLI 文本/JSON 渲染）。"""
+    dest_res = dest.resolve()
+    builtin = discover_builtin_plugins()
+    is_project = dest_res.is_dir() and (
+        (dest_res / CONFIG_REL).is_file()
+        or (dest_res / PROJECT_PLUGINS_REL).is_dir()
+    )
+    installed: dict[str, tuple[Path, dict[str, Any]]] | None = None
+    installed_meta: dict[str, dict[str, str]] = {}
+    plugin_errs: dict[str, list[str]] = {}
+    if is_project:
+        active_map, plugin_errs = discover_active_plugins(
+            dest_res, _effective_plugins_dir(), kit_version=_resolve_project_kit_version(dest_res)
+        )
+        installed = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active_map.items()}
+        for pid, (_, _, src_kind) in active_map.items():
+            installed_meta[pid] = {"source": src_kind}
+
+    err_msg = (
+        "; ".join(f"{k}: {'; '.join(v)}" for k, v in sorted(plugin_errs.items()))
+        if plugin_errs
+        else ""
+    )
+    return {
+        "ok": not plugin_errs,
+        "baseline_version": common.parse_kit_version(),
+        "dest": str(dest_res),
+        "is_project": is_project,
+        "builtin_map": builtin,
+        "installed_map": installed,
+        "builtin": [
+            {
+                "id": pid,
+                "name": pdata.get("name", pid),
+                "version": pdata.get("version", "1.0.0"),
+                "requires_kit": pdata.get("requires_kit", ""),
+                "description": pdata.get("description", ""),
+                "when": (pdata.get("activation") or {}).get("when", "")
+                if isinstance(pdata.get("activation"), dict)
+                else "",
+                "installed": bool(installed is not None and pid in installed),
+            }
+            for pid, (_, pdata) in builtin.items()
+        ],
+        "installed": [
+            {
+                "id": pid,
+                "name": pdata.get("name", pid),
+                "version": pdata.get("version", "1.0.0"),
+                "source": installed_meta.get(pid, {}).get("source", "builtin" if pid in builtin else "local"),
+                "description": pdata.get("description", ""),
+                "when": (pdata.get("activation") or {}).get("when", "")
+                if isinstance(pdata.get("activation"), dict)
+                else "",
+            }
+            for pid, (_, pdata) in (installed or {}).items()
+        ],
+        "errors": plugin_errs,
+        **({"error": err_msg} if err_msg else {}),
+    }
+
+
+def validate_plugin_summary(target: Path) -> dict[str, Any]:
+    """按 Plugin Contract v1 校验插件目录并返回结构化摘要。"""
+    target_res = target.resolve()
+    pdata, errs = validate_plugin_dir(target_res)
+    ok = pdata is not None and not errs
+    digest = plugin_schema.sha256_dir(target_res) if ok else ""
+    summary: dict[str, Any] = {
+        "ok": ok,
+        "path": str(target_res),
+        "id": pdata["id"] if pdata else target_res.name,
+        "version": pdata.get("version", "") if pdata else "",
+        "digest": digest,
+        "errors": errs,
+    }
+    if errs:
+        summary["error"] = "; ".join(errs)
+    return summary
 
 
 def _copy_plugin_dir(src_dir: Path, dst_dir: Path) -> None:
@@ -282,7 +351,7 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
     return pid, {
         "source": src_kind,
         "version": str(pdata["version"]),
-        "requires_docker": plugin_runtime.plugin_requires_docker(pdata),
+        "requires_docker": plugin_schema.plugin_requires_docker(pdata),
         "sync": sync_res,
     }
 
@@ -364,7 +433,7 @@ def show_plugin_doc(
         return "\n".join(lines_out)
 
     target_rel = rel_file.strip() if rel_file and rel_file.strip() else str((pdata.get("activation") or {}).get("skill", "SKILL.md"))
-    fp = plugin_runtime.resolve_plugin_file(dest_res, plugin_id, pdir, target_rel)
+    fp = plugin_schema.resolve_plugin_file(dest_res, plugin_id, pdir, target_rel)
     if fp is None or not fp.is_file():
         raise FileNotFoundError(f"插件 {plugin_id} 中不存在文件: {target_rel}")
     return fp.read_text(encoding="utf-8-sig")
@@ -403,7 +472,7 @@ def collect_project_python_deps(dest: Path) -> tuple[list[str], list[str]]:
         msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(errs.items())]
         raise ValueError("项目插件校验失败:\n  - " + "\n  - ".join(msgs))
     valid_map = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active.items()}
-    dep_lines = plugin_runtime.collect_plugin_dep_lines(valid_map, "requirements_file", "requirements.txt", root=dest_res)
+    dep_lines = plugin_sync.collect_plugin_dep_lines(valid_map, "requirements_file", "requirements.txt", root=dest_res)
     pkg_specs = [ln for ln in dep_lines if ln.strip() and not ln.lstrip().startswith("#")]
     return dep_lines, pkg_specs
 
@@ -425,7 +494,7 @@ def manage_project_python_deps(
     if out is not None:
         out_fp = out if out.is_absolute() else (dest_res / out)
         old_txt = out_fp.read_text(encoding="utf-8-sig") if out_fp.is_file() else "# 项目 Python 依赖清单\n"
-        new_txt = plugin_runtime.apply_dep_file_plugin_block(old_txt, dep_lines)
+        new_txt = plugin_sync.apply_dep_file_plugin_block(old_txt, dep_lines)
         out_fp.parent.mkdir(parents=True, exist_ok=True)
         out_fp.write_text(new_txt, encoding="utf-8", newline="\n")
         out_written = str(out_fp.resolve())
@@ -487,10 +556,10 @@ def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool
     if plugin_id not in builtin:
         raise FileNotFoundError(f"仅支持从内置插件导出文件，未知内置插件: {plugin_id}")
     pdir, _ = builtin[plugin_id]
-    norm_rel, err = plugin_runtime.safe_rel_posix(rel_file, "rel_file")
+    norm_rel, err = plugin_schema.safe_rel_posix(rel_file, "rel_file")
     if err or not norm_rel:
         raise ValueError(err or "非法相对路径")
-    src_fp, s_err = plugin_runtime.resolve_within_dir(pdir, norm_rel, "rel_file")
+    src_fp, s_err = plugin_schema.resolve_within_dir(pdir, norm_rel, "rel_file")
     if s_err or src_fp is None or not src_fp.is_file():
         raise FileNotFoundError(f"内置插件 {plugin_id} 中不存在文件: {norm_rel}")
     dst_fp = dest_res / PROJECT_PLUGINS_REL / plugin_id / Path(*norm_rel.split("/"))
@@ -537,6 +606,11 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     """调度内置或自定义插件的脚本工具（注入 AWKIT_PROJECT_ROOT 与 PYTHONPATH）。"""
     dest_res = dest.resolve()
     kit_ver = _resolve_project_kit_version(dest_res)
+    try:
+        plugin_cfg = common.read_plugin_config(dest_res, plugin_id, strict=True)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
     active, errs = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
     builtin = discover_builtin_plugins()
     is_project = (dest_res / common.CONFIG_REL).is_file()
@@ -572,7 +646,7 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
             f"scripts/{target_norm}",
             f"scripts/{target_norm}.py",
         ):
-            fp = plugin_runtime.resolve_plugin_file(dest_res, plugin_id, pdir, cand)
+            fp = plugin_schema.resolve_plugin_file(dest_res, plugin_id, pdir, cand)
             if fp is not None and fp.is_file():
                 candidate_rel = cand
                 break
@@ -581,7 +655,7 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
         print(f"[FAIL] 插件 {plugin_id} 中未找到工具 {tool_name!r}", file=sys.stderr)
         return 1
 
-    script_fp = plugin_runtime.resolve_plugin_file(dest_res, plugin_id, pdir, candidate_rel)
+    script_fp = plugin_schema.resolve_plugin_file(dest_res, plugin_id, pdir, candidate_rel)
     if script_fp is None or not script_fp.is_file():
         print(f"[FAIL] 插件工具文件不存在: {candidate_rel}", file=sys.stderr)
         return 1
@@ -589,7 +663,6 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     pkg_parent = str(Path(__file__).resolve().parent.parent)
     old_pp = os.environ.get("PYTHONPATH", "")
     new_pp = pkg_parent if not old_pp else f"{pkg_parent}{os.pathsep}{old_pp}"
-    plugin_cfg = common.read_plugin_config(dest_res, plugin_id)
     env = {
         **os.environ,
         "AWKIT_PROJECT_ROOT": str(dest_res),
@@ -725,17 +798,23 @@ def scaffold_new_plugin(
             "from __future__ import annotations\n\n"
             "import argparse\n"
             "import json\n"
-            "import os\n"
-            "from pathlib import Path\n\n\n"
-            "def _load_plugin_config() -> dict:\n"
-            '    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()\n'
-            "    if not raw:\n"
-            "        return {}\n"
-            "    try:\n"
-            "        data = json.loads(raw)\n"
-            "        return data if isinstance(data, dict) else {}\n"
-            "    except json.JSONDecodeError:\n"
-            "        return {}\n\n\n"
+            "from pathlib import Path\n\n"
+            "try:\n"
+            "    from awkit.plugin_sdk import get_project_root, load_plugin_config\n"
+            "except ImportError:\n"
+            "    import os\n\n"
+            "    def get_project_root(*, script_file=None):\n"
+            '        env_root = os.environ.get("AWKIT_PROJECT_ROOT", "").strip()\n'
+            "        return Path(env_root).resolve() if env_root and Path(env_root).is_dir() else Path.cwd()\n\n"
+            "    def load_plugin_config() -> dict:\n"
+            '        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()\n'
+            "        if not raw:\n"
+            "            return {}\n"
+            "        try:\n"
+            "            data = json.loads(raw)\n"
+            "            return data if isinstance(data, dict) else {}\n"
+            "        except json.JSONDecodeError:\n"
+            "            return {}\n\n\n"
             "def main() -> int:\n"
             f'    ap = argparse.ArgumentParser(description="{display_name} 工具")\n'
             '    ap.add_argument("-o", "--out", type=Path, default=None, help="可选：输出文件路径")\n'
@@ -744,8 +823,8 @@ def scaffold_new_plugin(
             "    payload = {\n"
             '        "ok": True,\n'
             f'        "plugin": "{pid}",\n'
-            '        "project_root": os.environ.get("AWKIT_PROJECT_ROOT", str(Path.cwd())),\n'
-            '        "config": _load_plugin_config(),\n'
+            '        "project_root": str(get_project_root(script_file=__file__)),\n'
+            '        "config": load_plugin_config(),\n'
             "    }\n"
             "    text = json.dumps(payload, ensure_ascii=False, indent=2)\n"
             "    if args.out is not None:\n"

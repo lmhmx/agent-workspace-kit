@@ -15,8 +15,8 @@
 | 修改位置 | 必须同步核查的联动点 |
 |---|---|
 | `template/AGENTS.md` 或 `template/README.md` | `awkit/creator.py`、`awkit/lint.py`、`tests/test_governance.py`、`tests/test_project_lifecycle.py` |
-| `PLUGIN_CONTRACT.md` 或 `plugins/*/plugin.json` | `awkit/plugin_runtime.py`、`awkit/plugins.py`、`awkit/lint.py`、`tests/test_plugins.py` |
-| `awkit/docker_base/project_template/*`、`awkit/docker_base/*`、`awkit/docker_images.py` | `awkit/plugin_runtime.py`、`tests/test_governance.py`、`tests/test_project_lifecycle.py`、`tests/test_docker_smoke.py` |
+| `PLUGIN_CONTRACT.md` 或 `plugins/*/plugin.json` | `awkit/plugin_schema.py`、`awkit/plugin_sync.py`、`awkit/plugins.py`、`awkit/lint.py`、`tests/test_plugins.py` |
+| `awkit/docker_base/project_template/*`、`awkit/docker_base/*`、`awkit/docker_images.py` | `awkit/plugin_schema.py`、`awkit/plugin_sync.py`、`tests/test_governance.py`、`tests/test_project_lifecycle.py`、`tests/test_docker_smoke.py` |
 | `plugins/report-cn/checks/terms/general.json` 或写作规范 | `plugins/report-cn/specs/specification-*.md`、`plugins/report-cn/checks/_doc_common.py`、`tests/test_report_cn.py` |
 | `awkit/` 核心引擎或 `pyproject.toml` | `docs/architecture.md`、`.github/workflows/ci.yml`、`tests/test_project_lifecycle.py` |
 

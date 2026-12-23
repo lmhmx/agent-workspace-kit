@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模块化质检上下文、路径辅助与自包含插件运行时重导出（纯标准库）。"""
+"""模块化质检上下文与路径辅助（纯标准库，仅暴露公开质检契约）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,50 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..plugin_runtime import (  # noqa: F401
-    BOX_BASE_IMAGE_BEGIN,
-    BOX_BASE_IMAGE_END,
-    BOX_BASE_IMAGE_RE,
-    BOX_VOLUMES_BEGIN,
-    BOX_VOLUMES_END,
-    BOX_VOLUMES_RE,
-    COMPOSE_REL,
-    DOCKER_ENV_AUTO_MARKER,
-    DOCKER_ENV_REL,
-    DOCKER_ENV_TEMPLATE,
-    PLUGIN_ID_RE,
-    PLUGIN_SKILL_MARKER,
-    PLUGIN_SKILL_MARKER_PREFIX,
-    PLUGINS_BLOCK_BEGIN,
-    PLUGINS_BLOCK_END,
-    PLUGINS_BLOCK_RE,
-    apply_compose_plugin_blocks,
-    apply_dep_file_plugin_block,
-    check_compose_plugin_markers,
-    check_plugin_conflicts,
-    check_plugins_sync_status,
-    collect_plugin_dep_lines,
-    detect_host_fonts_dir,
-    detect_host_uid_gid,
-    discover_active_plugins,
-    expected_box_base_image,
-    expected_box_volumes,
-    parse_default_base_image_from_compose,
-    parse_env_text,
-    parse_semver,
-    read_docker_env,
-    render_docker_env_text,
-    render_plugin_skill_stub,
-    resolve_docker_bootstrap_plan,
-    resolve_plugin_file,
-    resolve_within_dir,
-    safe_rel_posix,
-    sha256_dir,
-    static_check_name,
-    sync_plugins,
-    validate_plugin_dir,
-    write_docker_env,
-)
+__all__ = ["LintContext", "resolve_path"]
 
 
 @dataclass

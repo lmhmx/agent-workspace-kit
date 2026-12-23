@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import common, docker_images, plugin_runtime, plugins
+from . import common, docker_images, plugin_schema, plugins
 from .common import (
     COMPOSE_REL,
     CONFIG_REL,
@@ -59,7 +59,6 @@ from .plugins import (
 
 TEXT_EXTS = {".md", ".yml", ".yaml", ".py", ".json", ".txt"}
 SPECIAL_TEXT_NAMES = {".gitignore", ".gitattributes", ".dockerignore", "Dockerfile", "Dockerfile.dockerignore"}
-BJ_TZ = get_tz()
 
 
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
@@ -155,6 +154,12 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     if args.in_place and args.archive_existing:
         print("[FAIL] --in-place 与 --archive-existing 不能同时使用", file=sys.stderr)
         return None
+    if args.in_place and (dest_resolved / CONFIG_REL).is_file():
+        try:
+            read_project_config(dest_resolved, strict=True)
+        except ValueError as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return None
     docker_enabled = bool(args.docker or args.devcontainer or args.build_image)
 
     template_dir = common.TEMPLATE_DIR
@@ -221,7 +226,7 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
         bool((pdata.get("contributions", {}) or {}).get("docker", {}).get("needs_host_fonts"))
         for _, _, pdata, _ in selected_entries
     )
-    now_bj = datetime.now(BJ_TZ)
+    now_bj = datetime.now(get_tz())
     existing_entries: list[Path] = []
     planned_archive_name = ""
     if dest_resolved.is_dir():
@@ -356,6 +361,9 @@ def _copy_template_and_plugins(ctx: _InitContext) -> tuple[list[str], list[str]]
         if src_kind == "local":
             dst_pdir = ctx.dest_resolved / PROJECT_PLUGINS_REL / pid
             if dst_pdir.exists():
+                if ctx.in_place:
+                    skipped_rel.append(f"{PROJECT_PLUGINS_REL}/{pid}/")
+                    continue
                 shutil.rmtree(dst_pdir)
             shutil.copytree(
                 pdir,
@@ -570,7 +578,7 @@ def _print_post_init_guidance(
             )
             step_idx += 1
         docker_dep_plugins = [
-            pid for pid, _, pdata, _src_kind in ctx.selected_entries if plugin_runtime.plugin_requires_docker(pdata)
+            pid for pid, _, pdata, _src_kind in ctx.selected_entries if plugin_schema.plugin_requires_docker(pdata)
         ]
         if docker_dep_plugins:
             host_steps.append(
@@ -646,7 +654,7 @@ def main(
             print(f"[FAIL] 插件同步校验失败: {err}", file=sys.stderr)
         return 1
 
-    written_bridges = write_bridge_files(ctx.dest_resolved, ctx.bridges)
+    written_bridges = write_bridge_files(ctx.dest_resolved, ctx.bridges, overwrite=not ctx.in_place)
 
     if not ctx.in_place or DECISIONS_REL in created_rel:
         _write_initial_decisions(ctx, archive_name_used, archived_count)

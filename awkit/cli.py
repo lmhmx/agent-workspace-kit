@@ -21,27 +21,28 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import common, creator, docker_images, lint, plugin_runtime, verify
+from . import brief, common, creator, docker_images, lint, verify
 from .common import (
+    COMPOSE_REL,
+    DOCKER_ENV_REL,
     configure_stdio,
     is_in_container,
     resolve_default_dest,
 )
-from .plugin_runtime import COMPOSE_REL, DOCKER_ENV_REL, sha256_dir
 from .plugins import (
     PROJECT_PLUGINS_REL,
-    discover_builtin_plugins,
     export_plugin_file,
     format_plugins_list,
     install_plugin,
     list_project_plugin_tools,
+    list_plugins_status,
     manage_project_python_deps,
     remove_plugin,
     run_plugin_tool,
     scaffold_new_plugin,
     show_plugin_doc,
     sync_project_plugins,
-    validate_plugin_dir,
+    validate_plugin_summary,
 )
 
 
@@ -55,59 +56,18 @@ def _cmd_plugin_list(argv: list[str]) -> int:
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     args = ap.parse_args(argv)
 
-    dest = resolve_default_dest(args.dest)
-    builtin = discover_builtin_plugins()
-    is_project = dest.is_dir() and (
-        (dest / ".awkit" / "config.json").is_file()
-        or (dest / PROJECT_PLUGINS_REL).is_dir()
-    )
-    installed: dict[str, tuple[Path, dict[str, Any]]] | None = None
-    installed_meta: dict[str, dict[str, str]] = {}
-    plugin_errs: dict[str, list[str]] = {}
-    if is_project:
-        active_map, plugin_errs = plugin_runtime.discover_active_plugins(dest, common.PLUGINS_DIR)
-        installed = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active_map.items()}
-        for pid, (_, _, src_kind) in active_map.items():
-            installed_meta[pid] = {"source": src_kind}
-
+    status = list_plugins_status(resolve_default_dest(args.dest))
+    plugin_errs: dict[str, list[str]] = status["errors"]
     if args.json:
-        payload: dict[str, Any] = {
-            "baseline_version": common.parse_kit_version(),
-            "dest": str(dest),
-            "is_project": is_project,
-            "builtin": [
-                {
-                    "id": pid,
-                    "name": pdata.get("name", pid),
-                    "version": pdata.get("version", "1.0.0"),
-                    "requires_kit": pdata.get("requires_kit", ""),
-                    "description": pdata.get("description", ""),
-                    "when": (pdata.get("activation") or {}).get("when", "")
-                    if isinstance(pdata.get("activation"), dict)
-                    else "",
-                    "installed": bool(installed is not None and pid in installed),
-                }
-                for pid, (_, pdata) in builtin.items()
-            ],
-            "installed": [
-                {
-                    "id": pid,
-                    "name": pdata.get("name", pid),
-                    "version": pdata.get("version", "1.0.0"),
-                    "source": installed_meta.get(pid, {}).get("source", "builtin" if pid in builtin else "local"),
-                    "description": pdata.get("description", ""),
-                    "when": (pdata.get("activation") or {}).get("when", "")
-                    if isinstance(pdata.get("activation"), dict)
-                    else "",
-                }
-                for pid, (_, pdata) in (installed or {}).items()
-            ],
-            "errors": plugin_errs,
+        payload = {
+            k: v
+            for k, v in status.items()
+            if k not in ("builtin_map", "installed_map")
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 1 if plugin_errs else 0
+        return 0 if status["ok"] else 1
 
-    print(format_plugins_list(builtin, installed))
+    print(format_plugins_list(status["builtin_map"], status["installed_map"]))
     if plugin_errs:
         for k, errs in sorted(plugin_errs.items()):
             print(f"[WARN] 插件 {k} 校验失败: {'; '.join(errs)}", file=sys.stderr)
@@ -262,30 +222,18 @@ def _cmd_plugin_validate(argv: list[str]) -> int:
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出校验结果")
     args = ap.parse_args(argv)
 
-    target = args.dir.resolve()
-    pdata, errs = validate_plugin_dir(target)
-    ok = pdata is not None and not errs
-    digest = sha256_dir(target) if ok else ""
-
+    summary = validate_plugin_summary(args.dir)
+    ok = summary["ok"]
     if args.json:
-        payload = {
-            "ok": ok,
-            "path": str(target),
-            "id": pdata["id"] if pdata else target.name,
-            "version": pdata.get("version", "") if pdata else "",
-            "digest": digest,
-            "errors": errs,
-        }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0 if ok else 1
 
     if not ok:
-        print(f"[FAIL] 插件契约校验未通过: {target}", file=sys.stderr)
-        for e in errs:
+        print(f"[FAIL] 插件契约校验未通过: {summary['path']}", file=sys.stderr)
+        for e in summary["errors"]:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    assert pdata is not None
-    print(f"[OK] 插件契约校验通过: {pdata['id']} (v{pdata['version']}, digest={digest[:12]})")
+    print(f"[OK] 插件契约校验通过: {summary['id']} (v{summary['version']}, digest={summary['digest'][:12]})")
     return 0
 
 
@@ -306,8 +254,13 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
 
     res = sync_project_plugins(dest, sync_skills=args.skills)
     ok = not res["errors"]
+    if ok and (dest / COMPOSE_REL).is_file():
+        res["docker_bootstrap"] = docker_images.inspect_docker_bootstrap(dest)
     if args.json:
-        print(json.dumps({"ok": ok, "dest": str(dest), **res}, ensure_ascii=False, indent=2))
+        out_payload: dict[str, Any] = {"ok": ok, "dest": str(dest), **res}
+        if not ok:
+            out_payload["error"] = "; ".join(str(e) for e in res["errors"])
+        print(json.dumps(out_payload, ensure_ascii=False, indent=2))
         return 0 if ok else 1
 
     if not ok:
@@ -498,11 +451,10 @@ def _cmd_plugin(argv: list[str]) -> int:
 def _cmd_brief(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit brief", description="输出项目开工状态快照（进展、聚焦、插件、任务、Git、容器）")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
-    ap.add_argument("--agents", default=None, type=Path, help="AGENTS.md 路径")
     ap.add_argument("--all-human", action="store_true", help="输出全部 @HUMAN 批注，不截断显示")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     args = ap.parse_args(argv)
-    return lint.run_brief(resolve_default_dest(args.dest), agents=args.agents, as_json=args.json, all_human=args.all_human)
+    return brief.run_brief(resolve_default_dest(args.dest), as_json=args.json, all_human=args.all_human)
 
 
 def _cmd_lint(argv: list[str]) -> int:
@@ -577,13 +529,13 @@ def _parse_run_direct_args(
             as_json = True
             i += 1
             continue
-        if tok == "--dest":
+        if not extra and dest is None and tok == "--dest":
             if i + 1 >= len(argv):
                 ap.error("argument --dest: expected one argument")
             dest = Path(argv[i + 1])
             i += 2
             continue
-        if tok.startswith("--dest="):
+        if not extra and dest is None and tok.startswith("--dest="):
             dest = Path(tok.split("=", 1)[1])
             i += 1
             continue
