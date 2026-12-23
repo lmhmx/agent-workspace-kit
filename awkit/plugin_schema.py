@@ -4,7 +4,7 @@
 
 核心职责与不变量：
 - 契约校验：`validate_plugin_dir()` 强制路径防穿越（`safe_rel_posix` / `resolve_within_dir`），
-  按 4 类扩展点分治校验（`checks`/`tools`/`docker`/`workspace_seeds`）。
+  按 4 类扩展点分治校验（`checks`/`tools`/`docker`/`init_files`）。
 - 混合发现与单文件覆写：`discover_active_plugins()` 合并内置插件与 `.awkit/plugins/<id>/`
   本地插件（禁止抢注未启用内置 ID）；`resolve_plugin_file()` 优先命中本地单文件覆写。
 """
@@ -304,21 +304,21 @@ def _validate_docker_contribution(plugin_dir: Path, docker_cfg: Any, errs: list[
         errs.append("contributions.docker.requires_docker 必须为布尔值")
 
 
-def _validate_workspace_seeds_contribution(plugin_dir: Path, seeds: Any, errs: list[str]) -> None:
-    if not isinstance(seeds, dict):
-        errs.append("contributions.workspace_seeds 必须为 JSON 对象")
+def _validate_init_files_contribution(plugin_dir: Path, init_files: Any, errs: list[str]) -> None:
+    if not isinstance(init_files, dict):
+        errs.append("contributions.init_files 必须为 JSON 对象")
         return
-    for src_rel, dst_rel in seeds.items():
-        starget, serr = resolve_within_dir(plugin_dir, src_rel, f"contributions.workspace_seeds[{src_rel!r}]")
+    for src_rel, dst_rel in init_files.items():
+        starget, serr = resolve_within_dir(plugin_dir, src_rel, f"contributions.init_files[{src_rel!r}]")
         if serr:
             errs.append(serr)
         elif starget is None or not starget.is_file():
-            errs.append(f"contributions.workspace_seeds 源文件不存在: {src_rel!r}")
-        norm_dst, derr = safe_rel_posix(dst_rel, f"contributions.workspace_seeds target ({src_rel!r})")
+            errs.append(f"contributions.init_files 源文件不存在: {src_rel!r}")
+        norm_dst, derr = safe_rel_posix(dst_rel, f"contributions.init_files target ({src_rel!r})")
         if derr:
             errs.append(derr)
         elif norm_dst and (norm_dst == ".git" or norm_dst.startswith(".git/")):
-            errs.append(f"contributions.workspace_seeds 禁止写入受保护路径: {dst_rel!r}")
+            errs.append(f"contributions.init_files 禁止写入受保护路径: {dst_rel!r}")
 
 
 def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], errs: list[str]) -> None:
@@ -328,8 +328,8 @@ def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], err
         _validate_tools_contribution(plugin_dir, contributions["tools"], errs)
     if contributions.get("docker") is not None:
         _validate_docker_contribution(plugin_dir, contributions["docker"], errs)
-    if contributions.get("workspace_seeds") is not None:
-        _validate_workspace_seeds_contribution(plugin_dir, contributions["workspace_seeds"], errs)
+    if contributions.get("init_files") is not None:
+        _validate_init_files_contribution(plugin_dir, contributions["init_files"], errs)
 
 
 def plugin_requires_docker(pdata: dict[str, Any]) -> bool:
@@ -427,7 +427,7 @@ def discover_active_plugins(
                 errors[entry.name] = errs or ["未知插件校验错误"]
             elif data["id"] in all_builtin_ids:
                 errors[entry.name] = [
-                    f"自定义插件 id 与内置插件重名: {data['id']}（内置插件单文件定制请使用 awkit plugin export，勿创建 plugin.json）"
+                    f"自定义插件 id 与内置插件重名: {data['id']}（内置插件单文件定制请直接写入 .awkit/plugins/<id>/<file>（可用 awkit plugin show <id> <file> 查看原文），勿创建 plugin.json）"
                 ]
             elif data["id"] != entry.name:
                 errors[entry.name] = [
@@ -445,11 +445,11 @@ def check_plugin_conflicts(
     *,
     root: Path | None = None,
 ) -> list[str]:
-    """检测多插件间的 id、质检模块名（含 AST NAME 与单文件覆写）、workspace_seeds 目标路径及 base_image 冲突。"""
+    """检测多插件间的 id、质检模块名（含 AST NAME 与单文件覆写）、init_files 目标路径及 base_image 冲突。"""
     errs: list[str] = []
     seen_ids: set[str] = set()
     seen_checks: dict[str, str] = {}
-    seen_seeds: dict[str, str] = {}
+    seen_init_files: dict[str, str] = {}
     image_nodes: dict[str, tuple[str, str]] = {}
 
     for pid, pdir, pdata in plugins:
@@ -499,14 +499,14 @@ def check_plugin_conflicts(
             else:
                 seen_checks[cname] = pid
 
-        for dst_rel in (contrib.get("workspace_seeds") or {}).values():
+        for dst_rel in (contrib.get("init_files") or {}).values():
             if isinstance(dst_rel, str) and dst_rel.strip():
-                norm_dst, derr = safe_rel_posix(dst_rel, "workspace_seeds")
+                norm_dst, derr = safe_rel_posix(dst_rel, "init_files")
                 if not derr and norm_dst:
-                    if norm_dst in seen_seeds:
-                        errs.append(f"插件工作区种子目标路径冲突 ({norm_dst}): {seen_seeds[norm_dst]} vs {pid}")
+                    if norm_dst in seen_init_files:
+                        errs.append(f"插件初始文件目标路径冲突 ({norm_dst}): {seen_init_files[norm_dst]} vs {pid}")
                     else:
-                        seen_seeds[norm_dst] = pid
+                        seen_init_files[norm_dst] = pid
 
         docker_cfg = contrib.get("docker") or {}
         bimg = docker_cfg.get("base_image")

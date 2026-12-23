@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D060`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place`、L1/L2 单向依赖扶正、P0/P1 架构清债及插件脚本 SDK/全 CLI `--json` 统一）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D061`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 与索引漂移检查、L1/L2 单向依赖扶正及 P0/P1 清债）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -408,3 +408,13 @@
   - `awkit brief` 代码注释匹配收紧为注释起首 `@HUMAN` 或带 `:`/`：`/`(`/ `[` 标记，避免说明性提及误报；`tests/test_template.py -j` 按分片批量执行子进程。
   - 三份容器 `requirements*.txt` 增加温和主版本上限防止跨大版本漂移。
 - **原因与否决方案**：消除插件工具与主 CLI 的接口割裂与 JSON 污染、减少回归耗时并预防镜像重建漂移；`awkit diff` 与 `verify --changed [ref]` 暂缓以保持当前核心功能克制。
+
+## D061 插件体验与契约收口：`.awkit/PLUGINS.md`、`init_files`、精简 `plugin` 至 6 子命令并移除 `--skills`
+
+- **日期**：2026-12-24 ｜ **状态**：生效
+- **决策**：采用路线 B 在 `.awkit/PLUGINS.md` 自动生成只读插件能力索引（顶部声明禁手改及与 `awkit` 命令替代关系，无插件自动删除并纳入 `lint` 漂移检测）；将能力卡片合并进单一 `awkit plugin show <id>`（支持 `--summary` / `--json` / `--list` / `<file>`），`plugin list` 按领域能力与容器辅助分类并附能力标签；`workspace_seeds` 更名 `init_files` 并拍平 `plugins/report-cn/技术报告写作与自检规范.md`；彻底移除 `--skills` / `.agents/skills/`、`export`、`validate`、`new` 及 `awkit/plugin_scaffold.py`，`deps` 更名为 `requirements`。
+- **核心约定与边界**：
+  - `awkit plugin` 收敛为 6 项子命令：日常 `list / show / add / remove` 与环境同步 `sync / requirements`（单文件覆写运行时机制完整保留，改由 `show <id> <file>` 查看原文后直接写入 `.awkit/plugins/<id>/<file>`）。
+  - `template/AGENTS.md` 与 `template/README.md` 仅用纯反引号提及可选 `.awkit/PLUGINS.md`，严禁写相对 Markdown 链接以免无插件项目触发断链。
+  - 保持 `awkit run <plugin> <tool>` 显式双参不变（否决单工具省略 `<tool>` 简写与单独保留 `plugin info`）。
+- **原因与否决方案**：消除插件能力分散、命名晦涩与低频子命令噪音，在不污染根目录文档的前提下让用户与 AI 一眼掌握已启用插件功能。

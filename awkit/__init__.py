@@ -12,7 +12,6 @@ __all__ = [
     "verify",
     "brief",
     "lint",
-    "plugin_scaffold",
     "plugins",
     "docker_images",
     "creator",

@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from . import common, plugin_schema, plugin_sync
-from .plugin_scaffold import scaffold_new_plugin
 from .common import (
     COMPOSE_REL,
     CONFIG_REL,
@@ -25,14 +24,14 @@ _DEFAULT_PLUGINS_DIR = common.PLUGINS_DIR
 PLUGINS_DIR = _DEFAULT_PLUGINS_DIR
 
 PLUGIN_ID_RE = plugin_schema.PLUGIN_ID_RE
-SKILL_STUB_MARKER = plugin_sync.PLUGIN_SKILL_MARKER_PREFIX
 
 discover_active_plugins = plugin_schema.discover_active_plugins
 check_plugin_conflicts = plugin_schema.check_plugin_conflicts
-render_plugin_skill_stub = plugin_sync.render_plugin_skill_stub
 apply_compose_plugin_blocks = plugin_sync.apply_compose_plugin_blocks
 expected_box_base_image = plugin_sync.expected_box_base_image
 expected_box_volumes = plugin_sync.expected_box_volumes
+summarize_plugin_capabilities = plugin_sync.summarize_plugin_capabilities
+render_plugin_card_md = plugin_sync.render_plugin_card_md
 sync_plugins = plugin_sync.sync_plugins
 check_plugins_sync_status = plugin_sync.check_plugins_sync_status
 
@@ -93,25 +92,51 @@ def discover_project_plugins(dest: Path) -> dict[str, tuple[Path, dict[str, Any]
 def format_plugins_list(
     builtin_plugins: dict[str, tuple[Path, dict[str, Any]]],
     installed_plugins: dict[str, tuple[Path, dict[str, Any]]] | None = None,
+    *,
+    root: Path | None = None,
 ) -> str:
-    lines = ["内置可用插件:"]
-    for pid, (_, pdata) in sorted(builtin_plugins.items()):
-        installed_tag = " [已启用]" if (installed_plugins and pid in installed_plugins) else ""
-        lines.append(f"  - {pid} (v{pdata['version']}){installed_tag}: {pdata['description']}")
+    domain_lines: list[str] = []
+    docker_lines: list[str] = []
+
+    for pid, (pdir, pdata) in sorted(builtin_plugins.items()):
+        is_inst = bool(installed_plugins and pid in installed_plugins)
+        cap = summarize_plugin_capabilities(pid, pdir, pdata, root=root, source="builtin", installed=is_inst)
+        inst_tag = " [已启用]" if is_inst else ""
+        tags_str = f"  [{' | '.join(cap['tags'])}]" if cap["tags"] else ""
+        block = f"  - {pid} (v{cap['version']}){inst_tag}{tags_str}\n      {cap['description']}"
+        if cap["requires_docker"]:
+            docker_lines.append(block)
+        else:
+            domain_lines.append(block)
+
+    lines: list[str] = []
+    if domain_lines:
+        lines.append("领域能力插件:")
+        lines.extend(domain_lines)
+    if docker_lines:
+        if lines:
+            lines.append("")
+        lines.append("容器与 IDE 辅助插件（需先启用 .docker/）:")
+        lines.extend(docker_lines)
     if installed_plugins is not None:
         custom = [
-            (pid, pdata)
-            for pid, (_, pdata) in sorted(installed_plugins.items())
+            (pid, pdir, pdata)
+            for pid, (pdir, pdata) in sorted(installed_plugins.items())
             if pid not in builtin_plugins
         ]
         if custom:
+            if lines:
+                lines.append("")
             lines.append("项目自定义插件:")
-            for pid, pdata in custom:
-                lines.append(f"  - {pid} (v{pdata['version']}): {pdata['description']}")
+            for pid, pdir, pdata in custom:
+                cap = summarize_plugin_capabilities(pid, pdir, pdata, root=root, source="local", installed=True)
+                tags_str = f"  [{' | '.join(cap['tags'])}]" if cap["tags"] else ""
+                lines.append(f"  - {pid} (v{cap['version']}){tags_str}\n      {cap['description']}")
     lines.append("\n用法示例:")
+    lines.append("  awkit plugin show report-cn --summary")
+    lines.append("  awkit plugin show report-cn")
     lines.append("  awkit init --dest ../my_proj --name my_proj --plugins sci-compute,report-cn")
     lines.append("  awkit plugin add report-cn --dest .")
-    lines.append("  awkit plugin show report-cn")
     return "\n".join(lines)
 
 
@@ -192,14 +217,12 @@ def sync_project_plugins(
     dest: Path,
     *,
     kit_version: str | None = None,
-    sync_skills: bool = False,
 ) -> dict[str, Any]:
     eff_ver = kit_version or _resolve_project_kit_version(dest)
     res = sync_plugins(
         dest,
         builtin_plugins_dir=_effective_plugins_dir(),
         kit_version=eff_ver,
-        sync_skills=sync_skills,
     )
     res["errors"] = plugin_sync.flatten_sync_errors(res.get("errors"))
     return res
@@ -237,54 +260,30 @@ def list_plugins_status(dest: Path) -> dict[str, Any]:
         "builtin_map": builtin,
         "installed_map": installed,
         "builtin": [
-            {
-                "id": pid,
-                "name": pdata.get("name", pid),
-                "version": pdata.get("version", "1.0.0"),
-                "requires_kit": pdata.get("requires_kit", ""),
-                "description": pdata.get("description", ""),
-                "when": (pdata.get("activation") or {}).get("when", "")
-                if isinstance(pdata.get("activation"), dict)
-                else "",
-                "installed": bool(installed is not None and pid in installed),
-            }
-            for pid, (_, pdata) in builtin.items()
+            summarize_plugin_capabilities(
+                pid,
+                pdir,
+                pdata,
+                root=dest_res if is_project else None,
+                source="builtin",
+                installed=bool(installed is not None and pid in installed),
+            )
+            for pid, (pdir, pdata) in builtin.items()
         ],
         "installed": [
-            {
-                "id": pid,
-                "name": pdata.get("name", pid),
-                "version": pdata.get("version", "1.0.0"),
-                "source": installed_meta.get(pid, {}).get("source", "builtin" if pid in builtin else "local"),
-                "description": pdata.get("description", ""),
-                "when": (pdata.get("activation") or {}).get("when", "")
-                if isinstance(pdata.get("activation"), dict)
-                else "",
-            }
-            for pid, (_, pdata) in (installed or {}).items()
+            summarize_plugin_capabilities(
+                pid,
+                pdir,
+                pdata,
+                root=dest_res,
+                source=installed_meta.get(pid, {}).get("source", "builtin" if pid in builtin else "local"),
+                installed=True,
+            )
+            for pid, (pdir, pdata) in (installed or {}).items()
         ],
         "errors": plugin_errs,
         **({"error": err_msg} if err_msg else {}),
     }
-
-
-def validate_plugin_summary(target: Path) -> dict[str, Any]:
-    """按 Plugin Contract v1 校验插件目录并返回结构化摘要。"""
-    target_res = target.resolve()
-    pdata, errs = validate_plugin_dir(target_res)
-    ok = pdata is not None and not errs
-    digest = plugin_schema.sha256_dir(target_res) if ok else ""
-    summary: dict[str, Any] = {
-        "ok": ok,
-        "path": str(target_res),
-        "id": pdata["id"] if pdata else target_res.name,
-        "version": pdata.get("version", "") if pdata else "",
-        "digest": digest,
-        "errors": errs,
-    }
-    if errs:
-        summary["error"] = "; ".join(errs)
-    return summary
 
 
 def _copy_plugin_dir(src_dir: Path, dst_dir: Path) -> None:
@@ -390,24 +389,44 @@ def remove_plugin(dest: Path, plugin_id: str, *, force: bool = False) -> dict[st
     return {"removed": plugin_id, "overrides_preserved": overrides_preserved, "sync": sync_res}
 
 
+def _resolve_plugin_entry(dest_res: Path, plugin_id: str) -> tuple[Path, dict[str, Any], str, bool]:
+    builtin = discover_builtin_plugins()
+    kit_ver = _resolve_project_kit_version(dest_res)
+    active, _ = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
+    if plugin_id in active:
+        pdir, pdata, src = active[plugin_id]
+        return pdir, pdata, src, True
+    if plugin_id in builtin:
+        pdir, pdata = builtin[plugin_id]
+        return pdir, pdata, "builtin", False
+    raise FileNotFoundError(f"未找到插件: {plugin_id}")
+
+
+def get_plugin_info(dest: Path, plugin_id: str) -> dict[str, Any]:
+    """返回单个插件的结构化能力摘要（未启用插件亦可查看）。"""
+    dest_res = dest.resolve()
+    pdir, pdata, src, installed = _resolve_plugin_entry(dest_res, plugin_id)
+    return summarize_plugin_capabilities(
+        plugin_id,
+        pdir,
+        pdata,
+        root=dest_res if installed else None,
+        source=src,
+        installed=installed,
+    )
+
+
 def show_plugin_doc(
     dest: Path,
     plugin_id: str,
     rel_file: str | None = None,
     *,
     list_files: bool = False,
+    summary_only: bool = False,
 ) -> str:
-    """读取内置或自定义插件的 SKILL.md 或指定内部文件（优先项目单文件覆写）。"""
+    """查看插件能力卡片、SKILL.md 或指定内部文件（优先项目单文件覆写）。"""
     dest_res = dest.resolve()
-    builtin = discover_builtin_plugins()
-    kit_ver = _resolve_project_kit_version(dest_res)
-    active, _ = discover_active_plugins(dest_res, _effective_plugins_dir(), kit_version=kit_ver)
-    if plugin_id in active:
-        pdir, pdata, _ = active[plugin_id]
-    elif plugin_id in builtin:
-        pdir, pdata = builtin[plugin_id]
-    else:
-        raise FileNotFoundError(f"未找到插件: {plugin_id}")
+    pdir, pdata, src, installed = _resolve_plugin_entry(dest_res, plugin_id)
 
     if list_files:
         base_files = {
@@ -433,11 +452,31 @@ def show_plugin_doc(
                 lines_out.append(rel_f)
         return "\n".join(lines_out)
 
-    target_rel = rel_file.strip() if rel_file and rel_file.strip() else str((pdata.get("activation") or {}).get("skill", "SKILL.md"))
+    info = summarize_plugin_capabilities(
+        plugin_id,
+        pdir,
+        pdata,
+        root=dest_res if installed else None,
+        source=src,
+        installed=installed,
+    )
+    if summary_only:
+        return render_plugin_card_md(info, heading_level=1).rstrip()
+
+    if rel_file and rel_file.strip():
+        target_rel = rel_file.strip()
+        fp = plugin_schema.resolve_plugin_file(dest_res, plugin_id, pdir, target_rel)
+        if fp is None or not fp.is_file():
+            raise FileNotFoundError(f"插件 {plugin_id} 中不存在文件: {target_rel}")
+        return fp.read_text(encoding="utf-8-sig")
+
+    target_rel = str((pdata.get("activation") or {}).get("skill", "SKILL.md"))
     fp = plugin_schema.resolve_plugin_file(dest_res, plugin_id, pdir, target_rel)
     if fp is None or not fp.is_file():
         raise FileNotFoundError(f"插件 {plugin_id} 中不存在文件: {target_rel}")
-    return fp.read_text(encoding="utf-8-sig")
+    skill_txt = fp.read_text(encoding="utf-8-sig").rstrip()
+    card_md = render_plugin_card_md(info, heading_level=1).rstrip()
+    return f"{card_md}\n\n---\n\n{skill_txt}"
 
 
 def resolve_target_python(dest: Path, explicit_python: Path | None = None) -> str:
@@ -548,32 +587,6 @@ def manage_project_python_deps(
         "installed": bool(install),
         "exit_code": 0,
     }
-
-
-def export_plugin_file(dest: Path, plugin_id: str, rel_file: str, *, force: bool = False) -> Path:
-    """从内置插件导出单个资源文件至项目 .awkit/plugins/<id>/<file> 以便项目级覆写。"""
-    dest_res = dest.resolve()
-    builtin = discover_builtin_plugins()
-    if plugin_id not in builtin:
-        raise FileNotFoundError(f"仅支持从内置插件导出文件，未知内置插件: {plugin_id}")
-    pdir, _ = builtin[plugin_id]
-    norm_rel, err = plugin_schema.safe_rel_posix(rel_file, "rel_file")
-    if err or not norm_rel:
-        raise ValueError(err or "非法相对路径")
-    if norm_rel == "plugin.json":
-        raise ValueError(
-            "禁止导出内置插件的 plugin.json（会导致本地覆写目录与内置插件 ID 冲突；"
-            "如需调整参数请配置 .awkit/config.json，或使用 awkit plugin new 创建自定义插件）"
-        )
-    src_fp, s_err = plugin_schema.resolve_within_dir(pdir, norm_rel, "rel_file")
-    if s_err or src_fp is None or not src_fp.is_file():
-        raise FileNotFoundError(f"内置插件 {plugin_id} 中不存在文件: {norm_rel}")
-    dst_fp = dest_res / PROJECT_PLUGINS_REL / plugin_id / Path(*norm_rel.split("/"))
-    if dst_fp.exists() and not force:
-        raise FileExistsError(f"目标覆写文件已存在（如需覆盖请传 --force）: {dst_fp}")
-    dst_fp.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src_fp, dst_fp)
-    return dst_fp
 
 
 def list_project_plugin_tools(dest: Path) -> dict[str, Any]:
@@ -694,6 +707,3 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     target_py = sys.executable if common.is_in_container() else resolve_target_python(dest_res)
     res = subprocess.run([target_py, str(script_fp), *extra_args], cwd=str(dest_res), env=env, check=False)
     return res.returncode
-
-
-__all_scaffold = scaffold_new_plugin

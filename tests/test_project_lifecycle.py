@@ -266,6 +266,8 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertIn("awkit/_bundled/template/.gitattributes", names)
             self.assertIn("awkit/_bundled/template/AGENTS.md", names)
             self.assertIn("awkit/_bundled/plugins/report-cn/plugin.json", names)
+            self.assertIn("awkit/_bundled/plugins/report-cn/技术报告写作与自检规范.md", names)
+            self.assertFalse(any("plugins/report-cn/specs/" in n for n in names))
             self.assertTrue(any(n.endswith(".dist-info/METADATA") for n in names))
             self.assertTrue(any(n.endswith(".dist-info/WHEEL") for n in names))
             self.assertTrue(any(n.endswith(".dist-info/entry_points.txt") for n in names))
@@ -288,10 +290,9 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(r3.returncode, 0, msg=r3.stdout + r3.stderr)
             self.assertEqual(json.loads(r3.stdout)[0]["status"], "untracked")
 
-            # 3) awkit plugin export 单文件覆写对 checks/ 与 requirements.txt 均生效
-            exp_chk = _awkit(["plugin", "export", "report-cn", "checks/check_markdown.py", "--dest", str(proj)])
-            self.assertEqual(exp_chk.returncode, 0, msg=exp_chk.stdout + exp_chk.stderr)
+            # 3) 直接写入单文件覆写对 checks/ 与 requirements.txt 均生效
             ov_chk = proj / ".awkit" / "plugins" / "report-cn" / "checks" / "check_markdown.py"
+            ov_chk.parent.mkdir(parents=True, exist_ok=True)
             ov_chk.write_text(
                 'from awkit.lint_checks import LintContext\n'
                 'NAME = "markdown"\n'
@@ -304,13 +305,15 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(lint_ov.returncode, 0, msg=lint_ov.stdout + lint_ov.stderr)
             self.assertIn("OVERRIDE_CHECK_MARKER", json.loads(lint_ov.stdout)["warnings"])
 
-            exp_req = _awkit(["plugin", "export", "sci-compute", "requirements.txt", "--dest", str(proj)])
-            self.assertEqual(exp_req.returncode, 0, msg=exp_req.stdout + exp_req.stderr)
             ov_req = proj / ".awkit" / "plugins" / "sci-compute" / "requirements.txt"
+            ov_req.parent.mkdir(parents=True, exist_ok=True)
             ov_req.write_text("custom-override-pkg>=1.0\n", encoding="utf-8")
             sync_ov = _awkit(["plugin", "sync", "--dest", str(proj)])
             self.assertEqual(sync_ov.returncode, 0, msg=sync_ov.stdout + sync_ov.stderr)
             self.assertIn("custom-override-pkg>=1.0", (proj / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
+
+            # init --skills 已裁撤，返回退出码 2
+            self.assertEqual(_awkit(["init", "--dest", str(tmp_dir / "bad_skills"), "--skills"]).returncode, 2)
 
             # 4) remote-docker 使用 .awkit/tmp/ 且不残留 .ai-tmp/
             (proj / ".docker" / ".env").write_text(
@@ -360,8 +363,13 @@ class ProjectLifecycleTests(unittest.TestCase):
             import shutil
             shutil.rmtree(bad_plug)
 
-            # 2) 覆写 report-cn Dockerfile 后 docker list 标记 source == "override"
-            self.assertEqual(_awkit(["plugin", "export", "report-cn", "docker/Dockerfile.report", "--dest", str(proj)]).returncode, 0)
+            # 2) 直接覆写 report-cn Dockerfile 后 docker list 标记 source == "override"
+            _ensure_scripts_on_path()
+            import shutil
+            from awkit import common as kit_common
+            ov_df = proj / ".awkit" / "plugins" / "report-cn" / "docker" / "Dockerfile.report"
+            ov_df.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(kit_common.PLUGINS_DIR / "report-cn" / "docker" / "Dockerfile.report", ov_df)
             dl_ov = json.loads(_awkit(["docker", "list", "--dest", str(proj), "--json"]).stdout)
             rep_row = next(r for r in dl_ov["images"] if r["name"] == "report-cn")
             self.assertEqual(rep_row["source"], "override")

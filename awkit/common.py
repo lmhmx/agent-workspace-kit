@@ -36,6 +36,7 @@ DOCKER_PROJECT_TEMPLATE_DIR = DOCKER_BASE_DIR / "project_template"
 
 AWKIT_DIR_REL = ".awkit"
 CONFIG_REL = ".awkit/config.json"
+PLUGINS_DOC_REL = ".awkit/PLUGINS.md"
 PROJECT_PLUGINS_REL = ".awkit/plugins"
 PROJECT_TASKS_REL = "docs/dev/tasks"
 TMP_DIR_REL = ".awkit/tmp"

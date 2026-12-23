@@ -8,7 +8,7 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 撰写、润色、转换或核验任何对外技术报告、学术论文、图表文案及汇报 PPT 前，按以下流程执行；任意工具完整参数可运行 `awkit run report-cn <tool> -- --help` 查询。
 
 ## 1. 先读写作与去 AI 化规范
-- 必读插件内置规范 [技术报告写作与自检规范](./specs/specification-技术报告写作与自检规范.md)（或项目种子副本 `docs/dev/技术报告写作与自检规范.md`）；第 7 章专有口径以项目副本与 `.awkit/config.json` 为准。
+- 必读插件内置规范 [技术报告写作与自检规范](./技术报告写作与自检规范.md)（或项目初始副本 `docs/dev/技术报告写作与自检规范.md`）；第 7 章专有口径以项目副本与 `.awkit/config.json` 为准。
 - 严守事实诚实、去 AI 化文风、术语唯一口径、图表与基线数据（如 `results/*.json`）同源，以及“报告图（纵版）与 PPT 图（16:9）分轨同源”原则。
 - 研究局限性与待核验项集中单列维护，不散落正文各节末尾。
 
@@ -45,7 +45,7 @@ awkit run report-cn render_preview -- docs/out.docx --pages 1-3,10 --dpi 150
 - **参数与单文件覆写定制**：
   - 项目级默认参数可在 `.awkit/config.json` 的 `plugins.report-cn` 中配置（`awkit run` 自动透传，CLI 显式参数优先）：支持 `polish_only` / `polish_skip`、`title` / `org` / `date`、`outdir` / `template`、`dpi` / `preview_pages`；
   - 词表与阈值优先在 `.awkit/config.json` 配置 `options.markdown`（`banned_terms` / `allowed_terms` / `extra_banned_file`）；
-  - 若需项目级微调词表或任意脚本（如 `docx_template.py`），运行 `awkit plugin show report-cn --list` 查看文件列表后，用 `awkit plugin export report-cn <rel_file>` 导出单文件至 `.awkit/plugins/report-cn/` 覆写。
+  - 若需项目级微调词表或任意脚本（如 `docx_template.py`），运行 `awkit plugin show report-cn --list` 与 `awkit plugin show report-cn <rel_file>` 查看原文后，直接写入 `.awkit/plugins/report-cn/<rel_file>` 覆写。
 
 ## 5. 逐页视觉抽检与避坑提示
 - **禁止仅凭退出码 0 判通过**：交付前须用 `render_preview` 导出逐页 PNG（大文档可用 `--pages` 抽检改动页）核查断页、公式对齐、图表压字与中文字体渲染。

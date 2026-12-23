@@ -71,8 +71,8 @@
       "base_context": "docker",
       "needs_host_fonts": true
     },
-    "workspace_seeds": {
-      "specs/specification-技术报告写作与自检规范.md": "docs/dev/技术报告写作与自检规范.md"
+    "init_files": {
+      "技术报告写作与自检规范.md": "docs/dev/技术报告写作与自检规范.md"
     }
   }
 }

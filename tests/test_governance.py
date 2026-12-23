@@ -280,6 +280,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertTrue(lint_data["ok"])
             self.assertEqual(lint_data["issues"], [])
             self.assertEqual(lint_data["warnings"], [])
+            self.assertFalse((proj / ".awkit" / "PLUGINS.md").exists())
 
     def test_protected_dirs_and_brief_human_scan_prioritization(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -389,6 +390,19 @@ class GovernanceTests(unittest.TestCase):
             lint_clean = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
             self.assertEqual(lint_clean["warnings"], [])
 
+            # .awkit/PLUGINS.md 修改或删除后均触发漂移告警，sync 后恢复归零
+            pdoc = dest / ".awkit" / "PLUGINS.md"
+            self.assertTrue(pdoc.is_file())
+            pdoc.write_text("# tampered\n", encoding="utf-8")
+            pdoc_drift = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(any("PLUGINS.md" in w for w in pdoc_drift["warnings"]), msg=pdoc_drift)
+            pdoc.unlink()
+            pdoc_miss = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertTrue(any("PLUGINS.md" in w for w in pdoc_miss["warnings"]), msg=pdoc_miss)
+            self.assertEqual(_awkit(["plugin", "sync", "--dest", str(dest)]).returncode, 0)
+            pdoc_clean = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
+            self.assertEqual(pdoc_clean["warnings"], [])
+
     def test_l1_dependency_lint_fail_closed_brief_and_verify_enhancements(self) -> None:
         import ast
 
@@ -421,7 +435,7 @@ class GovernanceTests(unittest.TestCase):
                 for alias in node.names:
                     self.assertFalse(alias.name.startswith("awkit"), f"common.py 禁止导入 awkit: {alias.name}")
 
-        l3_l4_mods = {"brief", "lint", "plugins", "plugin_scaffold", "docker_images", "creator", "cli"}
+        l3_l4_mods = {"brief", "lint", "plugins", "docker_images", "creator", "cli"}
         for l2_path in (
             "awkit/plugin_sdk.py",
             "awkit/plugin_schema.py",
@@ -437,14 +451,12 @@ class GovernanceTests(unittest.TestCase):
         for l3_path in (
             "awkit/brief.py",
             "awkit/lint.py",
-            "awkit/plugin_scaffold.py",
             "awkit/plugins.py",
             "awkit/docker_images.py",
             "awkit/creator.py",
         ):
             bad_l3 = [m for m in _imports_of(l3_path) if m.split(".")[0] == "cli"]
             self.assertEqual(bad_l3, [], f"{l3_path} 禁止反向依赖 L4 cli: {bad_l3}")
-        self.assertNotIn("plugins", [m.split(".")[0] for m in _imports_of("awkit/plugin_scaffold.py")])
         self.assertNotIn("docker_images", [m.split(".")[0] for m in _imports_of("awkit/plugins.py")])
         self.assertNotIn("plugins", [m.split(".")[0] for m in _imports_of("awkit/docker_images.py")])
 

@@ -28,13 +28,12 @@ Level 3 · 领域编排层（6 项独立小工具命令，彼此解耦）
   ├── creator.py                        # init 一次性项目派生
   ├── brief.py                          # brief 只读开工快照（README、@HUMAN 批注、Git、容器）
   ├── lint.py                           # lint 只读业务检查调度与插件隔离作用域
-  ├── plugin_scaffold.py                # 自定义插件脚手架生成器（scaffold_new_plugin）
-  ├── plugins.py                        # plugin 生命周期管理 + run 插件脚本调度
+  ├── plugins.py                        # plugin 生命周期管理（6 项子命令）+ run 插件脚本调度
   └── docker_images.py                  # docker 按需项目容器脚手架（init）与共享基础镜像注册表、拓扑构建
 
 Level 2 · 单源运行时与支撑层（禁止依赖 Level 3/4）
   ├── plugin_schema.py                  # 插件契约校验、冲突检测、混合发现与单文件覆写解析
-  ├── plugin_sync.py                    # 插件宿主同步（.docker/ 依赖、compose 区块、seeds、.env）与漂移检查
+  ├── plugin_sync.py                    # 插件能力摘要/卡片、.awkit/PLUGINS.md 生成与漂移检查、宿主同步（.docker/ 依赖、compose 区块、init_files、.env）
   ├── plugin_sdk.py                     # 供插件脚本复用的极薄 SDK（stdio、寻根、配置与 .env 读取）
   ├── wheel_builder.py                  # 纯标准库本地 awkit wheel 离线打包器
   ├── verify.py                         # 按模块/按 Git 改动路径分别执行的业务验证调度器
@@ -52,7 +51,7 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 |---|---|---|
 | **项目配置** | `.awkit/config.json` | 声明 `enabled_plugins`、可选 `verify`、`options`（`lint` 质检）与 `plugins.<id>`（`run` 工具参数），经 `validate_project_config` 校验 |
 | **混合插件解析** | 内置 `plugins/` + `.awkit/plugins/<id>/` | 本地同名相对路径自动覆写内置单文件；本地目录名须与 `id` 一致且禁止抢注未启用内置 ID |
-| **极简治理边界** | `awkit/lint_checks/check_governance.py` | 校验 `.gitignore` 密钥兜底、核心文档相对路径断链、`reference/` 只读与 `releases/` 只增不改，以及 `.docker/` 插件同步漂移；不校验排版格式、字数、日期或哈希 |
+| **极简治理边界** | `awkit/lint_checks/check_governance.py` | 校验 `.gitignore` 密钥兜底、核心文档相对路径断链、`reference/` 只读与 `releases/` 只增不改，以及 `.docker/` 与 `.awkit/PLUGINS.md` 插件同步漂移；不校验排版格式、字数、日期或哈希 |
 | **退出码契约** | 全局 CLI | `0` 成功；`1` 参数/校验/质检/运行失败（`brief` 遇 `plugin_errors` 或 `verify_error` 亦返回 `1`） |
 
 ---

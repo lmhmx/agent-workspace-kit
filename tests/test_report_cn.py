@@ -76,6 +76,7 @@ class ReportCnTests(unittest.TestCase):
             for rel in (
                 "plugin.json",
                 "SKILL.md",
+                "技术报告写作与自检规范.md",
                 "docker/Dockerfile.report",
                 "scripts/render_preview.py",
                 "scripts/docx_template.py",
@@ -87,6 +88,7 @@ class ReportCnTests(unittest.TestCase):
             ):
                 self.assertTrue((plug_root / rel).is_file(), f"缺少 report-cn 插件文件: {rel}")
 
+            self.assertFalse((plug_root / "specs").exists(), "单文件 specs/ 目录应已拍平移除")
             # 零侵入验证：AGENTS.md 不注入插件内容，由 awkit run --list 动态汇总
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn("# Part A", dest_agents)

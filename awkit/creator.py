@@ -101,7 +101,6 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         help="可选：生成 .devcontainer/devcontainer.json 并自动启用 --docker，支持 VS Code/Cursor 一键 Reopen in Container",
     )
     ap.add_argument("--git", action="store_true", help="可选：自动初始化 Git 仓库")
-    ap.add_argument("--skills", action="store_true", help="可选：同时导出 .agents/skills/ 技能存根（默认不生成）")
     ap.add_argument("--build-image", action="store_true", help="可选：自动启用 --docker 并在宿主机构建所需共享基础镜像")
     ap.add_argument("--archive-existing", action="store_true", help="目标目录已存在时自动存档原有内容，不交互询问")
     ap.add_argument("--archive-dir", default="legacy", help="已有内容存档子目录名（默认 legacy）")
@@ -186,19 +185,19 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
             print(f"[FAIL] {e}", file=sys.stderr)
         return None
 
-    seed_top_levels: set[str] = set()
+    init_file_top_levels: set[str] = set()
     for _, _, pdata, _ in selected_entries:
-        seeds_cfg = (pdata.get("contributions", {}) or {}).get("workspace_seeds") or {}
-        for dst_rel in seeds_cfg.values():
+        init_cfg = (pdata.get("contributions", {}) or {}).get("init_files") or {}
+        for dst_rel in init_cfg.values():
             parts = [p for p in Path(str(dst_rel)).parts if p not in ("", ".")]
             if parts:
-                seed_top_levels.add(parts[0])
+                init_file_top_levels.add(parts[0])
 
     reserved_archive_names = (
         {p.name for p in template_dir.iterdir()}
         | {d.split("/")[0] for d in STANDARD_DIRS}
-        | {"CLAUDE.md", "GEMINI.md", ".github", ".git", ".docker", ".devcontainer", ".agents"}
-        | seed_top_levels
+        | {"CLAUDE.md", "GEMINI.md", ".github", ".git", ".docker", ".devcontainer"}
+        | init_file_top_levels
     )
     if args.archive_dir.lower() in {n.lower() for n in reserved_archive_names}:
         print(f"[FAIL] --archive-dir {args.archive_dir!r} 与模板保留目录重名，请更换其他名称", file=sys.stderr)
@@ -568,7 +567,7 @@ def _print_post_init_guidance(
         if dep_plugins:
             host_steps.append(
                 f"  {step_idx}) 在项目独立虚拟环境中安装插件 ({', '.join(dep_plugins)}) Python 依赖："
-                "awkit plugin deps --install（或导出清单：awkit plugin deps -o requirements.txt）"
+                "awkit plugin requirements --install（或导出清单：awkit plugin requirements -o requirements.txt）"
             )
             step_idx += 1
         if container_toolchain_plugins:
@@ -648,7 +647,7 @@ def main(
         if docker_res.get("devcontainer"):
             written_devcontainer = Path(docker_res["devcontainer"])
 
-    sync_res = sync_project_plugins(ctx.dest_resolved, sync_skills=args.skills)
+    sync_res = sync_project_plugins(ctx.dest_resolved)
     if sync_res["errors"]:
         for err in sync_res["errors"]:
             print(f"[FAIL] 插件同步校验失败: {err}", file=sys.stderr)

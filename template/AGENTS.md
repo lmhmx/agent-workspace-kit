@@ -28,7 +28,7 @@
 |---|---|
 | 了解项目目标、当前进展、未来规划与当前任务 | [README.md](README.md) |
 | 查看或追加关键架构决策与长期规范 | [decisions.md](docs/dev/decisions.md) |
-| 查看或调整可选的验证命令（`verify`）、插件与质检选项 | [config.json](.awkit/config.json) |
+| 查看或调整可选的验证命令（`verify`）、插件与质检选项（启用插件后可查 `.awkit/PLUGINS.md` 或运行 `awkit plugin show <id>`） | [config.json](.awkit/config.json) |
 
 ---
 # Part B · 通用协作约定

@@ -73,7 +73,7 @@ def collect_base_images_checked(dest: Path | None = None) -> tuple[dict[str, Bas
                 return
             if str(pdata.get("id") or "") in all_builtin_ids:
                 plugin_errors[pdir.name] = [
-                    f"自定义插件 id 与内置插件重名: {pdata['id']}（内置插件单文件定制请使用 awkit plugin export，勿创建 plugin.json）"
+                    f"自定义插件 id 与内置插件重名: {pdata['id']}（内置插件单文件定制请直接写入 .awkit/plugins/<id>/<file>（可用 awkit plugin show <id> <file> 查看原文），勿创建 plugin.json）"
                 ]
                 return
         else:
@@ -710,7 +710,6 @@ def init_project_docker(
             dest_res,
             builtin_plugins_dir=common.PLUGINS_DIR,
             kit_version=common.parse_kit_version(),
-            sync_skills=False,
         )
         flat_errs = plugin_sync.flatten_sync_errors(sync_res.get("errors"))
         sync_res["errors"] = flat_errs

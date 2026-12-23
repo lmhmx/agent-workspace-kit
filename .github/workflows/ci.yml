@@ -108,10 +108,12 @@ jobs:
               subprocess.run([str(awkit), "brief", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "run", "--list", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "show", "report-cn", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "plugin", "show", "report-cn", "--summary", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "plugin", "show", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
+              assert (demo_docker / ".awkit" / "PLUGINS.md").is_file(), "missing generated .awkit/PLUGINS.md"
               subprocess.run([str(awkit), "run", "report-cn", "docx_ooxml", "--dest", str(demo_docker), "--", "--help"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "plugin", "export", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
 
-              # 默认纯本机模式：验证 plugin deps、子目录向上寻根，以及 awkit docker init 按需补装
+              # 默认纯本机模式：验证 plugin requirements、子目录向上寻根，以及 awkit docker init 按需补装
               demo_host = tmp_path / "demo_host"
               subprocess.run(
                   [str(awkit), "init", "--dest", str(demo_host), "--name", "demo_host", "--plugins", "sci-compute"],
@@ -119,7 +121,7 @@ jobs:
                   check=True,
               )
               assert not (demo_host / ".docker").exists(), "default init should not create .docker/"
-              subprocess.run([str(awkit), "plugin", "deps", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "plugin", "requirements", "--dest", str(demo_host), "--json"], cwd=tmp, check=True)
               (demo_host / "src").mkdir(exist_ok=True)
               subprocess.run([str(awkit), "brief", "--json"], cwd=demo_host / "src", check=True)
               subprocess.run([str(awkit), "lint", "--dest", str(demo_host)], cwd=tmp, check=True)

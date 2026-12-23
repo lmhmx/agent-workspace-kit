@@ -13,6 +13,7 @@ from typing import Any
 
 from .common import (
     COMPOSE_REL,
+    PLUGINS_DOC_REL,
     PROJECT_PLUGINS_REL,
     PROJECT_TASKS_REL,
     collect_git_status,
@@ -488,22 +489,11 @@ def _collect_brief_verify(root: Path, *, config: dict[str, Any] | None = None) -
         return [], str(exc)
 
 
-def _collect_optional_skills(root: Path) -> list[str]:
-    skills_dir = root / ".agents" / "skills"
-    if not skills_dir.is_dir():
-        return []
-    found: list[str] = []
-    for sub in sorted(skills_dir.iterdir()):
-        if sub.is_dir() and (sub / "SKILL.md").is_file():
-            found.append(f".agents/skills/{sub.name}/SKILL.md")
-    return found
-
-
 def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     if not dirty_paths:
         return False
     meta_files = {"README.md", "AGENTS.md", ".gitignore", ".gitattributes"}
-    meta_prefixes = (".awkit/", "docs/dev/", ".docker/", ".devcontainer/", ".agents/")
+    meta_prefixes = (".awkit/", "docs/dev/", ".docker/", ".devcontainer/")
     has_work = any(
         p not in meta_files and not p.startswith(meta_prefixes)
         for p in dirty_paths
@@ -581,7 +571,7 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
     dirty_paths = git_info.pop("dirty_paths", [])
     handoff_hint = _has_unstaged_work_without_handoff(dirty_paths)
     readme_status = _extract_readme_status(root / "README.md")
-    optional_skills = _collect_optional_skills(root)
+    plugins_doc = PLUGINS_DOC_REL if (root / PLUGINS_DOC_REL).is_file() else None
 
     err_parts: list[str] = []
     if config_error:
@@ -607,8 +597,8 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
         "config_error": config_error,
         "config_warnings": config_warnings,
         "plugins": plugins_summary,
+        "plugins_doc": plugins_doc,
         "plugin_errors": plugin_errors,
-        "skills": optional_skills,
         "tasks": tasks,
         "completed_tasks": completed_tasks,
         "git": git_info,
@@ -636,7 +626,8 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
         for item in readme_status["focus"]:
             print(f"  - {item}")
 
-    print(f"[已启用插件 ({len(plugins_summary)})]")
+    plugins_doc_note = f"｜静态索引: {plugins_doc}" if plugins_doc and plugins_summary else ""
+    print(f"[已启用插件 ({len(plugins_summary)}){plugins_doc_note}]")
     if plugins_summary:
         for p in plugins_summary:
             src_tag = f"[{p['source']}] " if p["source"] == "local" else ""
@@ -657,11 +648,6 @@ def _run_brief(root: Path, as_json: bool, *, all_human: bool = False) -> int:
         print("[可用插件工具 (awkit run <plugin> <tool>)]")
         for p in tool_plugins:
             print(f"  - {p['id']}: {', '.join(p['tools'])}")
-
-    if optional_skills:
-        print(f"[已导出本地技能存根 ({len(optional_skills)})]")
-        for sp in optional_skills:
-            print(f"  - {sp}")
 
     if human_notes:
         open_notes = [h for h in human_notes if h.get("status") != "to_be_reviewed"]

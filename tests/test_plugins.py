@@ -42,12 +42,23 @@ class PluginsTests(unittest.TestCase):
         self.assertEqual(ps.check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in builtin.items()]), [])
 
         for pid, (pdir, _pdata) in builtin.items():
-            val_res = _awkit(["plugin", "validate", str(pdir), "--json"])
-            self.assertEqual(val_res.returncode, 0, msg=val_res.stdout + val_res.stderr)
-            vdata = json.loads(val_res.stdout)
-            self.assertTrue(vdata["ok"])
-            self.assertEqual(vdata["id"], pid)
-            self.assertEqual(vdata["errors"], [])
+            data, errs = ps.validate_plugin_dir(pdir)
+            self.assertIsNotNone(data)
+            self.assertEqual(errs, [], msg=f"{pid}: {errs}")
+            self.assertEqual(data["id"], pid)
+
+        # plugin list 按领域/容器辅助分组并展示能力标签，plugin --help 分组清晰
+        plist_txt = _awkit(["plugin", "list"]).stdout
+        self.assertIn("领域能力插件:", plist_txt)
+        self.assertIn("容器与 IDE 辅助插件", plist_txt)
+        self.assertIn("4 质检", plist_txt)
+        self.assertIn("需Docker", plist_txt)
+
+        phelp_txt = _awkit(["plugin", "--help"]).stdout
+        self.assertIn("日常管理:", phelp_txt)
+        self.assertIn("环境与同步:", phelp_txt)
+        for removed in ("export", "validate", "new", "deps"):
+            self.assertEqual(_awkit(["plugin", removed]).returncode, 2)
 
     def test_plugin_contract_negative_validation_and_conflicts(self) -> None:
         _ensure_scripts_on_path()
@@ -58,8 +69,8 @@ class PluginsTests(unittest.TestCase):
             # 1) 缺 plugin.json
             empty_dir = tdir / "empty-plug"
             empty_dir.mkdir()
-            bad1 = _awkit(["plugin", "validate", str(empty_dir), "--json"])
-            self.assertEqual(bad1.returncode, 1)
+            _, errs1 = ps.validate_plugin_dir(empty_dir)
+            self.assertTrue(errs1)
 
             # 2) 非法路径穿越
             trav_dir = tdir / "trav-plug"
@@ -79,20 +90,56 @@ class PluginsTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            bad2 = _awkit(["plugin", "validate", str(trav_dir), "--json"])
-            self.assertEqual(bad2.returncode, 1)
+            _, errs2 = ps.validate_plugin_dir(trav_dir)
+            self.assertTrue(errs2)
 
-            # 3) 多插件 base_image 冲突检测
+            # 3) init_files 禁止写入 .git 与多插件目标路径冲突
+            git_init_dir = tdir / "git-init-plug"
+            git_init_dir.mkdir()
+            (git_init_dir / "SKILL.md").write_text("---\nname: git-init-plug\ndescription: x\n---\n", encoding="utf-8")
+            (git_init_dir / "a.txt").write_text("x\n", encoding="utf-8")
+            (git_init_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "git-init-plug",
+                        "name": "GitInit",
+                        "version": "1.0.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "bad init_files",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {"init_files": {"a.txt": ".git/hooks/evil"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _, errs_git = ps.validate_plugin_dir(git_init_dir)
+            self.assertTrue(any("受保护路径" in e for e in errs_git), msg=errs_git)
+
+            # 4) 多插件 base_image 与 init_files 冲突检测
             p1_dir = tdir / "p1"
             p2_dir = tdir / "p2"
             p1_dir.mkdir()
             p2_dir.mkdir()
-            p1_data = {"id": "p1", "contributions": {"docker": {"base_image": "img-a:1"}}}
-            p2_data = {"id": "p2", "contributions": {"docker": {"base_image": "img-b:1"}}}
+            p1_data = {
+                "id": "p1",
+                "contributions": {
+                    "docker": {"base_image": "img-a:1"},
+                    "init_files": {"a.md": "docs/dev/shared.md"},
+                },
+            }
+            p2_data = {
+                "id": "p2",
+                "contributions": {
+                    "docker": {"base_image": "img-b:1"},
+                    "init_files": {"b.md": "docs/dev/shared.md"},
+                },
+            }
             conflicts = ps.check_plugin_conflicts([("p1", p1_dir, p1_data), ("p2", p2_dir, p2_data)])
             self.assertTrue(any("base_image" in c for c in conflicts), msg=conflicts)
+            self.assertTrue(any("初始文件目标路径冲突" in c for c in conflicts), msg=conflicts)
 
-    def test_hybrid_plugins_enable_show_export_sync_and_remove(self) -> None:
+    def test_hybrid_plugins_enable_show_sync_and_remove(self) -> None:
         _, series = _tpl_version_and_series()
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "hybrid_proj"
@@ -105,8 +152,15 @@ class PluginsTests(unittest.TestCase):
             self.assertFalse((dest / ".awkit" / "plugins" / "report-cn").exists())
             self.assertFalse((dest / ".awkit" / "plugins" / "sci-compute").exists())
 
-            # 默认不生成 .agents/skills/
-            self.assertFalse((dest / ".agents" / "skills" / "report-cn" / "SKILL.md").exists())
+            # 自动生成 .awkit/PLUGINS.md 只读能力索引，且不再生成 .agents/skills/
+            pdoc = dest / ".awkit" / "PLUGINS.md"
+            self.assertTrue(pdoc.is_file())
+            pdoc_txt = pdoc.read_text(encoding="utf-8")
+            self.assertIn("请勿直接手动修改", pdoc_txt)
+            self.assertIn("静态替代版", pdoc_txt)
+            self.assertIn("report-cn", pdoc_txt)
+            self.assertIn("sci-compute", pdoc_txt)
+            self.assertFalse((dest / ".agents").exists())
 
             # .docker/compose.yml 与 .docker/requirements.txt 已自动合并插件依赖
             compose_txt = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
@@ -116,51 +170,77 @@ class PluginsTests(unittest.TestCase):
             self.assertIn("# KIT:PLUGINS BEGIN", req_txt)
             self.assertIn("numpy", req_txt)
 
-            # awkit plugin show / export
+            # awkit plugin show（默认能力卡片 + SKILL.md）、--summary、--json、<file> 原文
             show_res = _awkit(["plugin", "show", "report-cn", "--dest", str(dest)])
             self.assertEqual(show_res.returncode, 0, msg=show_res.stdout + show_res.stderr)
-            self.assertIn("report-cn", show_res.stdout)
+            self.assertIn("能力概览", show_res.stdout)
+            self.assertIn("docx_polish", show_res.stdout)
+            self.assertIn("---", show_res.stdout)
 
-            exp_res = _awkit(["plugin", "export", "report-cn", "checks/terms/general.json", "--dest", str(dest)])
-            self.assertEqual(exp_res.returncode, 0, msg=exp_res.stdout + exp_res.stderr)
+            show_sum = _awkit(["plugin", "show", "report-cn", "--summary", "--dest", str(dest)])
+            self.assertEqual(show_sum.returncode, 0)
+            self.assertIn("能力概览", show_sum.stdout)
+            self.assertNotIn("## 5. 逐页视觉抽检", show_sum.stdout)
+
+            show_json = json.loads(_awkit(["plugin", "show", "report-cn", "--json", "--dest", str(dest)]).stdout)
+            self.assertTrue(show_json["ok"])
+            self.assertEqual(show_json["id"], "report-cn")
+            self.assertEqual(len(show_json["tools"]), 6)
+
+            show_file = _awkit(["plugin", "show", "report-cn", "checks/terms/general.json", "--dest", str(dest)])
+            self.assertEqual(show_file.returncode, 0)
+            self.assertIn("categories", show_file.stdout)
+
+            # 直接写入单文件覆写（无需 export 子命令）
             override_fp = dest / ".awkit" / "plugins" / "report-cn" / "checks" / "terms" / "general.json"
-            self.assertTrue(override_fp.is_file())
+            override_fp.parent.mkdir(parents=True, exist_ok=True)
+            override_fp.write_text(show_file.stdout, encoding="utf-8")
             self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
 
-            # awkit plugin sync --skills 按需导出技能存根
-            sync_skills_res = _awkit(["plugin", "sync", "--dest", str(dest), "--skills"])
-            self.assertEqual(sync_skills_res.returncode, 0, msg=sync_skills_res.stdout + sync_skills_res.stderr)
-            self.assertTrue((dest / ".agents" / "skills" / "report-cn" / "SKILL.md").is_file())
+            # 已移除的 --skills 参数在 add / sync 返回退出码 2
+            self.assertEqual(_awkit(["plugin", "add", "report-cn", "--dest", str(dest), "--skills"]).returncode, 2)
+            self.assertEqual(_awkit(["plugin", "sync", "--dest", str(dest), "--skills"]).returncode, 2)
 
-            # awkit plugin remove report-cn & sci-compute 自动禁用并回退 compose 与 requirements.txt
+            # awkit plugin remove report-cn & sci-compute 自动禁用、回退 compose/requirements 并删除 PLUGINS.md
             rm_res = _awkit(["plugin", "remove", "report-cn", "--dest", str(dest)])
             self.assertEqual(rm_res.returncode, 0, msg=rm_res.stdout + rm_res.stderr)
-            self.assertFalse((dest / ".agents" / "skills" / "report-cn").exists())
+            self.assertTrue(pdoc.is_file(), "仍有 sci-compute 时 PLUGINS.md 应保留")
             after_compose = (dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
             self.assertIn(f"BASE_IMAGE: common-ai-base:{series}", after_compose)
             self.assertEqual(_awkit(["plugin", "remove", "sci-compute", "--dest", str(dest)]).returncode, 0)
+            self.assertFalse(pdoc.exists(), "卸载全部插件后应自动清理 .awkit/PLUGINS.md")
             after_req = (dest / ".docker" / "requirements.txt").read_text(encoding="utf-8")
             self.assertNotIn("numpy", after_req)
 
-    def test_third_party_dropin_and_plugin_new(self) -> None:
+    def test_third_party_dropin_plugin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "new_plug_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "new_plug_proj", "--plugins", "none"]).returncode, 0)
-            new_res = _awkit(
-                [
-                    "plugin",
-                    "new",
-                    "secret-guard",
-                    "--dest",
-                    str(dest),
-                    "--with-check",
-                    "--with-docker",
-                    "--install",
-                ]
+            pdir = dest / ".awkit" / "plugins" / "secret-guard"
+            (pdir / "checks").mkdir(parents=True, exist_ok=True)
+            (pdir / "SKILL.md").write_text("---\nname: secret-guard\ndescription: t\n---\n# secret-guard\n", encoding="utf-8")
+            (pdir / "checks" / "check_secret_guard.py").write_text(
+                'from awkit.lint_checks import LintContext\nNAME = "secret_guard"\nDESCRIPTION = "test"\ndef run(ctx: LintContext):\n    return [], []\n',
+                encoding="utf-8",
             )
-            self.assertEqual(new_res.returncode, 0, msg=new_res.stdout + new_res.stderr)
-            self.assertTrue((dest / ".awkit" / "plugins" / "secret-guard" / "plugin.json").is_file())
+            (pdir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "secret-guard",
+                        "name": "Secret Guard",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "secret guard",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {"checks": {"dir": "checks", "enable": ["secret_guard"]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
             self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "secret_guard"]).returncode, 0)
+            self.assertEqual(_awkit(["plugin", "sync", "--dest", str(dest)]).returncode, 0)
+            self.assertTrue((dest / ".awkit" / "PLUGINS.md").is_file())
 
     def test_remote_docker_and_vscode_devcontainer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,7 +261,7 @@ class PluginsTests(unittest.TestCase):
             dc_res = _awkit(["run", "--dest", str(dest), "vscode-devcontainer", "setup_devcontainer", "--", "--dry-run"])
             self.assertEqual(dc_res.returncode, 0, msg=dc_res.stdout + dc_res.stderr)
 
-    def test_plugin_deps_override_list_and_broken_plugin_resilience(self) -> None:
+    def test_plugin_requirements_override_list_and_broken_plugin_resilience(self) -> None:
         _ensure_scripts_on_path()
         from awkit import plugins as kit_plugins
 
@@ -192,30 +272,50 @@ class PluginsTests(unittest.TestCase):
             )
             self.assertEqual(init_res.returncode, 0, msg=init_res.stdout + init_res.stderr)
             self.assertFalse((dest / ".docker").exists())
-            self.assertIn("awkit plugin deps", init_res.stdout)
+            self.assertIn("awkit plugin requirements", init_res.stdout)
 
-            # 1) awkit plugin deps --json / -o requirements.txt
-            deps_json = json.loads(_awkit(["plugin", "deps", "--dest", str(dest), "--json"]).stdout)
+            # 1) awkit plugin requirements --json / -o requirements.txt
+            deps_json = json.loads(_awkit(["plugin", "requirements", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(deps_json["ok"])
             self.assertIn("numpy", " ".join(deps_json["packages"]))
 
             out_req = dest / "requirements.txt"
-            deps_out = _awkit(["plugin", "deps", "--dest", str(dest), "-o", str(out_req)])
+            deps_out = _awkit(["plugin", "requirements", "--dest", str(dest), "-o", str(out_req)])
             self.assertEqual(deps_out.returncode, 0, msg=deps_out.stdout + deps_out.stderr)
             self.assertIn("numpy", out_req.read_text(encoding="utf-8"))
 
-            # 2) awkit plugin show --list 标记 [override]
-            self.assertEqual(_awkit(["plugin", "export", "sci-compute", "requirements.txt", "--dest", str(dest)]).returncode, 0)
+            # 2) 直接写入覆写后 awkit plugin show --list 标记 [override]
+            ov_req = dest / ".awkit" / "plugins" / "sci-compute" / "requirements.txt"
+            ov_req.parent.mkdir(parents=True, exist_ok=True)
+            ov_req.write_text("numpy>=2.0\n", encoding="utf-8")
             show_list = _awkit(["plugin", "show", "sci-compute", "--list", "--dest", str(dest)])
             self.assertEqual(show_list.returncode, 0)
             self.assertIn("[override]", show_list.stdout)
 
             # 3) 安装第三方本地插件与卸载内置插件（默认保留单文件覆写，--force 才彻底删除）
-            new_local = _awkit(["plugin", "new", "local-demo", "--dest", str(dest), "--with-check", "--install"])
-            self.assertEqual(new_local.returncode, 0, msg=new_local.stdout + new_local.stderr)
+            local_dir = dest / ".awkit" / "plugins" / "local-demo"
+            (local_dir / "checks").mkdir(parents=True, exist_ok=True)
+            (local_dir / "SKILL.md").write_text("---\nname: local-demo\ndescription: t\n---\n# local-demo\n", encoding="utf-8")
+            (local_dir / "checks" / "check_local_demo.py").write_text(
+                'from awkit.lint_checks import LintContext\nNAME = "local_demo"\nDESCRIPTION = "d"\ndef run(ctx: LintContext):\n    return [], []\n',
+                encoding="utf-8",
+            )
+            (local_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "local-demo",
+                        "name": "Local Demo",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "local demo",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {"checks": {"dir": "checks", "enable": ["local_demo"]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
 
-            ov_req = dest / ".awkit" / "plugins" / "sci-compute" / "requirements.txt"
-            ov_req.write_text("numpy>=2.0\n", encoding="utf-8")
             rm1 = _awkit(["plugin", "remove", "sci-compute", "--dest", str(dest)])
             self.assertEqual(rm1.returncode, 0, msg=rm1.stdout + rm1.stderr)
             self.assertTrue(ov_req.is_file(), "默认卸载内置插件应保留用户单文件覆写")
@@ -402,27 +502,49 @@ class PluginsTests(unittest.TestCase):
             called_cmd = mock_run.call_args[0][0]
             self.assertEqual(Path(called_cmd[0]).resolve(), fake_venv_py.resolve())
 
-    def test_plugin_new_with_tool_and_requires_docker_contract(self) -> None:
+    def test_custom_tool_plugin_and_requires_docker_contract(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "tool_plug_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
 
-            new_res = _awkit(
-                [
-                    "plugin",
-                    "new",
-                    "my-helper",
-                    "--dest",
-                    str(dest),
-                    "--with-check",
-                    "--with-tool",
-                    "--install",
-                ]
-            )
-            self.assertEqual(new_res.returncode, 0, msg=new_res.stdout + new_res.stderr)
             pdir = dest / ".awkit" / "plugins" / "my-helper"
-            self.assertTrue((pdir / "scripts" / "my_helper.py").is_file())
-            self.assertEqual(_awkit(["plugin", "validate", str(pdir)]).returncode, 0)
+            (pdir / "checks").mkdir(parents=True, exist_ok=True)
+            (pdir / "scripts").mkdir(parents=True, exist_ok=True)
+            (pdir / "SKILL.md").write_text("---\nname: my-helper\ndescription: t\n---\n# my-helper\n", encoding="utf-8")
+            (pdir / "checks" / "check_my_helper.py").write_text(
+                'from awkit.lint_checks import LintContext\nNAME = "my_helper"\nDESCRIPTION = "h"\ndef run(ctx: LintContext):\n    return [], []\n',
+                encoding="utf-8",
+            )
+            (pdir / "scripts" / "my_helper.py").write_text(
+                "import json\nfrom awkit.plugin_sdk import load_plugin_config\n"
+                'print(json.dumps({"ok": True, "config": load_plugin_config()}))\n',
+                encoding="utf-8",
+            )
+            (pdir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "my-helper",
+                        "name": "My Helper",
+                        "version": "0.1.0",
+                        "requires_kit": ">=0.2.0",
+                        "description": "helper",
+                        "activation": {"when": "test", "skill": "SKILL.md"},
+                        "contributions": {
+                            "checks": {"dir": "checks", "enable": ["my_helper"]},
+                            "tools": [
+                                {
+                                    "scenario": "run helper",
+                                    "script": "scripts/my_helper.py",
+                                    "summary": "helper tool",
+                                    "usage": "awkit run my-helper my_helper",
+                                }
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
 
             cfg_p = dest / ".awkit" / "config.json"
             cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
@@ -449,10 +571,10 @@ class PluginsTests(unittest.TestCase):
             )
             (dest / "docs" / "sample.md").write_text("# 标题\n\nTEST_OVERRIDE_TERM\n", encoding="utf-8")
 
-            # 1) 仅导出 _doc_common.py 时覆写必须生效，且仍能读到内置 general.json 词表
-            self.assertEqual(_awkit(["plugin", "export", "report-cn", "checks/_doc_common.py", "--dest", str(dest)]).returncode, 0)
+            # 1) 直接写入覆写 _doc_common.py 时覆写必须生效，且仍能读到内置 general.json 词表
             ov_common = dest / ".awkit" / "plugins" / "report-cn" / "checks" / "_doc_common.py"
-            txt = ov_common.read_text(encoding="utf-8")
+            ov_common.parent.mkdir(parents=True, exist_ok=True)
+            txt = (PLUGINS_DIR / "report-cn" / "checks" / "_doc_common.py").read_text(encoding="utf-8")
             ov_common.write_text(
                 txt.replace('PROJECT_BANNED_TERMS: list[str] = []', 'PROJECT_BANNED_TERMS: list[str] = ["TEST_OVERRIDE_TERM"]'),
                 encoding="utf-8",
@@ -470,9 +592,10 @@ class PluginsTests(unittest.TestCase):
             spec.loader.exec_module(mod)
             self.assertIn("赋能", mod.load_general_terms(dest))
 
-            # 2) 清理 _doc_common.py 后仅导出 check_markdown.py 时不崩溃且能导入内置 _doc_common.py
+            # 2) 清理 _doc_common.py 后仅覆写 check_markdown.py 时不崩溃且能导入内置 _doc_common.py
             ov_common.unlink()
-            self.assertEqual(_awkit(["plugin", "export", "report-cn", "checks/check_markdown.py", "--dest", str(dest)]).returncode, 0)
+            ov_md = dest / ".awkit" / "plugins" / "report-cn" / "checks" / "check_markdown.py"
+            shutil.copy2(PLUGINS_DIR / "report-cn" / "checks" / "check_markdown.py", ov_md)
             (dest / "docs" / "clean.md").write_text("# 标题\n\n正常正文。\n", encoding="utf-8")
             self.assertEqual(_awkit(["lint", "--dest", str(dest), "--md", "docs/clean.md"]).returncode, 0)
 
@@ -486,7 +609,7 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(p_res.returncode, 0, msg=p_res.stdout + p_res.stderr)
             self.assertEqual(json.loads(p_res.stdout)[0]["status"], "untracked")
 
-    def test_d059_run_override_chain_export_guard_requires_kit_and_base_from(self) -> None:
+    def test_d059_run_override_chain_requires_kit_and_base_from(self) -> None:
         _ensure_scripts_on_path()
         from awkit import plugin_schema as ps
         from awkit import plugin_sync as psync
@@ -496,25 +619,23 @@ class PluginsTests(unittest.TestCase):
             dest = tdir / "d059_plug_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "d059_plug_proj", "--plugins", "report-cn"]).returncode, 0)
 
-            # 1) 禁止导出内置插件的 plugin.json
-            bad_exp = _awkit(["plugin", "export", "report-cn", "plugin.json", "--dest", str(dest)])
-            self.assertNotEqual(bad_exp.returncode, 0)
-            self.assertFalse((dest / ".awkit" / "plugins" / "report-cn" / "plugin.json").exists())
-
-            # 2) awkit run 单文件覆写双向验证：
-            # 2a) 仅导出主脚本 scripts/docx_template.py，仍能导入内置 docx_ooxml
-            self.assertEqual(_awkit(["plugin", "export", "report-cn", "scripts/docx_template.py", "--dest", str(dest)]).returncode, 0)
+            # 1) awkit run 单文件覆写双向验证：
+            # 1a) 仅覆写主脚本 scripts/docx_template.py，仍能导入内置 docx_ooxml
+            ov_scripts = dest / ".awkit" / "plugins" / "report-cn" / "scripts"
+            ov_scripts.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(PLUGINS_DIR / "report-cn" / "scripts" / "docx_template.py", ov_scripts / "docx_template.py")
             tpl_out = dest / ".awkit" / "tmp" / "ov_tpl.docx"
             r_main_ov = _awkit(["run", "report-cn", "docx_template", "--dest", str(dest), "--", "-o", str(tpl_out), "--json"])
             self.assertEqual(r_main_ov.returncode, 0, msg=r_main_ov.stdout + r_main_ov.stderr)
             self.assertTrue(json.loads(r_main_ov.stdout)["ok"])
             shutil.rmtree(dest / ".awkit" / "plugins" / "report-cn")
 
-            # 2b) 仅覆写辅助模块 scripts/docx_ooxml.py，运行未覆写的内置主脚本 docx_template 时覆写版本生效
-            self.assertEqual(_awkit(["plugin", "export", "report-cn", "scripts/docx_ooxml.py", "--dest", str(dest)]).returncode, 0)
-            ov_ooxml = dest / ".awkit" / "plugins" / "report-cn" / "scripts" / "docx_ooxml.py"
+            # 1b) 仅覆写辅助模块 scripts/docx_ooxml.py，运行未覆写的内置主脚本 docx_template 时覆写版本生效
+            ov_scripts.mkdir(parents=True, exist_ok=True)
+            ov_ooxml = ov_scripts / "docx_ooxml.py"
             ov_ooxml.write_text(
-                ov_ooxml.read_text(encoding="utf-8") + '\nprint("OVERRIDE_DOCX_OOXML_ACTIVE")\n',
+                (PLUGINS_DIR / "report-cn" / "scripts" / "docx_ooxml.py").read_text(encoding="utf-8")
+                + '\nprint("OVERRIDE_DOCX_OOXML_ACTIVE")\n',
                 encoding="utf-8",
             )
             tpl_out2 = dest / ".awkit" / "tmp" / "ov_tpl2.docx"
@@ -523,7 +644,7 @@ class PluginsTests(unittest.TestCase):
             self.assertIn("OVERRIDE_DOCX_OOXML_ACTIVE", r_helper_ov.stdout)
             shutil.rmtree(dest / ".awkit" / "plugins" / "report-cn")
 
-            # 3) 不满足 requires_kit 的本地插件在 brief / lint / docker list 均 fail-closed 返回 1
+            # 2) 不满足 requires_kit 的本地插件在 brief / lint / docker list 均 fail-closed 返回 1
             fut_dir = dest / ".awkit" / "plugins" / "future-plug"
             fut_dir.mkdir(parents=True, exist_ok=True)
             (fut_dir / "SKILL.md").write_text("---\nname: future-plug\ndescription: x\n---\n", encoding="utf-8")
@@ -546,7 +667,7 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(_awkit(["docker", "list", "--dest", str(dest), "--json"]).returncode, 1)
             shutil.rmtree(fut_dir)
 
-            # 4) 同插件重复工具 stem 校验失败
+            # 3) 同插件重复工具 stem 校验失败
             dup_tool_dir = tdir / "dup-tool-plug"
             (dup_tool_dir / "scripts").mkdir(parents=True, exist_ok=True)
             (dup_tool_dir / "alt").mkdir(parents=True, exist_ok=True)
@@ -573,11 +694,10 @@ class PluginsTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            val_dup = _awkit(["plugin", "validate", str(dup_tool_dir), "--json"])
-            self.assertEqual(val_dup.returncode, 1)
-            self.assertTrue(any("重复的工具名" in e for e in json.loads(val_dup.stdout)["errors"]))
+            _, dup_errs = ps.validate_plugin_dir(dup_tool_dir)
+            self.assertTrue(any("重复的工具名" in e for e in dup_errs), msg=dup_errs)
 
-            # 5) base_from 线性派生链不报冲突，且 expected_box_base_image 选中叶子镜像
+            # 4) base_from 线性派生链不报冲突，且 expected_box_base_image 选中叶子镜像
             p1_dir = tdir / "p1"
             p2_dir = tdir / "p2"
             p1_dir.mkdir()
@@ -602,7 +722,7 @@ class PluginsTests(unittest.TestCase):
             dest = Path(tmp) / "d060_plug_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "d060_plug_proj", "--docker", "--plugins", "none"]).returncode, 0)
 
-            # 1) plugin add / export / remove / new --json 成功与失败信封
+            # 1) plugin add / show / remove --json 成功与失败信封
             add_ok = json.loads(_awkit(["plugin", "add", "remote-docker", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(add_ok["ok"])
             self.assertEqual(add_ok["id"], "remote-docker")
@@ -611,18 +731,15 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(add_bad.returncode, 1)
             self.assertFalse(json.loads(add_bad.stdout)["ok"])
 
-            exp_ok = json.loads(_awkit(["plugin", "export", "remote-docker", "SKILL.md", "--dest", str(dest), "--json"]).stdout)
-            self.assertTrue(exp_ok["ok"])
-            exp_bad = _awkit(["plugin", "export", "remote-docker", "plugin.json", "--dest", str(dest), "--json"])
-            self.assertEqual(exp_bad.returncode, 1)
-            self.assertFalse(json.loads(exp_bad.stdout)["ok"])
+            show_ok = json.loads(_awkit(["plugin", "show", "remote-docker", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(show_ok["ok"])
+            show_bad = _awkit(["plugin", "show", "no-such-plugin", "--dest", str(dest), "--json"])
+            self.assertEqual(show_bad.returncode, 1)
+            self.assertFalse(json.loads(show_bad.stdout)["ok"])
 
-            new_ok = json.loads(_awkit(["plugin", "new", "json-plug", "--dest", str(dest), "--with-tool", "--install", "--json"]).stdout)
-            self.assertTrue(new_ok["ok"])
-            self.assertEqual(new_ok["plugin_id"], "json-plug")
-
-            rm_ok = json.loads(_awkit(["plugin", "remove", "json-plug", "--dest", str(dest), "--json"]).stdout)
+            rm_ok = json.loads(_awkit(["plugin", "remove", "remote-docker", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(rm_ok["ok"])
+            self.assertEqual(_awkit(["plugin", "add", "remote-docker", "--dest", str(dest)]).returncode, 0)
 
             # 2) remote_docker --dest / -o / --dry-run --json
             (dest / ".docker" / ".env").write_text(

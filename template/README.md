@@ -32,7 +32,7 @@
 - `src/`：正式源码（按需可建 `tests/` 存放测试、`data/` 与 `results/` 存放持久实验数据与计算基准结果，`reference/` 存放只读外部资料，`releases/` 存放对外定稿冻结归档）
 - `docs/`：正式文档（报告、开发文档、说明文档；`docs/dev/` 存放关键决策 `decisions.md`、长期开发规范及按需阶段任务 `tasks/`）
 - `AGENTS.md`：AI 协作规范与本项目操作约定
-- `.awkit/`：可选工具配置（`config.json` 与不入库的 `tmp/`；自定义插件或单文件覆写按需存于 `.awkit/plugins/`，不依赖 `awkit` 也可直接开发）
+- `.awkit/`：可选工具配置（`config.json` 与不入库的 `tmp/`；启用插件时自动生成只读索引 `PLUGINS.md`，自定义插件或单文件覆写按需存于 `.awkit/plugins/`，不依赖 `awkit` 也可直接开发）
 
 | 人类想写什么 / 介入什么 | 写在哪里 |
 |---|---|
