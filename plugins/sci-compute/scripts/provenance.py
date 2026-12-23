@@ -25,7 +25,11 @@ from typing import Any
 
 
 try:
-    from awkit.plugin_sdk import configure_stdio as _configure_stdio, get_project_root as _sdk_get_root
+    from awkit.plugin_sdk import (
+        configure_stdio as _configure_stdio,
+        get_project_root as _sdk_get_root,
+        load_plugin_config as _load_plugin_config,
+    )
 except ImportError:
     def _configure_stdio() -> None:
         for stream in (sys.stdout, sys.stderr):
@@ -47,6 +51,16 @@ except ImportError:
             if (cand / ".awkit").is_dir() or (cand / ".git").exists():
                 return cand
         return cur
+
+    def _load_plugin_config() -> dict[str, Any]:
+        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            return {}
 
 
 def _find_project_root(explicit: str | None = None) -> Path:
@@ -332,15 +346,7 @@ def inspect_path(
     return records
 
 
-def _load_plugin_config() -> dict[str, Any]:
-    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except json.JSONDecodeError:
-        return {}
+    _stdout_reconf = None  # plugin_sdk / fallback handles stdio
 
 
 def _cmd_stamp(args: argparse.Namespace) -> int:

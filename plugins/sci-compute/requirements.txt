@@ -1,12 +1,12 @@
 # sci-compute 插件增量 Python 依赖（由 .docker/Dockerfile 自动汇入 box 镜像）
-numpy
-scipy
-pandas
-matplotlib
-seaborn
-plotly
-sympy
-openpyxl
-ipython
-nbformat
-nbconvert
+numpy>=1.26,<3
+scipy>=1.11,<2
+pandas>=2.1,<3
+matplotlib>=3.8,<4
+seaborn>=0.13,<1
+plotly>=5.18,<7
+sympy>=1.12,<2
+openpyxl>=3.1,<4
+ipython>=8,<10
+nbformat>=5.9,<6
+nbconvert>=7,<8

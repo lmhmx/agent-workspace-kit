@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -82,17 +84,49 @@ def _cmd_plugin_add(argv: list[str]) -> int:
     ap.add_argument("--force", action="store_true", help="若插件已存在则强制覆盖重装")
     ap.add_argument("--skills", action="store_true", help="同步导出 .agents/skills/ 技能存根")
     ap.add_argument("--build-image", action="store_true", help="安装后在宿主机构建插件所需的共享基础镜像")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
 
     dest_res = resolve_default_dest(args.dest)
     try:
         pid, info = install_plugin(dest_res, args.spec, force=args.force)
-    except (ValueError, OSError) as exc:
-        print(f"[FAIL] {exc}", file=sys.stderr)
+    except (ValueError, RuntimeError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "dest": str(dest_res), "spec": args.spec, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
     sync = info["sync"]
     if args.skills:
         sync = sync_project_plugins(dest_res, sync_skills=True)
+        info["sync"] = sync
+
+    has_compose = (dest_res / COMPOSE_REL).is_file()
+    affects_docker = bool(sync.get("compose_updated") or sync.get("deps_updated") or args.build_image)
+    if args.json:
+        if has_compose and affects_docker and args.build_image:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_img = docker_images.cmd_build_image(dest=dest_res, targets=[])
+            if rc_img != 0:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "dest": str(dest_res),
+                            "id": pid,
+                            "error": f"基础镜像构建失败 (exit={rc_img})",
+                            "build_log": buf.getvalue(),
+                            **info,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                return rc_img
+        print(json.dumps({"ok": True, "dest": str(dest_res), "id": pid, **info}, ensure_ascii=False, indent=2))
+        return 0
+
     if info["source"] == "builtin":
         print(f"[OK] 已启用内置插件 `{pid}` (v{info['version']}) -> .awkit/config.json (enabled_plugins)")
     else:
@@ -108,8 +142,6 @@ def _cmd_plugin_add(argv: list[str]) -> int:
     if sync.get("docker_env_updated"):
         print(f"  - 已同步本机环境配置: {DOCKER_ENV_REL}")
 
-    has_compose = (dest_res / COMPOSE_REL).is_file()
-    affects_docker = bool(sync.get("compose_updated") or sync.get("deps_updated") or args.build_image)
     if has_compose and affects_docker:
         if args.build_image:
             rc_img = docker_images.cmd_build_image(dest=dest_res, targets=[])
@@ -146,14 +178,22 @@ def _cmd_plugin_remove(argv: list[str]) -> int:
     ap.add_argument("plugin_id", help="待卸载的插件 ID")
     ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--force", action="store_true", help="即使插件目录存在本地改动也强制卸载")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
 
     dest_res = resolve_default_dest(args.dest)
     try:
         res = remove_plugin(dest_res, args.plugin_id, force=args.force)
-    except (ValueError, OSError) as exc:
-        print(f"[FAIL] {exc}", file=sys.stderr)
+    except (ValueError, RuntimeError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "dest": str(dest_res), "plugin_id": args.plugin_id, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
+
+    if args.json:
+        print(json.dumps({"ok": True, "dest": str(dest_res), **res}, ensure_ascii=False, indent=2))
+        return 0
 
     sync = res["sync"]
     print(f"[OK] 已卸载/禁用插件 `{res['removed']}`")
@@ -189,6 +229,7 @@ def _cmd_plugin_new(argv: list[str]) -> int:
     ap.add_argument("--with-tool", action="store_true", help="生成示例 CLI 工具脚本 scripts/<id>.py")
     ap.add_argument("--with-docker", action="store_true", help="生成容器增量 Python 依赖文件 requirements.txt")
     ap.add_argument("--install", action="store_true", help="直接生成到 <dest>/.awkit/plugins/<id>/ 并在派生项目中同步宿主配置")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
 
     eff_dest = resolve_default_dest(args.dest) if args.install else (args.dest or Path(".")).resolve()
@@ -202,9 +243,16 @@ def _cmd_plugin_new(argv: list[str]) -> int:
             with_docker=args.with_docker,
             install=args.install,
         )
-    except (ValueError, OSError) as exc:
-        print(f"[FAIL] {exc}", file=sys.stderr)
+    except (ValueError, RuntimeError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "dest": str(eff_dest), "plugin_id": args.plugin_id, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
+
+    if args.json:
+        print(json.dumps({"ok": True, **res}, ensure_ascii=False, indent=2))
+        return 0
 
     print(f"[OK] 已生成插件骨架 `{res.get('plugin_id', res.get('id', ''))}` -> {res.get('plugin_dir', res.get('path', ''))}")
     print(f"  - 文件: {', '.join(res['files'])}")
@@ -315,13 +363,20 @@ def _cmd_plugin_export(argv: list[str]) -> int:
     ap.add_argument("file", help="插件内相对路径（如 checks/terms/general.json）")
     ap.add_argument("--dest", default=None, type=Path, help="目标派生项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--force", action="store_true", help="若目标覆盖文件已存在则强制覆盖")
+    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
     dest = resolve_default_dest(args.dest)
     try:
         out_path = export_plugin_file(dest, args.plugin_id, args.file, force=args.force)
     except (FileNotFoundError, FileExistsError, ValueError, OSError) as exc:
-        print(f"[FAIL] {exc}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"ok": False, "dest": str(dest), "plugin_id": args.plugin_id, "file": args.file, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
+    if args.json:
+        print(json.dumps({"ok": True, "dest": str(dest), "plugin_id": args.plugin_id, "file": args.file, "out": str(out_path)}, ensure_ascii=False, indent=2))
+        return 0
     print(f"[OK] 已导出至 {out_path}")
     return 0
 
@@ -616,6 +671,7 @@ def _cmd_docker(argv: list[str]) -> int:
         iap.add_argument("--devcontainer", action="store_true", help="同时生成 .devcontainer/devcontainer.json")
         iap.add_argument("--force", action="store_true", help="覆盖已有 .docker/ 编排文件（保留 .docker/.env 已有配置）")
         iap.add_argument("--build-image", action="store_true", help="生成后在宿主机构建所需共享基础镜像")
+        iap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
         iargs = iap.parse_args(rest)
         return docker_images.cmd_init_docker(
             dest=resolve_default_dest(iargs.dest),
@@ -624,6 +680,7 @@ def _cmd_docker(argv: list[str]) -> int:
             devcontainer=iargs.devcontainer,
             force=iargs.force,
             build_image=iargs.build_image,
+            as_json=iargs.json,
         )
     if subcmd == "build":
         bap = argparse.ArgumentParser(prog="awkit docker build", description="在宿主机构建共享基础镜像")

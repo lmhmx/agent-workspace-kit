@@ -68,39 +68,44 @@ def _run_parallel(jobs: int, remaining_args: list[str]) -> int:
         print("Ran 0 tests in 0.000s\n\nOK")
         return 0
 
-    def _exec_one(tid: str) -> tuple[str, int, float, str]:
+    worker_count = min(max(1, jobs), len(test_ids))
+    shards: list[list[str]] = [[] for _ in range(worker_count)]
+    for idx, tid in enumerate(test_ids):
+        shards[idx % worker_count].append(tid)
+
+    def _exec_shard(shard_idx: int, shard_tids: list[str]) -> tuple[int, int, int, float, str]:
         t0 = time.perf_counter()
-        qual = tid if tid.startswith("tests.") else f"tests.{tid}"
+        quals = [tid if tid.startswith("tests.") else f"tests.{tid}" for tid in shard_tids]
         res = subprocess.run(
-            [sys.executable, "-m", "unittest", qual],
+            [sys.executable, "-m", "unittest", "-v", *quals],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
         )
-        return tid, res.returncode, time.perf_counter() - t0, (res.stdout + res.stderr)
+        return shard_idx, len(shard_tids), res.returncode, time.perf_counter() - t0, (res.stdout + res.stderr)
 
     t_start = time.perf_counter()
-    failures: list[tuple[str, str]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        futs = {pool.submit(_exec_one, tid): tid for tid in test_ids}
+    failures: list[tuple[int, str]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futs = {pool.submit(_exec_shard, idx, shard): idx for idx, shard in enumerate(shards)}
         for fut in concurrent.futures.as_completed(futs):
-            tid, rc, dt, out = fut.result()
+            shard_idx, cnt, rc, dt, out = fut.result()
             status = "ok" if rc == 0 else "FAIL"
-            print(f"{tid} ... {status} ({dt:.2f}s)", file=sys.stderr, flush=True)
+            print(f"shard-{shard_idx + 1}/{worker_count} ({cnt} tests) ... {status} ({dt:.2f}s)", file=sys.stderr, flush=True)
             if rc != 0:
-                failures.append((tid, out))
+                failures.append((shard_idx + 1, out))
 
     elapsed = time.perf_counter() - t_start
-    for tid, out in failures:
+    for shard_no, out in sorted(failures):
         print("=" * 70, file=sys.stderr)
-        print(f"FAIL: {tid}", file=sys.stderr)
+        print(f"FAIL: shard-{shard_no}", file=sys.stderr)
         print(out, file=sys.stderr)
     print("-" * 70, file=sys.stderr)
-    print(f"Ran {len(test_ids)} tests in {elapsed:.3f}s (jobs={jobs})\n", file=sys.stderr)
+    print(f"Ran {len(test_ids)} tests across {worker_count} shards in {elapsed:.3f}s (jobs={jobs})\n", file=sys.stderr)
     if failures:
-        print(f"FAILED (failures={len(failures)})", file=sys.stderr)
+        print(f"FAILED (failed_shards={len(failures)})", file=sys.stderr)
         return 1
     print("OK", file=sys.stderr)
     return 0

@@ -1,8 +1,8 @@
 # Docker Image: common-ai-base:1
 # 镜像大版本与模板版本号解耦；常规增补/维护在 :1 上原地重建，仅底层 Python/OS 破坏性换代时递增镜像大版本号（如 :2）。
 
-requests
-PyYAML
-pydantic
-tqdm
-pytest
+requests>=2.31,<3
+PyYAML>=6,<7
+pydantic>=2,<3
+tqdm>=4.66,<5
+pytest>=8,<10

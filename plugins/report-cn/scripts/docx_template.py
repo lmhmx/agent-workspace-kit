@@ -692,25 +692,39 @@ def generate_style_template(
     return out_path
 
 
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+try:
+    from awkit.plugin_sdk import (
+        configure_stdio as _configure_stdio,
+        load_plugin_config as _load_plugin_config,
+        resolve_option as _resolve_option,
+    )
+except ImportError:
+    def _configure_stdio() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                try:
+                    reconf(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
 
+    def _load_plugin_config() -> dict[str, object]:
+        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            return {}
 
-def _load_plugin_config() -> dict[str, object]:
-    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except json.JSONDecodeError:
-        return {}
+    def _resolve_option(cli_value, config: dict, *keys: str, default=None):
+        if cli_value is not None:
+            return cli_value
+        for key in keys:
+            if key in config and config[key] is not None:
+                return config[key]
+        return default
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -725,9 +739,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     pcfg = _load_plugin_config()
-    eff_title = args.title if args.title is not None else str(pcfg.get("title") or "技术研究报告标题示例")
-    eff_org = args.org if args.org is not None else str(pcfg.get("org") or "研发单位名称示例")
-    eff_date = args.date if args.date is not None else str(pcfg.get("date") or "二零二六年十二月")
+    eff_title = str(_resolve_option(args.title, pcfg, "title", default="技术研究报告标题示例") or "技术研究报告标题示例")
+    eff_org = str(_resolve_option(args.org, pcfg, "org", default="研发单位名称示例") or "研发单位名称示例")
+    eff_date = str(_resolve_option(args.date, pcfg, "date", default="二零二六年十二月") or "二零二六年十二月")
 
     out_path = args.out if args.out is not None else (_resolve_project_root() / DEFAULT_OUT)
     if out_path.exists() and not args.overwrite:

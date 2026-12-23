@@ -590,6 +590,58 @@ class PluginsTests(unittest.TestCase):
                 "img-p2:1",
             )
 
+    def test_d060_sdk_resolve_option_remote_docker_and_plugin_json_envelopes(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import plugin_sdk
+
+        self.assertEqual(plugin_sdk.resolve_option("cli", {"k": "cfg"}, "k", default="def"), "cli")
+        self.assertEqual(plugin_sdk.resolve_option(None, {"k": "cfg"}, "missing", "k", default="def"), "cfg")
+        self.assertEqual(plugin_sdk.resolve_option(None, {}, "k", default="def"), "def")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "d060_plug_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "d060_plug_proj", "--docker", "--plugins", "none"]).returncode, 0)
+
+            # 1) plugin add / export / remove / new --json 成功与失败信封
+            add_ok = json.loads(_awkit(["plugin", "add", "remote-docker", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(add_ok["ok"])
+            self.assertEqual(add_ok["id"], "remote-docker")
+
+            add_bad = _awkit(["plugin", "add", "no-such-plugin", "--dest", str(dest), "--json"])
+            self.assertEqual(add_bad.returncode, 1)
+            self.assertFalse(json.loads(add_bad.stdout)["ok"])
+
+            exp_ok = json.loads(_awkit(["plugin", "export", "remote-docker", "SKILL.md", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(exp_ok["ok"])
+            exp_bad = _awkit(["plugin", "export", "remote-docker", "plugin.json", "--dest", str(dest), "--json"])
+            self.assertEqual(exp_bad.returncode, 1)
+            self.assertFalse(json.loads(exp_bad.stdout)["ok"])
+
+            new_ok = json.loads(_awkit(["plugin", "new", "json-plug", "--dest", str(dest), "--with-tool", "--install", "--json"]).stdout)
+            self.assertTrue(new_ok["ok"])
+            self.assertEqual(new_ok["plugin_id"], "json-plug")
+
+            rm_ok = json.loads(_awkit(["plugin", "remove", "json-plug", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(rm_ok["ok"])
+
+            # 2) remote_docker --dest / -o / --dry-run --json
+            (dest / ".docker" / ".env").write_text(
+                "DOCKER_TARGET=remote-ssh\nREMOTE_SSH_HOST=gpu-box\nREMOTE_PROJECT_DIR=/data/proj\n",
+                encoding="utf-8",
+            )
+            rd_st = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(dest), "--", "status", "--dest", str(dest), "--dry-run", "--json"])
+            self.assertEqual(rd_st.returncode, 0, msg=rd_st.stdout + rd_st.stderr)
+            st_j = json.loads(rd_st.stdout)
+            self.assertTrue(st_j["ok"])
+            self.assertTrue(st_j["dry_run"])
+            self.assertEqual(st_j["subcmd"], "status")
+
+            rd_fetch = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(dest), "--", "fetch", "docs/fig.png", "-o", "preview/fig.png", "--dest", str(dest), "--dry-run", "--json"])
+            self.assertEqual(rd_fetch.returncode, 0, msg=rd_fetch.stdout + rd_fetch.stderr)
+            ft_j = json.loads(rd_fetch.stdout)
+            self.assertTrue(ft_j["ok"])
+            self.assertIn("preview", ft_j["local_dst"])
+
 
 if __name__ == "__main__":
     unittest.main()

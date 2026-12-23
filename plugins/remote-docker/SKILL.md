@@ -51,7 +51,7 @@ docker compose -f .docker/compose.yml exec box python src/train.py
    REMOTE_PROJECT_DIR=/data/projects/my_proj
    REMOTE_COMPOSE_FILE=.docker/compose.yml
    ```
-3. 通过 `awkit run remote-docker remote_docker` 原位操作远程容器（全子命令支持 `--dry-run` 预演）：
+3. 通过 `awkit run remote-docker remote_docker` 原位操作远程容器（全子命令支持 `--dest`/`--root`、`--dry-run` 与 `--json`，`fetch` 支持 `-o/--out`）：
    ```bash
    # 查看远程目录与容器状态
    awkit run remote-docker remote_docker -- status

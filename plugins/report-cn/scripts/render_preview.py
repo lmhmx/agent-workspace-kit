@@ -128,25 +128,30 @@ def render_to_pngs(
     return pngs
 
 
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+try:
+    from awkit.plugin_sdk import (
+        configure_stdio as _configure_stdio,
+        load_plugin_config as _load_plugin_config,
+    )
+except ImportError:
+    def _configure_stdio() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                try:
+                    reconf(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
 
-
-def _load_plugin_config() -> dict[str, object]:
-    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except json.JSONDecodeError:
-        return {}
+    def _load_plugin_config() -> dict[str, object]:
+        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            return {}
 
 
 def main(argv: list[str] | None = None) -> int:

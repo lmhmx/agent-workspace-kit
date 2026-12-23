@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shlex
@@ -210,14 +211,38 @@ def _format_cmd_display(argv: list[str]) -> str:
     return " ".join(shlex.quote(arg) for arg in argv)
 
 
+def _emit_json(payload: dict[str, Any]) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
 def _execute_remote(
     cfg: RemoteConfig,
     remote_cmd: str,
     dry_run: bool,
     extra_hints: list[str] | None = None,
+    *,
+    subcmd: str = "",
+    as_json: bool = False,
+    warnings: list[str] | None = None,
 ) -> int:
     ssh_argv = _build_ssh_argv(cfg, remote_cmd)
     if dry_run:
+        if as_json:
+            _emit_json(
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "subcmd": subcmd,
+                    "target": cfg.target,
+                    "host": cfg.host,
+                    "project_dir": cfg.project_dir,
+                    "compose_file": cfg.compose_file,
+                    "argv": ssh_argv,
+                    "remote_cmd": remote_cmd,
+                    "warnings": warnings or [],
+                }
+            )
+            return 0
         print(
             f"[DRY-RUN] 配置: target={cfg.target} host={cfg.host} "
             f"dir={cfg.project_dir} compose={cfg.compose_file}"
@@ -229,8 +254,29 @@ def _execute_remote(
         return 0
 
     if not shutil.which("ssh"):
-        print("[FAIL] 本机未找到 ssh 客户端，请先安装 OpenSSH 后再执行远程操作。", file=sys.stderr)
+        msg = "本机未找到 ssh 客户端，请先安装 OpenSSH 后再执行远程操作。"
+        if as_json:
+            _emit_json({"ok": False, "dry_run": False, "subcmd": subcmd, "error": msg, "warnings": warnings or []})
+        else:
+            print(f"[FAIL] {msg}", file=sys.stderr)
         return 1
+
+    if as_json:
+        res = subprocess.run(ssh_argv, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        payload: dict[str, Any] = {
+            "ok": res.returncode == 0,
+            "dry_run": False,
+            "subcmd": subcmd,
+            "returncode": int(res.returncode),
+            "argv": ssh_argv,
+            "stdout": res.stdout or "",
+            "stderr": res.stderr or "",
+            "warnings": warnings or [],
+        }
+        if res.returncode != 0:
+            payload["error"] = (res.stderr or res.stdout or f"ssh exited with {res.returncode}").strip()
+        _emit_json(payload)
+        return int(res.returncode)
 
     res = subprocess.run(ssh_argv, check=False)
     if res.returncode == 0:
@@ -239,33 +285,66 @@ def _execute_remote(
     return int(res.returncode)
 
 
-def _require_config(args: argparse.Namespace) -> RemoteConfig | None:
+def _require_config(args: argparse.Namespace) -> tuple[RemoteConfig | None, list[str]]:
     root = _resolve_root(args.root)
     cfg, errors, warnings = load_remote_config(root)
-    for w in warnings:
-        print(f"[WARN] {w}", file=sys.stderr)
+    as_json = bool(getattr(args, "json", False))
+    if not as_json:
+        for w in warnings:
+            print(f"[WARN] {w}", file=sys.stderr)
     if errors or cfg is None:
-        for err in errors:
-            print(f"[FAIL] {err}", file=sys.stderr)
-        return None
-    return cfg
+        if as_json:
+            _emit_json(
+                {
+                    "ok": False,
+                    "subcmd": getattr(args, "subcmd", ""),
+                    "error": "; ".join(errors) or "远程配置无效",
+                    "errors": errors,
+                    "warnings": warnings,
+                }
+            )
+        else:
+            for err in errors:
+                print(f"[FAIL] {err}", file=sys.stderr)
+        return None, warnings
+    return cfg, warnings
 
 
-def _validate_service(service: str) -> str | None:
+def _fail_msg(args: argparse.Namespace, msg: str, warnings: list[str] | None = None) -> int:
+    if getattr(args, "json", False):
+        _emit_json(
+            {
+                "ok": False,
+                "subcmd": getattr(args, "subcmd", ""),
+                "error": msg,
+                "warnings": warnings or [],
+            }
+        )
+    else:
+        print(f"[FAIL] {msg}", file=sys.stderr)
+    return 1
+
+
+def _validate_service(service: str, args: argparse.Namespace | None = None, warnings: list[str] | None = None) -> str | None:
     svc = service.strip()
     if not SERVICE_NAME_RE.match(svc):
-        print(f"[FAIL] 非法服务名 {service!r}（仅允许字母/数字/_/./-）", file=sys.stderr)
+        msg = f"非法服务名 {service!r}（仅允许字母/数字/_/./-）"
+        if args is not None and getattr(args, "json", False):
+            _emit_json({"ok": False, "subcmd": getattr(args, "subcmd", ""), "error": msg, "warnings": warnings or []})
+        else:
+            print(f"[FAIL] {msg}", file=sys.stderr)
         return None
     return svc
 
 
-def _validate_job_name(raw_name: str) -> str | None:
+def _validate_job_name(raw_name: str, args: argparse.Namespace | None = None, warnings: list[str] | None = None) -> str | None:
     job = raw_name.strip()
     if not JOB_NAME_RE.match(job):
-        print(
-            f"[FAIL] 非法任务名 {raw_name!r}（须匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{{0,47}}$）",
-            file=sys.stderr,
-        )
+        msg = f"非法任务名 {raw_name!r}（须匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{{0,47}}$）"
+        if args is not None and getattr(args, "json", False):
+            _emit_json({"ok": False, "subcmd": getattr(args, "subcmd", ""), "error": msg, "warnings": warnings or []})
+        else:
+            print(f"[FAIL] {msg}", file=sys.stderr)
         return None
     return job
 
@@ -290,7 +369,7 @@ def _validate_safe_remote_file_rel(raw: str) -> tuple[str | None, str | None]:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
     q_dir = shlex.quote(cfg.project_dir)
@@ -300,59 +379,56 @@ def _cmd_status(args: argparse.Namespace) -> int:
         f"test -d {q_dir} || {{ echo {missing_msg} >&2; exit 1; }}; "
         f"cd {q_dir} && docker compose -f {q_compose} ps"
     )
-    if not args.dry_run:
+    if not args.dry_run and not args.json:
         print(f"[INFO] 远程配置: host={cfg.host} dir={cfg.project_dir} compose={cfg.compose_file}")
-    return _execute_remote(cfg, remote_cmd, args.dry_run)
+    return _execute_remote(cfg, remote_cmd, args.dry_run, subcmd="status", as_json=args.json, warnings=warnings)
 
 
 def _cmd_compose(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
     compose_args = _strip_leading_dashdash(list(args.compose_args))
     if not compose_args:
-        print("[FAIL] compose 子命令缺少参数（示例: compose -- up -d 或 compose ps）", file=sys.stderr)
-        return 1
+        return _fail_msg(args, "compose 子命令缺少参数（示例: compose -- up -d 或 compose ps）", warnings)
     q_dir = shlex.quote(cfg.project_dir)
     q_compose = shlex.quote(cfg.compose_file)
     q_args = " ".join(shlex.quote(a) for a in compose_args)
     remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} {q_args}"
-    return _execute_remote(cfg, remote_cmd, args.dry_run)
+    return _execute_remote(cfg, remote_cmd, args.dry_run, subcmd="compose", as_json=args.json, warnings=warnings)
 
 
 def _cmd_exec(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
-    service = _validate_service(args.service)
+    service = _validate_service(args.service, args, warnings)
     if service is None:
         return 1
     cmd_args = _strip_leading_dashdash(list(args.cmd_args))
     if not cmd_args:
-        print("[FAIL] exec 子命令缺少容器内执行命令（示例: exec -- python src/eval.py）", file=sys.stderr)
-        return 1
+        return _fail_msg(args, "exec 子命令缺少容器内执行命令（示例: exec -- python src/eval.py）", warnings)
     q_dir = shlex.quote(cfg.project_dir)
     q_compose = shlex.quote(cfg.compose_file)
     q_service = shlex.quote(service)
     q_cmd = " ".join(shlex.quote(a) for a in cmd_args)
     remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} {q_cmd}"
-    return _execute_remote(cfg, remote_cmd, args.dry_run)
+    return _execute_remote(cfg, remote_cmd, args.dry_run, subcmd="exec", as_json=args.json, warnings=warnings)
 
 
 def _cmd_run_bg(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
-    job = _validate_job_name(args.name)
+    job = _validate_job_name(args.name, args, warnings)
     if job is None:
         return 1
-    service = _validate_service(args.service)
+    service = _validate_service(args.service, args, warnings)
     if service is None:
         return 1
     cmd_args = _strip_leading_dashdash(list(args.cmd_args))
     if not cmd_args:
-        print("[FAIL] run-bg 子命令缺少容器内执行命令（示例: run-bg --name train1 -- python src/train.py）", file=sys.stderr)
-        return 1
+        return _fail_msg(args, "run-bg 子命令缺少容器内执行命令（示例: run-bg --name train1 -- python src/train.py）", warnings)
 
     job_dir = "/workspace/.awkit/tmp/remote-jobs"
     log_path = f"{job_dir}/{job}.log"
@@ -382,14 +458,14 @@ def _cmd_run_bg(args: argparse.Namespace) -> int:
         f"[INFO] 查看日志命令: awkit run remote-docker remote_docker -- logs --job {job}",
         f"[INFO] 终止任务命令: awkit run remote-docker remote_docker -- kill --name {job}",
     ]
-    return _execute_remote(cfg, remote_cmd, args.dry_run, extra_hints=hints)
+    return _execute_remote(cfg, remote_cmd, args.dry_run, extra_hints=hints, subcmd="run-bg", as_json=args.json, warnings=warnings)
 
 
 def _cmd_ps(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
-    service = _validate_service(args.service)
+    service = _validate_service(args.service, args, warnings)
     if service is None:
         return 1
     inner_sh = (
@@ -417,23 +493,22 @@ def _cmd_ps(args: argparse.Namespace) -> int:
     q_compose = shlex.quote(cfg.compose_file)
     q_service = shlex.quote(service)
     remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} sh -c {shlex.quote(inner_sh)}"
-    return _execute_remote(cfg, remote_cmd, args.dry_run)
+    return _execute_remote(cfg, remote_cmd, args.dry_run, subcmd="ps", as_json=args.json, warnings=warnings)
 
 
 def _cmd_kill(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
-    job = _validate_job_name(args.name)
+    job = _validate_job_name(args.name, args, warnings)
     if job is None:
         return 1
-    service = _validate_service(args.service)
+    service = _validate_service(args.service, args, warnings)
     if service is None:
         return 1
     sig = args.signal.strip().upper()
     if sig not in ALLOWED_SIGNALS:
-        print(f"[FAIL] 不支持的信号 {args.signal!r}（仅允许 {ALLOWED_SIGNALS}）", file=sys.stderr)
-        return 1
+        return _fail_msg(args, f"不支持的信号 {args.signal!r}（仅允许 {ALLOWED_SIGNALS}）", warnings)
 
     pid_path = f"/workspace/.awkit/tmp/remote-jobs/{job}.pid"
     inner_sh = (
@@ -451,54 +526,50 @@ def _cmd_kill(args: argparse.Namespace) -> int:
     q_compose = shlex.quote(cfg.compose_file)
     q_service = shlex.quote(service)
     remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} exec -T {q_service} sh -c {shlex.quote(inner_sh)}"
-    return _execute_remote(cfg, remote_cmd, args.dry_run)
+    return _execute_remote(cfg, remote_cmd, args.dry_run, subcmd="kill", as_json=args.json, warnings=warnings)
 
 
 def _cmd_logs(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
     if args.tail <= 0:
-        print(f"[FAIL] --tail 必须为正整数: {args.tail}", file=sys.stderr)
-        return 1
+        return _fail_msg(args, f"--tail 必须为正整数: {args.tail}", warnings)
 
     q_dir = shlex.quote(cfg.project_dir)
     if args.job:
-        job = _validate_job_name(args.job)
+        job = _validate_job_name(args.job, args, warnings)
         if job is None:
             return 1
         rel_log = f".awkit/tmp/remote-jobs/{job}.log"
         remote_cmd = f"cd {q_dir} && tail -n {args.tail} {shlex.quote(rel_log)}"
     else:
-        service = _validate_service(args.service)
+        service = _validate_service(args.service, args, warnings)
         if service is None:
             return 1
         q_compose = shlex.quote(cfg.compose_file)
         q_service = shlex.quote(service)
         remote_cmd = f"cd {q_dir} && docker compose -f {q_compose} logs --tail {args.tail} {q_service}"
-    return _execute_remote(cfg, remote_cmd, args.dry_run)
+    return _execute_remote(cfg, remote_cmd, args.dry_run, subcmd="logs", as_json=args.json, warnings=warnings)
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:
-    cfg = _require_config(args)
+    cfg, warnings = _require_config(args)
     if cfg is None:
         return 1
     norm_rel, err = _validate_safe_remote_file_rel(args.remote_path)
     if err or not norm_rel:
-        print(f"[FAIL] {err}", file=sys.stderr)
-        return 1
+        return _fail_msg(args, err or "非法远程路径", warnings)
 
     root = _resolve_root(args.root)
     awkit_tmp_root = (root / ".awkit" / "tmp").resolve()
     if args.out:
         out_clean = args.out.strip().replace("\\", "/")
         if not out_clean or out_clean.startswith("/") or re.match(r"^[A-Za-z]:", out_clean) or ".." in out_clean.split("/"):
-            print(f"[FAIL] --out 必须为 .awkit/tmp/ 内的安全相对路径: {args.out!r}", file=sys.stderr)
-            return 1
+            return _fail_msg(args, f"--out 必须为 .awkit/tmp/ 内的安全相对路径: {args.out!r}", warnings)
         out_rel = out_clean.removeprefix(".awkit/tmp/").lstrip("/")
         if not out_rel or out_rel.endswith("/"):
-            print(f"[FAIL] --out 必须指向具体目标文件名: {args.out!r}", file=sys.stderr)
-            return 1
+            return _fail_msg(args, f"--out 必须指向具体目标文件名: {args.out!r}", warnings)
         local_dst = (awkit_tmp_root / Path(*out_rel.split("/"))).resolve()
     else:
         local_dst = (awkit_tmp_root / "remote-fetch" / Path(*norm_rel.split("/"))).resolve()
@@ -506,13 +577,27 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     try:
         local_dst.relative_to(awkit_tmp_root)
     except ValueError:
-        print(f"[FAIL] 本地落盘目标越界出 .awkit/tmp/ 目录: {local_dst}", file=sys.stderr)
-        return 1
+        return _fail_msg(args, f"本地落盘目标越界出 .awkit/tmp/ 目录: {local_dst}", warnings)
 
     remote_full = f"{cfg.project_dir.rstrip('/')}/{norm_rel}"
     scp_opts = _translate_ssh_opts_for_scp(cfg.ssh_opts)
     scp_argv = ["scp", *scp_opts, "--", f"{cfg.host}:{remote_full}", str(local_dst)]
     if args.dry_run:
+        if args.json:
+            _emit_json(
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "subcmd": "fetch",
+                    "target": cfg.target,
+                    "host": cfg.host,
+                    "remote": remote_full,
+                    "local_dst": str(local_dst),
+                    "argv": scp_argv,
+                    "warnings": warnings,
+                }
+            )
+            return 0
         print(
             f"[DRY-RUN] 配置: target={cfg.target} host={cfg.host} "
             f"remote={remote_full} -> local={local_dst}"
@@ -521,10 +606,28 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
         return 0
 
     if not shutil.which("scp"):
-        print("[FAIL] 本机未找到 scp 客户端，请先安装 OpenSSH 后再拉取预览文件。", file=sys.stderr)
-        return 1
+        return _fail_msg(args, "本机未找到 scp 客户端，请先安装 OpenSSH 后再拉取预览文件。", warnings)
 
     local_dst.parent.mkdir(parents=True, exist_ok=True)
+    if args.json:
+        res = subprocess.run(scp_argv, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        payload: dict[str, Any] = {
+            "ok": res.returncode == 0,
+            "dry_run": False,
+            "subcmd": "fetch",
+            "returncode": int(res.returncode),
+            "remote": remote_full,
+            "local_dst": str(local_dst),
+            "argv": scp_argv,
+            "stdout": res.stdout or "",
+            "stderr": res.stderr or "",
+            "warnings": warnings,
+        }
+        if res.returncode != 0:
+            payload["error"] = (res.stderr or res.stdout or f"scp exited with {res.returncode}").strip()
+        _emit_json(payload)
+        return int(res.returncode)
+
     res = subprocess.run(scp_argv, check=False)
     if res.returncode == 0:
         print(f"[OK] 已单向拉取远程文件至本地临时目录: {local_dst}")
@@ -534,7 +637,9 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
+        "--dest",
         "--root",
+        dest="root",
         type=Path,
         default=None,
         help="项目根目录（默认按 .awkit/plugins/<id>/scripts/ 或当前工作目录推断）",
@@ -542,58 +647,66 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="subcmd", required=True)
 
     p_status = sub.add_parser("status", help="检查远程项目目录存在性与 docker compose ps 状态")
-    p_status.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_status.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_status.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_status.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_status.set_defaults(func=_cmd_status)
 
     p_compose = sub.add_parser("compose", help="在远程项目目录原位执行 docker compose -f <file> <args...>")
-    p_compose.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_compose.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_compose.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_compose.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_compose.add_argument("compose_args", nargs=argparse.REMAINDER, help="传给远程 docker compose 的参数（建议用 -- 分隔）")
     p_compose.set_defaults(func=_cmd_compose)
 
     p_exec = sub.add_parser("exec", help="在远程容器内同步执行命令（docker compose exec -T）")
-    p_exec.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_exec.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_exec.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
     p_exec.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_exec.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_exec.add_argument("cmd_args", nargs=argparse.REMAINDER, help="容器内执行命令及参数（建议用 -- 分隔）")
     p_exec.set_defaults(func=_cmd_exec)
 
     p_bg = sub.add_parser("run-bg", help="在远程容器内启动断线不中断的后台任务（落盘 .awkit/tmp/remote-jobs/<job>.{log,pid,exit}）")
-    p_bg.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_bg.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_bg.add_argument("--name", required=True, help="任务名（匹配 ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$）")
     p_bg.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
     p_bg.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_bg.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_bg.add_argument("cmd_args", nargs=argparse.REMAINDER, help="容器内后台执行命令及参数（建议用 -- 分隔）")
     p_bg.set_defaults(func=_cmd_run_bg)
 
     p_ps = sub.add_parser("ps", help="列出远程容器内 run-bg 后台任务的运行状态、PID 与退出码")
-    p_ps.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_ps.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_ps.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
     p_ps.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_ps.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_ps.set_defaults(func=_cmd_ps)
 
     p_kill = sub.add_parser("kill", help="终止远程容器内指定的 run-bg 后台任务")
-    p_kill.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_kill.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_kill.add_argument("--name", required=True, help="待终止的任务名")
     p_kill.add_argument("--signal", choices=ALLOWED_SIGNALS, default="TERM", help="发送的信号（默认 TERM）")
     p_kill.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box）")
     p_kill.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_kill.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_kill.set_defaults(func=_cmd_kill)
 
     p_logs = sub.add_parser("logs", help="查看远程容器日志或 run-bg 后台任务日志")
-    p_logs.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_logs.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_logs.add_argument("--service", default="box", help="目标 Compose 服务名（默认 box，未传 --job 时生效）")
     p_logs.add_argument("--job", default="", help="后台任务名（读取远程 .awkit/tmp/remote-jobs/<job>.log）")
     p_logs.add_argument("--tail", type=int, default=100, help="显示末尾行数（默认 100）")
     p_logs.add_argument("--dry-run", action="store_true", help="仅打印构造的 SSH 命令与远程脚本，不实际连接")
+    p_logs.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_logs.set_defaults(func=_cmd_logs)
 
     p_fetch = sub.add_parser("fetch", help="按需单向拉取单个远程预览图或交付件至本地 .awkit/tmp/（严禁整仓/目录同步）")
-    p_fetch.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --root）")
+    p_fetch.add_argument("--dest", "--root", dest="root", type=Path, default=argparse.SUPPRESS, help="项目根目录（同全局 --dest）")
     p_fetch.add_argument("remote_path", help="远程项目目录内的单个文件相对路径（如 docs/fig1.png）")
-    p_fetch.add_argument("--out", default="", help="可选：本地 .awkit/tmp/ 内的目标相对文件路径（默认 remote-fetch/<remote_path>）")
+    p_fetch.add_argument("-o", "--out", default="", help="可选：本地 .awkit/tmp/ 内的目标相对文件路径（默认 remote-fetch/<remote_path>）")
     p_fetch.add_argument("--dry-run", action="store_true", help="仅打印构造的 SCP 命令，不实际下载")
+    p_fetch.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_fetch.set_defaults(func=_cmd_fetch)
 
     return ap

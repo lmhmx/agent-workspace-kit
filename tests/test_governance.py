@@ -687,6 +687,20 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(ren, [("R", " ", ["releases/my report v1.txt", "my report moved.txt"])])
             self.assertEqual(_awkit(["lint", "--dest", str(dest), "--only", "governance"]).returncode, 1)
 
+            # 6) 代码注释说明文提及 @HUMAN 不误报，管理项目自身 brief 0 误报
+            (dest / "src" / "note_mentions.py").write_text(
+                "# 说明：这里只是解释 // @HUMAN 注释解析逻辑，不是待办\n"
+                "# @HUMAN 真实待办（起首）\n"
+                "x = 1  # @HUMAN: 行尾带冒号待办\n",
+                encoding="utf-8",
+            )
+            b_notes = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)["human_notes"]
+            nm_hits = [(h["line"], h["status"]) for h in b_notes if h["file"] == "src/note_mentions.py"]
+            self.assertEqual(nm_hits, [(2, "open"), (3, "open")], msg=b_notes)
+
+            outer_brief = json.loads(_awkit(["brief", "--dest", str(REPO_ROOT), "--json"]).stdout)
+            self.assertEqual(outer_brief["human_notes"], [], msg=outer_brief["human_notes"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,3 +85,18 @@ def load_plugin_config(env_var: str = "AWKIT_PLUGIN_CONFIG_JSON") -> dict[str, A
 def read_docker_env(root: Path) -> dict[str, str]:
     """读取项目 .docker/.env 中的键值对。"""
     return common.read_docker_env(root)
+
+
+def resolve_option(
+    cli_value: Any,
+    config: dict[str, Any],
+    *keys: str,
+    default: Any = None,
+) -> Any:
+    """按 CLI 显式参数 > plugins.<id> 配置 > 默认值 的优先级解析参数。"""
+    if cli_value is not None:
+        return cli_value
+    for key in keys:
+        if key in config and config[key] is not None:
+            return config[key]
+    return default

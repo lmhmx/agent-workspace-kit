@@ -1171,6 +1171,22 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(rc_entry["config_keys"], ["org", "polish_skip", "title"])
             self.assertIn("docx_polish", rc_entry["tools"])
 
+            # 7) tex_to_docx --json 缺失输入与输出冲突返回结构化 {ok: false, error} 且无 stdout 污染
+            miss_tex = _awkit(["run", "report-cn", "tex_to_docx", "--", "--tex", str(dest / "missing.tex"), "--json"], cwd=dest)
+            self.assertEqual(miss_tex.returncode, 1)
+            self.assertFalse(json.loads(miss_tex.stdout)["ok"])
+
+            dummy_tex = dest / "docs" / "dummy.tex"
+            dummy_tex.write_text("\\documentclass{article}\\begin{document}hi\\end{document}\n", encoding="utf-8")
+            existing_out = dest / "docs" / "exists.docx"
+            existing_out.write_bytes(b"PK")
+            dup_tex = _awkit(
+                ["run", "report-cn", "tex_to_docx", "--", "--tex", str(dummy_tex), "-o", str(existing_out), "--json"],
+                cwd=dest,
+            )
+            self.assertEqual(dup_tex.returncode, 1)
+            self.assertFalse(json.loads(dup_tex.stdout)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -257,6 +257,7 @@ _PCT_COMMENT_EXTS = {".tex", ".m"}
 _CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]+\}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)|[^'\\])'")
 _HUMAN_REVIEW_RE = re.compile(r"@HUMAN\[\s*to[- ]be[- ]reviewed\s*\]", re.IGNORECASE)
 _HUMAN_TAG_RE = re.compile(r"@HUMAN\b")
+_HUMAN_CODE_TAG_RE = re.compile(r"(?:^(?:#+|//+|/\*+|\*+|%+)[ \t]*@HUMAN\b|@HUMAN\s*[:：(\[])")
 _MD_CHECKED_ITEM_RE = re.compile(r"^\s*[-*+]\s+\[[xX]\]\s+")
 _MD_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 
@@ -446,6 +447,7 @@ def _collect_brief_human_notes(root: Path, limit: int | None = 15) -> tuple[list
                 continue
             if is_text_doc:
                 candidate = re.sub(r"`[^`]*`", "", line) if is_md else line
+                is_open_hit = bool(_HUMAN_TAG_RE.search(candidate))
             else:
                 comment_txt, in_block_comment, py_multiline_quote = _extract_code_comment(
                     line, ext, in_block_comment, py_multiline_quote
@@ -453,9 +455,10 @@ def _collect_brief_human_notes(root: Path, limit: int | None = 15) -> tuple[list
                 if not comment_txt:
                     continue
                 candidate = re.sub(r"`@HUMAN[^`]*`", "", comment_txt)
+                is_open_hit = bool(_HUMAN_CODE_TAG_RE.search(candidate.lstrip()))
             if _HUMAN_REVIEW_RE.search(candidate):
                 status = "to_be_reviewed"
-            elif _HUMAN_TAG_RE.search(candidate):
+            elif is_open_hit:
                 status = "open"
             else:
                 continue

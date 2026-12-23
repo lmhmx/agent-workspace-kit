@@ -734,6 +734,7 @@ def cmd_init_docker(
     devcontainer: bool = False,
     force: bool = False,
     build_image: bool = False,
+    as_json: bool = False,
 ) -> int:
     """为现有项目按需生成 .docker/ 容器编排并同步已启用插件。"""
     dest_res = dest.resolve()
@@ -747,8 +748,33 @@ def cmd_init_docker(
             sync_plugins=True,
         )
     except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
-        print(f"[FAIL] {exc}", file=sys.stderr)
+        if as_json:
+            print(json.dumps({"ok": False, "dest": str(dest_res), "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
+
+    if build_image:
+        rc_img = cmd_build_image(dest=dest_res, targets=[])
+        if rc_img != 0:
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "dest": str(dest_res),
+                            "error": f"基础镜像构建失败 (exit={rc_img})",
+                            **res,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            return rc_img
+
+    if as_json:
+        print(json.dumps({"ok": True, "dest": str(dest_res), **res}, ensure_ascii=False, indent=2))
+        return 0
 
     print(f"[OK] 已生成容器配置 (.docker/) [name={res['project_name']}]: {res['docker_dir']}")
     print(f"  - 已生成/更新本机环境配置: {DOCKER_ENV_REL}")
@@ -759,11 +785,6 @@ def cmd_init_docker(
         print(f"  - 已同步 {COMPOSE_REL} 插件编排区块 (box_base_image={sync.get('box_base_image') or '-'})")
     if sync.get("deps_updated"):
         print(f"  - 已同步依赖文件插件区块: {', '.join(sync['deps_updated'])}")
-
-    if build_image:
-        rc_img = cmd_build_image(dest=dest_res, targets=[])
-        if rc_img != 0:
-            return rc_img
 
     bootstrap = res.get("bootstrap") or {}
     for line in format_bootstrap_guidance(bootstrap, compact=True):

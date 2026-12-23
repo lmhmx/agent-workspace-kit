@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D059`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place`、L1/L2 单向依赖扶正及 P0/P1 架构清债与配置/覆写契约收口）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D060`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place`、L1/L2 单向依赖扶正、P0/P1 架构清债及插件脚本 SDK/全 CLI `--json` 统一）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -398,3 +398,13 @@
   - `.awkit/config.json` 经 `validate_project_config` 校验未知键与字段类型；`options` 专管 `lint`、`plugins.<id>` 专管 `run`（不再交叉覆盖）；`discover_active_plugins` 默认校验 `kit_version` 且 `lint --config`/参数注册冲突/本地抢注均 fail-closed。
   - 清理 `empty_fonts_dir` 死字段，同插件禁止重复工具 stem；`docker init --force` 保留 `.docker/requirements.txt`、`apt-packages.txt` 及 `Dockerfile` 自定义安装区。
 - **原因与否决方案**：消除契约静默放行、单文件覆写失效、配置命名空间混杂及重复 Git 状态解析，保持四层单向 DAG 清晰与可扩展性。
+
+## D060 插件脚本契约统一、全 CLI `--json` 补齐、测试分片提速与暂缓项沉淀
+
+- **日期**：2026-12-23 ｜ **状态**：生效
+- **决策**：增强 `plugin_sdk.resolve_option` 并收口插件脚本样板，修复 `tex_to_docx.py --json` 污染与结构化报错，对齐 `remote_docker.py`（`--dest`/`-o`/`--json`）及全部 `awkit plugin`/`docker init` `--json` 信封，收紧代码注释 `@HUMAN` 匹配，引入容器依赖主版本上限与测试分片并发提速；将 `awkit diff` 与 `verify --changed [ref]` 记入 `README.md` 后续演进候选暂缓实施。
+- **核心约定与边界**：
+  - `tex_to_docx.py --json` 禁止向 stdout 打印 `[INFO]`/`[FAIL]` 文本，统一输出 `{ok, ...}` JSON；`remote_docker.py` 兼容 `--root`/`--dest` 与 `-o`/`--out` 并全子命令支持 `--json`。
+  - `awkit brief` 代码注释匹配收紧为注释起首 `@HUMAN` 或带 `:`/`：`/`(`/ `[` 标记，避免说明性提及误报；`tests/test_template.py -j` 按分片批量执行子进程。
+  - 三份容器 `requirements*.txt` 增加温和主版本上限防止跨大版本漂移。
+- **原因与否决方案**：消除插件工具与主 CLI 的接口割裂与 JSON 污染、减少回归耗时并预防镜像重建漂移；`awkit diff` 与 `verify --changed [ref]` 暂缓以保持当前核心功能克制。

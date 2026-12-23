@@ -2,27 +2,27 @@
 # 镜像大版本与模板版本号解耦；常规增补/维护在 :1 上原地重建，仅底层 Python/OS 破坏性换代时递增镜像大版本号（如 :2）。
 
 # Office & Document Processing
-python-docx
-python-pptx
-docxtpl
-openpyxl
-xlsxwriter
-xlrd
+python-docx>=1.1,<2
+python-pptx>=1.0,<2
+docxtpl>=0.16,<1
+openpyxl>=3.1,<4
+xlsxwriter>=3.1,<4
+xlrd>=2.0,<3
 
 # PDF, SVG & Image Processing
-pymupdf
-pypdf
-pdfplumber
-reportlab
-pdf2image
-pillow
-CairoSVG
+pymupdf>=1.24,<2
+pypdf>=4,<7
+pdfplumber>=0.10,<1
+reportlab>=4,<5
+pdf2image>=1.16,<2
+pillow>=10,<12
+CairoSVG>=2.7,<3
 
 # Parsing, Templates & Markdown
-lxml
-beautifulsoup4
-defusedxml
-Jinja2
-markdown
-mistune
-pandocfilters
+lxml>=5,<7
+beautifulsoup4>=4.12,<5
+defusedxml>=0.7,<1
+Jinja2>=3.1,<4
+markdown>=3.5,<4
+mistune>=3,<4
+pandocfilters>=1.5,<2

@@ -429,6 +429,22 @@ class ProjectLifecycleTests(unittest.TestCase):
             for cmd_name, entry_target in scripts.items():
                 self.assertIn(f"{cmd_name} = {entry_target}", ep_txt)
 
+    def test_docker_init_json_envelope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "dk_json_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "dk_json_proj", "--plugins", "none"]).returncode, 0)
+            ok_res = _awkit(["docker", "init", "--dest", str(dest), "--json"])
+            self.assertEqual(ok_res.returncode, 0, msg=ok_res.stdout + ok_res.stderr)
+            ok_j = json.loads(ok_res.stdout)
+            self.assertTrue(ok_j["ok"])
+            self.assertEqual(ok_j["project_name"], "dk_json_proj")
+
+            dup_res = _awkit(["docker", "init", "--dest", str(dest), "--json"])
+            self.assertEqual(dup_res.returncode, 1)
+            dup_j = json.loads(dup_res.stdout)
+            self.assertFalse(dup_j["ok"])
+            self.assertTrue(bool(dup_j.get("error")))
+
 
 if __name__ == "__main__":
     unittest.main()

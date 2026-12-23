@@ -362,25 +362,47 @@ def convert_tex_to_docx(
         return {}
 
 
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconf = getattr(stream, "reconfigure", None)
-        if callable(reconf):
-            try:
-                reconf(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+try:
+    from awkit.plugin_sdk import (
+        configure_stdio as _configure_stdio,
+        load_plugin_config as _load_plugin_config,
+        resolve_option as _resolve_option,
+    )
+except ImportError:
+    def _configure_stdio() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                try:
+                    reconf(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+
+    def _load_plugin_config() -> dict[str, object]:
+        raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+
+    def _resolve_option(cli_value, config: dict, *keys: str, default=None):
+        if cli_value is not None:
+            return cli_value
+        for key in keys:
+            if key in config and config[key] is not None:
+                return config[key]
+        return default
 
 
-def _load_plugin_config() -> dict[str, object]:
-    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except json.JSONDecodeError:
-        return {}
+def _emit_error(msg: str, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
+    else:
+        print(f"[FAIL] {msg}", file=sys.stderr)
+    return 1
 
 
 def main() -> int:
@@ -407,26 +429,25 @@ def main() -> int:
     pcfg = _load_plugin_config()
     tex_resolved = args.tex.resolve()
     if not tex_resolved.is_file():
-        raise FileNotFoundError(f"输入 TeX 文件不存在: {tex_resolved}")
+        return _emit_error(f"输入 TeX 文件不存在: {tex_resolved}", args.json)
     bib_resolved = args.bib.resolve() if args.bib else None
     if bib_resolved is not None and not bib_resolved.is_file():
-        raise FileNotFoundError(f"参考文献库 .bib 文件不存在: {bib_resolved}")
+        return _emit_error(f"参考文献库 .bib 文件不存在: {bib_resolved}", args.json)
     csl_resolved = args.csl.resolve() if args.csl else None
     if csl_resolved is not None and not csl_resolved.is_file():
-        raise FileNotFoundError(f"引用样式 .csl 文件不存在: {csl_resolved}")
+        return _emit_error(f"引用样式 .csl 文件不存在: {csl_resolved}", args.json)
 
     project_root = _resolve_project_root(tex_resolved)
-    raw_outdir = args.outdir if args.outdir is not None else Path(str(pcfg.get("outdir") or "docs"))
+    raw_outdir_val = _resolve_option(args.outdir, pcfg, "outdir", default="docs")
+    raw_outdir = raw_outdir_val if isinstance(raw_outdir_val, Path) else Path(str(raw_outdir_val or "docs"))
     outdir = raw_outdir if raw_outdir.is_absolute() else (project_root / raw_outdir)
     stamp = args.name or datetime.now(BJ_TZ).strftime("%Y%m%d-%H%M%S")
     out_docx = (args.out.resolve() if args.out.is_absolute() else (project_root / args.out).resolve()) if args.out else (outdir / f"{stamp}_{args.tex.stem}.docx")
     pdf_out = out_docx.with_suffix(".pdf") if args.out else (outdir / f"{stamp}_{args.tex.stem}.pdf")
     if not args.overwrite and out_docx.exists():
-        print(f"[FAIL] 输出文件已存在（传 --overwrite 允许覆盖）: {out_docx}", file=sys.stderr)
-        return 1
+        return _emit_error(f"输出文件已存在（传 --overwrite 允许覆盖）: {out_docx}", args.json)
     if args.with_pdf and not args.overwrite and pdf_out.exists():
-        print(f"[FAIL] 输出 PDF 文件已存在（传 --overwrite 允许覆盖）: {pdf_out}", file=sys.stderr)
-        return 1
+        return _emit_error(f"输出 PDF 文件已存在（传 --overwrite 允许覆盖）: {pdf_out}", args.json)
 
     cfg_tpl = pcfg.get("template")
     if args.template:
@@ -444,7 +465,8 @@ def main() -> int:
                 cand = d / nm
                 if cand.is_file():
                     tpl_path = cand.resolve()
-                    print(f"[INFO] 自动加载样式模板: {tpl_path}")
+                    if not args.json:
+                        print(f"[INFO] 自动加载样式模板: {tpl_path}")
                     break
             if tpl_path is not None:
                 break
@@ -455,38 +477,40 @@ def main() -> int:
         eff_polish_only = pcfg.get("polish_only")
         eff_polish_skip = pcfg.get("polish_skip")
 
-    stats = convert_tex_to_docx(
-        tex_path=tex_resolved,
-        out_docx=out_docx.resolve(),
-        template_path=tpl_path,
-        bib_path=bib_resolved,
-        csl_path=csl_resolved,
-        with_pdf=args.with_pdf,
-        pdf_out=pdf_out.resolve() if args.with_pdf else None,
-        cn_heading=not args.no_cn_heading,
-        toc=not args.no_toc,
-        polish=not args.no_polish,
-        polish_only=eff_polish_only,
-        polish_skip=eff_polish_skip,
-        pandoc_exe=args.pandoc,
-        project_root=project_root,
-    )
-    problems = audit_ooxml(out_docx)
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "ok": not problems,
-                    "tex": str(tex_resolved),
-                    "out": str(out_docx),
-                    "pdf": str(pdf_out) if args.with_pdf else None,
-                    "stats": stats,
-                    "audit_problems": problems,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
+    try:
+        stats = convert_tex_to_docx(
+            tex_path=tex_resolved,
+            out_docx=out_docx.resolve(),
+            template_path=tpl_path,
+            bib_path=bib_resolved,
+            csl_path=csl_resolved,
+            with_pdf=args.with_pdf,
+            pdf_out=pdf_out.resolve() if args.with_pdf else None,
+            cn_heading=not args.no_cn_heading,
+            toc=not args.no_toc,
+            polish=not args.no_polish,
+            polish_only=eff_polish_only,
+            polish_skip=eff_polish_skip,
+            pandoc_exe=args.pandoc,
+            project_root=project_root,
         )
+        problems = audit_ooxml(out_docx)
+    except (FileNotFoundError, ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+        return _emit_error(str(exc), args.json)
+
+    if args.json:
+        payload = {
+            "ok": not problems,
+            "tex": str(tex_resolved),
+            "out": str(out_docx),
+            "pdf": str(pdf_out) if args.with_pdf else None,
+            "template": str(tpl_path) if tpl_path else None,
+            "stats": stats,
+            "audit_problems": problems,
+        }
+        if problems:
+            payload["error"] = f"OOXML 体检发现 {len(problems)} 处问题: {problems[:5]}"
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1 if problems else 0
     print(f"[OK] 生成完成 -> {out_docx}: {stats}")
     if problems:
