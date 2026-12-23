@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 _DEFAULT_AI_TERMS: list[str] = [
     "筑底", "护航", "兜底", "托底", "第一梯队", "前三强", "短板",
     "高度吻合", "完全一致", "充分证明", "坚实基础", "赋能", "抓手",
-    "本研究", "补充试验", "早期针对", "原最优解", "联合实测",
+    "本研究",
 ]
 
 
@@ -53,7 +53,6 @@ AI_BANNED_TERMS: list[str] = load_general_terms()
 PROJECT_BANNED_TERMS: list[str] = []
 
 SCI_NOTATION_RE = re.compile(r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
-ISOLATED_YANJIU_RE = re.compile(r"[，。；]研究(?:通过|固定|采用|同步|将|对)")
 LONG_CN_PAREN_RE = re.compile(r"（[^（）]{25,}）")
 
 
@@ -195,7 +194,7 @@ def check_deliverable_freshness(
 ) -> list[str]:
     """当项目存在 results/ 计算基准数据且修改时间晚于交付文档时，输出非阻断滞后复核提醒。"""
     opts = ctx.options(check_name)
-    if not bool(opts.get("check_results_freshness", True)):
+    if not bool(opts.get("check_results_freshness", False)):
         return []
     if not doc_path.is_file():
         return []

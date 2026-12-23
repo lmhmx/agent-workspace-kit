@@ -89,6 +89,13 @@ class ReportCnTests(unittest.TestCase):
                 self.assertTrue((plug_root / rel).is_file(), f"缺少 report-cn 插件文件: {rel}")
 
             self.assertFalse((plug_root / "specs").exists(), "单文件 specs/ 目录应已拍平移除")
+            # general.json 已清洗历史/学科特定词，保留通用 AI 套话词
+            gen_terms_data = json.loads((plug_root / "checks" / "terms" / "general.json").read_text(encoding="utf-8"))
+            all_gen_terms = {t for grp in gen_terms_data.get("categories", {}).values() for t in grp}
+            for removed_t in ("容错接管", "全局探索", "均权", "重归一", "内在取舍", "相对消长", "工程可行路径", "补充试验", "早期针对", "原最优解", "联合实测"):
+                self.assertNotIn(removed_t, all_gen_terms)
+            for kept_t in ("筑底", "赋能", "高度吻合", "本研究"):
+                self.assertIn(kept_t, all_gen_terms)
             # 零侵入验证：AGENTS.md 不注入插件内容，由 awkit run --list 动态汇总
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn("# Part A", dest_agents)
@@ -226,13 +233,16 @@ class ReportCnTests(unittest.TestCase):
             tpl_lint = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--docx", str(tpl_docx)])
             self.assertEqual(tpl_lint.returncode, 0, msg=tpl_lint.stdout + tpl_lint.stderr)
 
-            # 4. PPTX 正负向
+            # 4. PPTX 正负向（10.5pt 五号字与非整数字号零告警，<10pt 告警）
             ok_pptx = dest / "deliverables" / "ok.pptx"
             ok_slide = (
                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                 '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
                 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-                '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr sz="1400"/><a:t>正常幻灯片</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
+                '<p:cSld><p:spTree><p:sp><p:txBody>'
+                '<a:p><a:r><a:rPr sz="1400"/><a:t>正常幻灯片</a:t></a:r></a:p>'
+                '<a:p><a:r><a:rPr sz="1050"/><a:t>五号字说明</a:t></a:r></a:p>'
+                "</p:txBody></p:sp></p:spTree></p:cSld>"
                 "</p:sld>"
             )
             _build_pptx(ok_pptx, ok_slide)
@@ -253,11 +263,13 @@ class ReportCnTests(unittest.TestCase):
                 "</Relationships>"
             )
             _build_pptx(bad_pptx, bad_slide, bad_rels)
-            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--skip", "governance", "--pptx", str(ok_pptx)]).returncode, 0)
+            ok_pptx_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--pptx", str(ok_pptx), "--json"])
+            self.assertEqual(ok_pptx_res.returncode, 0, msg=ok_pptx_res.stdout + ok_pptx_res.stderr)
+            self.assertEqual(json.loads(ok_pptx_res.stdout)["warnings"], [])
             bad_pptx_res = _awkit(["lint", "--dest", str(dest), "--skip", "governance", "--pptx", str(bad_pptx)])
             self.assertEqual(bad_pptx_res.returncode, 1)
             self.assertIn("缺失内嵌媒体文件", bad_pptx_res.stdout)
-            self.assertIn("小于 11pt", bad_pptx_res.stdout)
+            self.assertIn("小于 10pt", bad_pptx_res.stdout)
 
     def test_tex_to_docx_polish_ooxml_and_omml_helpers(self) -> None:
         scripts_dir = PLUGINS_DIR / "report-cn" / "scripts"
@@ -874,28 +886,61 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(tex_ok_data["ok"], msg=tex_ok_data)
             self.assertEqual(tex_ok_data["issues"], [], msg=tex_ok_data)
 
-            # 负向：\section[short]{长标题（含中文括号）} 与 \\$x$ 裸美元符均应命中
-            bad_tex = tex_dir / "bad_reg.tex"
-            bad_tex.write_text(
-                "\\section[短标题]{长标题（禁止括号）}\n"
-                "换行后裸美元符 \\\\$x$\n",
+            # 5 项个人排版偏好降级为 WARN（不阻断），裸美元符仍为 WARN
+            style_tex = tex_dir / "style_warn.tex"
+            style_tex.write_text(
+                "\\chapter{绪论}\n"
+                "\\section[短标题]{长标题（含中文括号）}\n"
+                "\\subsection{子节}\n"
+                "\\subsubsection{唯一子节}\n"
+                "\\caption{工况对比（单位：MPa）}\n"
+                "尺寸 3×3，中文---破折号，换行后裸美元符 \\\\$x$\n",
                 encoding="utf-8",
             )
-            tex_bad = _awkit(["lint", "--dest", str(dest), "--only", "tex", "--tex", str(bad_tex), "--json"])
-            self.assertEqual(tex_bad.returncode, 1, msg=tex_bad.stdout + tex_bad.stderr)
-            tex_bad_data = json.loads(tex_bad.stdout)
-            self.assertTrue(any("小节标题含括号" in iss for iss in tex_bad_data["issues"]), msg=tex_bad_data["issues"])
-            self.assertTrue(any("裸美元符" in w for w in tex_bad_data["warnings"]), msg=tex_bad_data["warnings"])
+            tex_style = _awkit(["lint", "--dest", str(dest), "--only", "tex", "--tex", str(style_tex), "--json"])
+            self.assertEqual(tex_style.returncode, 0, msg=tex_style.stdout + tex_style.stderr)
+            tex_style_data = json.loads(tex_style.stdout)
+            self.assertTrue(tex_style_data["ok"])
+            self.assertEqual(tex_style_data["issues"], [])
+            for expected_warn in ("小节标题含括号", "图表题注含中文括号", "独生子四级标题", "Unicode 乘号", "中文正文破折号", "裸美元符"):
+                self.assertTrue(any(expected_warn in w for w in tex_style_data["warnings"]), msg=(expected_warn, tex_style_data["warnings"]))
 
-            # 2) check_markdown.py：加粗 **结论** 正文段受检、行内三反引号不静音后文、双反引号行内代码不误报
+            # 硬故障红线仍阻断（verbatim、负空格 \!、科学计数法）
+            hard_tex = tex_dir / "hard_redline.tex"
+            hard_tex.write_text(
+                "\\section{红线}\n"
+                "\\begin{verbatim}\ncode\n\\end{verbatim}\n"
+                "公式 \\! 间距与 1.5e-4 数值。\n",
+                encoding="utf-8",
+            )
+            tex_hard = _awkit(["lint", "--dest", str(dest), "--only", "tex", "--tex", str(hard_tex), "--json"])
+            self.assertEqual(tex_hard.returncode, 1, msg=tex_hard.stdout + tex_hard.stderr)
+            tex_hard_data = json.loads(tex_hard.stdout)
+            for expected_iss in ("verbatim", "负空格", "代码式科学计数法"):
+                self.assertTrue(any(expected_iss in iss for iss in tex_hard_data["issues"]), msg=(expected_iss, tex_hard_data["issues"]))
+
+            # 2) check_markdown.py：文风节奏默认关闭，开启 check_prose_style=true 生效；孤立“研究”已彻底移除
+            cfg_path = dest / ".awkit" / "config.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
             md_bold = dest / "docs" / "bold_prose.md"
             md_bold.write_text(
-                "# 标题\n\n**结论**：这里包含（第一）（第二）（第三）（第四）四对括号应触发串烧告警。\n",
+                "# 标题\n\n**结论**：这里包含（第一）（第二）（第三）（第四）四对括号，研究通过该方法验证。\n",
                 encoding="utf-8",
             )
-            md_bold_res = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(md_bold), "--json"]).stdout)
+            md_default_res = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(md_bold), "--json"]).stdout)
+            self.assertTrue(md_default_res["ok"])
+            self.assertEqual(md_default_res["warnings"], [])
+
+            prose_cfg = dict(base_cfg)
+            prose_cfg["options"] = {**base_cfg.get("options", {}), "check_prose_style": True}
+            cfg_path.write_text(json.dumps(prose_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                md_bold_res = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(md_bold), "--json"]).stdout)
+            finally:
+                cfg_path.write_text(json.dumps(base_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
             self.assertTrue(md_bold_res["ok"])
             self.assertTrue(any("中文括号串烧" in w for w in md_bold_res["warnings"]), msg=md_bold_res["warnings"])
+            self.assertFalse(any("孤立“研究”" in w for w in md_bold_res["warnings"]), msg=md_bold_res["warnings"])
 
             md_bt = dest / "docs" / "backticks.md"
             md_bt.write_text(
@@ -972,7 +1017,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(any("代码式科学计数法" in iss for iss in pptx_omml_data["issues"]), msg=pptx_omml_data["issues"])
             self.assertTrue(any("U+200B" in iss for iss in pptx_omml_data["issues"]), msg=pptx_omml_data["issues"])
 
-            # 4) check_docx.py：OMML <m:r><m:rPr><w:rPr>、DrawingML <a:rPr><a:cs/><a:rtl/>、纯图表格、vMerge 续接单元均零误报
+            # 4) check_docx.py：OMML/DrawingML、纯图表格、含空单元格非空表均零误报；空白占位表与 H1/H2 重复编号阻断
             docx_clean = dest / "deliverables" / "ns_tbl_ok.docx"
             _build_docx(
                 docx_clean,
@@ -982,12 +1027,8 @@ class ReportCnTests(unittest.TestCase):
                 '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="1000000" cy="1000000"/></wp:inline>'
                 "</w:drawing></w:r></w:p></w:tc></w:tr></w:tbl>"
                 "<w:tbl>"
-                '<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>分组</w:t></w:r></w:p></w:tc>'
-                "<w:tc><w:p><w:r><w:t>项一</w:t></w:r></w:p></w:tc></w:tr>"
-                "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>"
-                "<w:tc><w:p><w:r><w:t>项二</w:t></w:r></w:p></w:tc></w:tr>"
-                '<w:tr><w:tc><w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p/></w:tc>'
-                "<w:tc><w:p><w:r><w:t>项三</w:t></w:r></w:p></w:tc></w:tr>"
+                '<w:tr><w:tc><w:p><w:r><w:t>非空单元格</w:t></w:r></w:p></w:tc>'
+                "<w:tc><w:p/></w:tc></w:tr>"
                 "</w:tbl>",
             )
             docx_clean_res = _awkit(["lint", "--dest", str(dest), "--only", "docx", "--docx", str(docx_clean), "--json"])
@@ -997,7 +1038,45 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(docx_clean_data["issues"], [], msg=docx_clean_data)
             self.assertEqual(docx_clean_data["warnings"], [], msg=docx_clean_data)
 
-            # 5) results/ 计算结果晚于交付文档时输出滞后复核提醒，刷新文档后零告警
+            docx_dup = dest / "deliverables" / "dup_h1_h2_empty_tbl.docx"
+            dup_ct = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+                "</Types>"
+            )
+            dup_styles = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
+                '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+                "</w:styles>"
+            )
+            dup_doc = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body>"
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 1 重复章标题</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1.1 1.1 重复节标题</w:t></w:r></w:p>'
+                "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+                "</w:body></w:document>"
+            )
+            docx_dup.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(docx_dup, "w") as zf:
+                zf.writestr("[Content_Types].xml", dup_ct)
+                zf.writestr("word/styles.xml", dup_styles)
+                zf.writestr("word/document.xml", dup_doc)
+            docx_dup_res = _awkit(["lint", "--dest", str(dest), "--only", "docx", "--docx", str(docx_dup), "--json"])
+            self.assertEqual(docx_dup_res.returncode, 1, msg=docx_dup_res.stdout + docx_dup_res.stderr)
+            docx_dup_data = json.loads(docx_dup_res.stdout)
+            self.assertTrue(any("标题含重复编号前缀" in iss and "heading 1" in iss and "heading 2" in iss for iss in docx_dup_data["issues"]), msg=docx_dup_data["issues"])
+            self.assertTrue(any("空白占位表" in iss for iss in docx_dup_data["issues"]), msg=docx_dup_data["issues"])
+
+            # 5) results/ 时间戳滞后提醒默认关闭，开启 check_results_freshness=true 后生效，刷新文档后零告警
             import os
             import time
 
@@ -1013,13 +1092,23 @@ class ReportCnTests(unittest.TestCase):
             os.utime(res_old, (now_ts - 20, now_ts - 20))
             os.utime(res_json, (now_ts, now_ts))
 
-            stale_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
-            self.assertTrue(stale_lint["ok"])
-            self.assertTrue(any("results/z_bench.json" in w for w in stale_lint["warnings"]), msg=stale_lint["warnings"])
+            default_stale = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
+            self.assertTrue(default_stale["ok"])
+            self.assertEqual(default_stale["warnings"], [])
 
-            os.utime(rep_md, (now_ts + 5, now_ts + 5))
-            fresh_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
-            self.assertEqual(fresh_lint["warnings"], [])
+            fresh_cfg = dict(base_cfg)
+            fresh_cfg["options"] = {**base_cfg.get("options", {}), "check_results_freshness": True}
+            cfg_path.write_text(json.dumps(fresh_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                stale_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
+                self.assertTrue(stale_lint["ok"])
+                self.assertTrue(any("results/z_bench.json" in w for w in stale_lint["warnings"]), msg=stale_lint["warnings"])
+
+                os.utime(rep_md, (now_ts + 5, now_ts + 5))
+                fresh_lint = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
+                self.assertEqual(fresh_lint["warnings"], [])
+            finally:
+                cfg_path.write_text(json.dumps(base_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def test_plugin_modular_steps_cli_aliases_and_json(self) -> None:
         """回归验证 docx_polish 分步开关、render_preview 页码解析与多脚本 -o/--json 统一接口。"""

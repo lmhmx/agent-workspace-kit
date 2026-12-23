@@ -37,7 +37,7 @@ def register_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _lint_single_pptx(
-    pptx_path: Path, ctx: LintContext, min_font_pt: float = 11.0
+    pptx_path: Path, ctx: LintContext, min_font_pt: float = 10.0
 ) -> tuple[list[str], list[str]]:
     issues: list[str] = []
     warnings: list[str] = []
@@ -64,7 +64,6 @@ def _lint_single_pptx(
     zwsp_slides: list[int] = []
     bare_us_slides: list[int] = []
     small_font_slides: list[tuple[int, float]] = []
-    frac_font_slides: list[tuple[int, float]] = []
 
     with z:
         names = set(z.namelist())
@@ -191,8 +190,6 @@ def _lint_single_pptx(
                     sz_val = int(sz_str)
                     if sz_val < min_sz:
                         small_font_slides.append((s_idx, sz_val / 100.0))
-                    elif sz_val % 100 != 0:
-                        frac_font_slides.append((s_idx, sz_val / 100.0))
 
     if missing_media:
         issues.append(f"[PPTX:{pptx_path.name}] 缺失内嵌媒体文件 {len(missing_media)} 处: {missing_media[:5]}")
@@ -208,8 +205,6 @@ def _lint_single_pptx(
         warnings.append(f"[PPTX:{pptx_path.name}] 疑似代码式裸下划线标识符出现于页码 S{bare_us_slides[:5]}")
     if small_font_slides:
         warnings.append(f"[PPTX:{pptx_path.name}] 存在小于 {min_font_pt:g}pt 字号（页码, pt）: {small_font_slides[:5]}")
-    if frac_font_slides:
-        warnings.append(f"[PPTX:{pptx_path.name}] 存在非整数字号（页码, pt）: {frac_font_slides[:5]}")
 
     print(f"[PPTX] {pptx_path.name}: 页数={len(slide_targets)}, 缺失媒体={len(missing_media)}")
     return issues, warnings
@@ -226,7 +221,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         ctx.mark_skipped(NAME, reason)
         print(f"[SKIP] {NAME}: {reason}")
         return issues, warnings
-    min_font_pt = float(ctx.options(NAME).get("pptx_min_font_pt", 11.0))
+    min_font_pt = float(ctx.options(NAME).get("pptx_min_font_pt", 10.0))
     for p in pptx_files:
         iss, warn = _lint_single_pptx(p, ctx, min_font_pt=min_font_pt)
         issues.extend(iss)

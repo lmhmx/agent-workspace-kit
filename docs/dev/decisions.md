@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D061`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 与索引漂移检查、L1/L2 单向依赖扶正及 P0/P1 清债）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D062`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 与索引漂移检查、`report-cn` 质检分级降噪、L1/L2 单向依赖扶正及 P0/P1 清债）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -418,3 +418,13 @@
   - `template/AGENTS.md` 与 `template/README.md` 仅用纯反引号提及可选 `.awkit/PLUGINS.md`，严禁写相对 Markdown 链接以免无插件项目触发断链。
   - 保持 `awkit run <plugin> <tool>` 显式双参不变（否决单工具省略 `<tool>` 简写与单独保留 `plugin info`）。
 - **原因与否决方案**：消除插件能力分散、命名晦涩与低频子命令噪音，在不污染根目录文档的前提下让用户与 AI 一眼掌握已启用插件功能。
+
+## D062 收敛 `report-cn` 质检红线与告警噪音：清除历史私货、风格降级与可选开关
+
+- **日期**：2026-12-24 ｜ **状态**：生效
+- **决策**：按“FAIL 只拦客观故障、WARN 仅报高置信度嫌疑、个人偏好与启发式规则默认关闭或降级”原则收敛 `report-cn` 检查项，保持 `governance`、`devcontainer`、`verify` 与客观故障硬拦截不动。
+- **核心约定与边界**：
+  - 清除历史补丁 `ISOLATED_YANJIU_RE`，清洗 `general.json`（移除学科/修稿痕迹词，保留跨领域 AI 套话与 `本研究`），移除 DOCX 表格空单元格 WARN 与 PPTX 非整数字号 WARN，`pptx_min_font_pt` 默认放宽至 `10.0`。
+  - TeX 独生子四级标题、小节标题含括号、图表题注含中文括号、Unicode `×`、中文正文 `---` 降级为 WARN；保留 `''`/`verbatim`/科学计数法/`\!`/缺图/断链等硬拦截；DOCX 重复编号检查泛化至 `heading 1`–`heading 4`。
+  - `check_results_freshness` 与文风节奏检查 `check_prose_style`（>350 字/括号堆砌）改为默认关闭（`false`），统一在 `.awkit/config.json` 的 `options` 按需开启；日常 `.docx` 质检统一推荐 `awkit lint --docx`。
+- **原因与否决方案**：消除跨项目误报、Git 检出重置 `mtime` 假告警与五号字 `10.5pt`/表格留空等噪音，同时保留需要严格终稿审校时一键开启的能力。

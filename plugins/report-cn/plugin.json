@@ -23,7 +23,10 @@
         "ai_terms_max_count": 2,
         "term_max_counts": {},
         "allowed_terms": [],
-        "banned_terms": []
+        "banned_terms": [],
+        "check_results_freshness": false,
+        "check_prose_style": false,
+        "pptx_min_font_pt": 10.0
       }
     },
     "tools": [
@@ -46,10 +49,10 @@
         "usage": "awkit run report-cn docx_polish -- .awkit/tmp/raw.docx -o docs/out.docx"
       },
       {
-        "scenario": "校验 Word 模板与 OOXML 合规",
+        "scenario": "校验 Word 样式模板与底层 OOXML 审计",
         "script": "scripts/docx_ooxml.py",
-        "summary": "检查样式模板缺失项，或审计 `.docx` 子元素顺序与 `tblW` 属性（纯标准库）",
-        "usage": "awkit run report-cn docx_ooxml -- audit docs/out.docx"
+        "summary": "检查样式模板缺失项（check-template），或供底层 OOXML 合规审计（纯标准库；日常 .docx 质检统一走 `awkit lint --docx`）",
+        "usage": "awkit run report-cn docx_ooxml -- check-template docs/templates/样式模板.docx"
       },
       {
         "scenario": "生成 PPT 原生可编辑公式",

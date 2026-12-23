@@ -19,7 +19,6 @@ except ImportError:
     if _checks_dir not in sys.path:
         sys.path.insert(0, _checks_dir)
     import _doc_common
-ISOLATED_YANJIU_RE = _doc_common.ISOLATED_YANJIU_RE
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
@@ -142,12 +141,17 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
             return False
         return True
 
-    h3_style_has_numpr = any(
-        _has_active_numpr(st.find("w:pPr", ns))
-        for st in styles.findall(".//w:style", ns)
-        if (st.find("w:name", ns) is not None and st.find("w:name", ns).attrib.get(W + "val", "").strip().lower() == "heading 3")
-        or st.attrib.get(W + "styleId", "").lower() in ("heading3", "3")
-    )
+    heading_names = ("heading 1", "heading 2", "heading 3", "heading 4")
+    heading_style_has_numpr: set[str] = set()
+    for st in styles.findall(".//w:style", ns):
+        if not _has_active_numpr(st.find("w:pPr", ns)):
+            continue
+        st_name_el = st.find("w:name", ns)
+        st_name = st_name_el.attrib.get(W + "val", "").strip().lower() if st_name_el is not None else ""
+        st_id = st.attrib.get(W + "styleId", "").strip().lower()
+        for lvl in range(1, 5):
+            if st_name == f"heading {lvl}" or st_id in (f"heading{lvl}", str(lvl)):
+                heading_style_has_numpr.add(f"heading {lvl}")
 
     def all_text(el: ET.Element) -> str:
         return "".join(n.text for n in el.iter() if n.tag.split("}")[-1] == "t" and n.text)
@@ -155,8 +159,9 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
     imgs = len(doc.findall(".//w:drawing", ns))
     tbls = len(doc.findall(".//w:tbl", ns))
     omaths = len(doc.findall(".//m:oMath", ns))
+    check_prose_style = bool(ctx.options(NAME).get("check_prose_style", False))
 
-    dup_num_h3: list[str] = []
+    dup_num_headings: list[str] = []
     empty_headings: list[str] = []
     broken_eqs: list[str] = []
     units: list[tuple[str, str]] = []
@@ -164,7 +169,6 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
     long_paras: list[int] = []
     paren_chains: list[int] = []
     long_parens: list[int] = []
-    isolated: list[int] = []
     zwsp_text = 0
 
     for p_idx, p_el in enumerate(doc.findall(".//w:body/w:p", ns), 1):
@@ -172,34 +176,34 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
         st_el = pPr.find("w:pStyle", ns) if pPr is not None else None
         sid = st_el.attrib.get(W + "val", "") if st_el is not None else ""
         nm = sname.get(sid, sid)
+        nm_low = nm.lower()
         txt = "".join(t.text or "" for t in p_el.findall(".//w:t", ns)).strip()
         full_txt = all_text(p_el).strip()
         zwsp_text += txt.count("\u200b")
 
-        if nm.lower() == "heading 3":
+        if nm_low in heading_names:
             has_double_txt = bool(re.match(r"^\d+(?:\.\d+)*\s+\d+(?:\.\d+)*\s+", txt))
             has_numpr_and_txt = bool(re.match(r"^\d+(?:\.\d+)*\s+", txt)) and (
-                h3_style_has_numpr or _has_active_numpr(pPr)
+                nm_low in heading_style_has_numpr or _has_active_numpr(pPr)
             )
             if has_double_txt or has_numpr_and_txt:
-                dup_num_h3.append(txt[:40])
-        if nm.lower() in ("heading 1", "heading 2", "heading 3", "heading 4") and not full_txt:
-            empty_headings.append(f"P{p_idx}:{nm}")
-        if "equation" in nm.lower() and "&" in full_txt:
+                dup_num_headings.append(f"{nm}:{txt[:40]}")
+            if not full_txt:
+                empty_headings.append(f"P{p_idx}:{nm}")
+        if "equation" in nm_low and "&" in full_txt:
             broken_eqs.append(full_txt[:40])
 
         if txt:
             units.append((f"P{p_idx}", txt))
             if SCI_NOTATION_RE.search(txt):
                 sci_hits.append(f"P{p_idx}")
-            if cjk_char_len(txt) > 350:
-                long_paras.append(p_idx)
-            if txt.count("（") >= 4 and not txt.startswith(("其中", "式中")):
-                paren_chains.append(p_idx)
-            if LONG_CN_PAREN_RE.search(txt):
-                long_parens.append(p_idx)
-            if ISOLATED_YANJIU_RE.search(txt):
-                isolated.append(p_idx)
+            if check_prose_style:
+                if cjk_char_len(txt) > 350:
+                    long_paras.append(p_idx)
+                if txt.count("（") >= 4 and not txt.startswith(("其中", "式中")):
+                    paren_chains.append(p_idx)
+                if LONG_CN_PAREN_RE.search(txt):
+                    long_parens.append(p_idx)
 
     body_tbls = doc.findall(".//w:body/w:tbl", ns)
     for ti, tbl in enumerate(body_tbls):
@@ -217,8 +221,8 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
                 if SCI_NOTATION_RE.search(cell_txt):
                     sci_hits.append(loc)
 
-    if dup_num_h3:
-        issues.append(f"[DOCX:{docx_path.name}] heading 3 含重复编号前缀: {dup_num_h3[:5]}")
+    if dup_num_headings:
+        issues.append(f"[DOCX:{docx_path.name}] 标题含重复编号前缀: {dup_num_headings[:5]}")
     if empty_headings:
         issues.append(f"[DOCX:{docx_path.name}] 空白标题段落 {len(empty_headings)} 处: {empty_headings[:5]}")
     if broken_eqs:
@@ -283,34 +287,13 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
             or el.find(".//m:oMath", ns) is not None
         )
 
-    def _is_vmerge_continuation(tc: ET.Element) -> bool:
-        tc_pr = tc.find("w:tcPr", ns)
-        if tc_pr is None:
-            return False
-        vm = tc_pr.find("w:vMerge", ns)
-        if vm is None:
-            return False
-        return vm.attrib.get(W + "val", "").lower() != "restart"
-
-    empty_tbls: list[int] = []
-    empty_cell_tbls: list[tuple[int, int]] = []
-    for ti, tbl in enumerate(body_tbls):
-        if not all_text(tbl).strip() and not _has_rich_content(tbl):
-            empty_tbls.append(ti)
-            continue
-        empty_cells = sum(
-            1
-            for tc in tbl.findall(".//w:tc", ns)
-            if not _is_vmerge_continuation(tc)
-            and not all_text(tc).strip()
-            and not _has_rich_content(tc)
-        )
-        if empty_cells:
-            empty_cell_tbls.append((ti, empty_cells))
+    empty_tbls: list[int] = [
+        ti
+        for ti, tbl in enumerate(body_tbls)
+        if not all_text(tbl).strip() and not _has_rich_content(tbl)
+    ]
     if empty_tbls:
         issues.append(f"[DOCX:{docx_path.name}] 存在空白占位表 {len(empty_tbls)} 张: tbl索引 {empty_tbls}")
-    if empty_cell_tbls:
-        warnings.append(f"[DOCX:{docx_path.name}] 部分表格存在空单元格 (表索引, 空单元数): {empty_cell_tbls[:5]}")
 
     bms = {bs.attrib.get(W + "name", "") for bs in doc.findall(".//w:bookmarkStart", ns)}
     broken_hl = [
@@ -358,14 +341,13 @@ def _lint_single_docx(docx_path: Path, ctx: LintContext) -> tuple[list[str], lis
     if tblw_bad:
         issues.append(f"[DOCX:{docx_path.name}] 表格存在非法 tblW pct 值 {len(tblw_bad)} 处: {tblw_bad[:5]}")
 
-    if long_paras:
-        warnings.append(f"[DOCX:{docx_path.name}] 超长自然段（>350字）共 {len(long_paras)} 处（P{long_paras[:5]}）")
-    if paren_chains:
-        warnings.append(f"[DOCX:{docx_path.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 处（P{paren_chains[:5]}）")
-    if long_parens:
-        warnings.append(f"[DOCX:{docx_path.name}] 超长中文括号（≥25字）共 {len(long_parens)} 处（P{long_parens[:5]}）")
-    if isolated:
-        warnings.append(f"[DOCX:{docx_path.name}] 疑似孤立“研究”主语残痕共 {len(isolated)} 处（P{isolated[:5]}）")
+    if check_prose_style:
+        if long_paras:
+            warnings.append(f"[DOCX:{docx_path.name}] 超长自然段（>350字）共 {len(long_paras)} 处（P{long_paras[:5]}）")
+        if paren_chains:
+            warnings.append(f"[DOCX:{docx_path.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 处（P{paren_chains[:5]}）")
+        if long_parens:
+            warnings.append(f"[DOCX:{docx_path.name}] 超长中文括号（≥25字）共 {len(long_parens)} 处（P{long_parens[:5]}）")
 
     print(f"[DOCX] {docx_path.name}: 图={imgs}, 表={tbls}, 公式={omaths}")
     return issues, warnings

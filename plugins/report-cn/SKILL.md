@@ -28,7 +28,7 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 | `docx_template` | 生成可视化 Word 样式母版 | `-o/--out <路径>`（默认 `docs/templates/样式模板.docx`）、`--title`、`--org`、`--date`、`--overwrite`、`--json` |
 | `tex_to_docx` | LaTeX → Word（可选 PDF） | `--tex <main.tex>`（必填）、`-o/--out`、`--outdir`、`--name`、`--template <style.docx>`、`--bib <.bib>`、`--csl <.csl>`、`--with-pdf`、`--no-cn-heading`、`--no-toc`、`--no-polish`、`--polish-only <步骤>`、`--polish-skip <步骤>`、`--overwrite`、`--json` |
 | `docx_polish` | Word OOXML 分步精修 | `<input.docx>`、`-o/--out <路径>`（默认原地覆盖）、`--only <步骤>`、`--skip <步骤>`、`--list-steps`、`--no-audit`、`--json`；步骤含 `eq,eq_indent,bookmark,table,figure,page,math_space,bib_etal,zwsp,order` |
-| `docx_ooxml` | OOXML 审计与样式母版体检 | 子命令 `audit <docx> [--json]` 或 `check-template <template.docx> [--json]` |
+| `docx_ooxml` | 样式母版体检与底层原语 | 主要用于 `check-template <template.docx> [--json]`（也保留 `audit <docx> [--json]`；日常 `.docx` 质检统一走 `awkit lint --docx`） |
 | `latex_to_omml` | PPT 原生可编辑 OMML 公式 | 单条 `--latex "E=mc^2"` 或批量 `--input <eq.json> -o/--out <omml.json>`；可选 `--sizes 11,12`、`--color 1A1A1A`、`--cjk-font 微软雅黑` |
 | `render_preview` | 导出逐页 PNG 视觉抽检 | `<input.docx\|.pptx\|.pdf>`、`-o/--outdir <目录>`（默认 `.awkit/tmp/preview/<文件名>`）、`--dpi 150`、`--pages 1-3,8`、`--json` |
 
@@ -44,7 +44,7 @@ awkit run report-cn render_preview -- docs/out.docx --pages 1-3,10 --dpi 150
 - 按交付物类型运行自动化红线与术语自检：`awkit lint --tex docs/main.tex` | `--md docs/draft.md` | `--docx docs/out.docx` | `--pptx docs/slides.pptx`。
 - **参数与单文件覆写定制**：
   - 项目级默认参数可在 `.awkit/config.json` 的 `plugins.report-cn` 中配置（`awkit run` 自动透传，CLI 显式参数优先）：支持 `polish_only` / `polish_skip`、`title` / `org` / `date`、`outdir` / `template`、`dpi` / `preview_pages`；
-  - 词表与阈值优先在 `.awkit/config.json` 配置 `options.markdown`（`banned_terms` / `allowed_terms` / `extra_banned_file`）；
+  - 词表与质检选项在 `.awkit/config.json` 的 `options` 中配置：支持 `banned_terms` / `allowed_terms` / `extra_banned_file` / `check_prose_style`（默认 `false`，控制超长段与括号节奏告警）/ `check_results_freshness`（默认 `false`，控制 `results/` 时间戳滞后提醒）/ `pptx_min_font_pt`（默认 `10.0`）；
   - 若需项目级微调词表或任意脚本（如 `docx_template.py`），运行 `awkit plugin show report-cn --list` 与 `awkit plugin show report-cn <rel_file>` 查看原文后，直接写入 `.awkit/plugins/report-cn/<rel_file>` 覆写。
 
 ## 5. 逐页视觉抽检与避坑提示

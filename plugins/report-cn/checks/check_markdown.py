@@ -17,7 +17,6 @@ except ImportError:
     if _checks_dir not in sys.path:
         sys.path.insert(0, _checks_dir)
     import _doc_common
-ISOLATED_YANJIU_RE = _doc_common.ISOLATED_YANJIU_RE
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 SCI_NOTATION_RE = _doc_common.SCI_NOTATION_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
@@ -32,7 +31,7 @@ _MD_NON_PROSE_RE = re.compile(
 )
 
 NAME = "markdown"
-DESCRIPTION = "检查 Markdown 正文禁用词、科学计数法、零宽空格与段落节奏"
+DESCRIPTION = "检查 Markdown 正文禁用词、科学计数法、零宽空格与可选段落节奏"
 CLI_TRIGGERS = ("md",)
 
 
@@ -92,42 +91,39 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         if zwsp_hits:
             issues.append(f"[MD:{md_path.name}] 含零宽空格 U+200B 出现于 L{zwsp_hits[:5]}")
 
-        prose_blocks: list[tuple[int, str]] = []
-        cur_start: int | None = None
-        cur_parts: list[str] = []
-        prev_ln = 0
-        for ln, l in active_lines:
-            s = l.strip()
-            is_non_prose = not s or bool(_MD_NON_PROSE_RE.match(s))
-            if is_non_prose or (cur_start is not None and ln != prev_ln + 1):
-                if cur_start is not None:
-                    prose_blocks.append((cur_start, "".join(cur_parts)))
-                    cur_start, cur_parts = None, []
-                if is_non_prose:
-                    prev_ln = ln
-                    continue
-            if cur_start is None:
-                cur_start = ln
-            cur_parts.append(s)
-            prev_ln = ln
-        if cur_start is not None:
-            prose_blocks.append((cur_start, "".join(cur_parts)))
+        if bool(ctx.options(NAME).get("check_prose_style", False)):
+            prose_blocks: list[tuple[int, str]] = []
+            cur_start: int | None = None
+            cur_parts: list[str] = []
+            prev_ln = 0
+            for ln, l in active_lines:
+                s = l.strip()
+                is_non_prose = not s or bool(_MD_NON_PROSE_RE.match(s))
+                if is_non_prose or (cur_start is not None and ln != prev_ln + 1):
+                    if cur_start is not None:
+                        prose_blocks.append((cur_start, "".join(cur_parts)))
+                        cur_start, cur_parts = None, []
+                    if is_non_prose:
+                        prev_ln = ln
+                        continue
+                if cur_start is None:
+                    cur_start = ln
+                cur_parts.append(s)
+                prev_ln = ln
+            if cur_start is not None:
+                prose_blocks.append((cur_start, "".join(cur_parts)))
 
-        long_paras = [ln for ln, blk in prose_blocks if cjk_char_len(blk) > 350]
-        if long_paras:
-            warnings.append(f"[MD:{md_path.name}] 超长自然段（>350字）共 {len(long_paras)} 段（L{long_paras[:5]}）")
+            long_paras = [ln for ln, blk in prose_blocks if cjk_char_len(blk) > 350]
+            if long_paras:
+                warnings.append(f"[MD:{md_path.name}] 超长自然段（>350字）共 {len(long_paras)} 段（L{long_paras[:5]}）")
 
-        paren_chains = [ln for ln, blk in prose_blocks if blk.count("（") >= 4]
-        if paren_chains:
-            warnings.append(f"[MD:{md_path.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 段（L{paren_chains[:5]}）")
+            paren_chains = [ln for ln, blk in prose_blocks if blk.count("（") >= 4]
+            if paren_chains:
+                warnings.append(f"[MD:{md_path.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 段（L{paren_chains[:5]}）")
 
-        long_parens = [i for i, l in active_lines if LONG_CN_PAREN_RE.search(l)]
-        if long_parens:
-            warnings.append(f"[MD:{md_path.name}] 超长中文括号（≥25字）共 {len(long_parens)} 行（L{long_parens[:5]}）")
-
-        isolated = [i for i, l in active_lines if ISOLATED_YANJIU_RE.search(l)]
-        if isolated:
-            warnings.append(f"[MD:{md_path.name}] 疑似孤立“研究”主语残痕共 {len(isolated)} 行（L{isolated[:5]}）")
+            long_parens = [i for i, l in active_lines if LONG_CN_PAREN_RE.search(l)]
+            if long_parens:
+                warnings.append(f"[MD:{md_path.name}] 超长中文括号（≥25字）共 {len(long_parens)} 行（L{long_parens[:5]}）")
 
         print(f"[MD] {md_path.name}: 扫描正文行数={len(active_lines)}")
     return issues, warnings

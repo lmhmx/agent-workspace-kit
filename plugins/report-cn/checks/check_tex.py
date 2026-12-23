@@ -17,7 +17,6 @@ except ImportError:
     if _checks_dir not in sys.path:
         sys.path.insert(0, _checks_dir)
     import _doc_common
-ISOLATED_YANJIU_RE = _doc_common.ISOLATED_YANJIU_RE
 LONG_CN_PAREN_RE = _doc_common.LONG_CN_PAREN_RE
 check_deliverable_freshness = _doc_common.check_deliverable_freshness
 check_terms_in_units = _doc_common.check_terms_in_units
@@ -39,11 +38,14 @@ TEX_FORMAT_REDLINES: list[tuple[str, str]] = [
     (r"(?:[\u4e00-\u9fff]''|''[\u4e00-\u9fff])", "中文语境错位双单引号 ''"),
     (r"\\begin\{verbatim\}", "残留 verbatim 代码块"),
     (r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])", "代码式科学计数法"),
-    (r"×", "Unicode 乘号 ×（请用 \\times）"),
+    (r"\\!", "LaTeX 负空格 \\!（转 Word OMML 可能产生 U+200B 乱码框）"),
+]
+
+TEX_STYLE_WARNINGS: list[tuple[str, str]] = [
+    (r"×", "Unicode 乘号 ×（建议改用 \\times）"),
     (r"^\s*\\(?:section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{[^}]*[（(][^}]*\}", "小节标题含括号"),
     (r"\\caption\*?(?:\[[^\]]*\])?\{[^}]*（[^}]*\}", "图表题注含中文括号"),
     (r"[\u4e00-\u9fff]\s*---\s*[\u4e00-\u9fff]", "中文正文破折号 ---"),
-    (r"\\!", "LaTeX 负空格 \\!（转 Word OMML 可能产生 U+200B 乱码框）"),
 ]
 
 _HEADING_CMD_RE = re.compile(r"^\s*\\(chapter|section|subsection|subsubsection|paragraph)(\*)?")
@@ -380,6 +382,7 @@ def _scan_single_tex(
     graphics_paths: list[Path] | None = None,
     forbid_dollar: bool = False,
     has_chapter: bool = True,
+    check_prose_style: bool = False,
 ) -> tuple[list[str], list[str], int, int]:
     issues: list[str] = []
     warnings: list[str] = []
@@ -408,7 +411,7 @@ def _scan_single_tex(
     if cur_sub is not None and cnt == 1:
         singletons.append(cur_sub)
     if singletons:
-        issues.append(f"[TEX:{fp.name}] 独生子四级标题 {len(singletons)} 处: {singletons}")
+        warnings.append(f"[TEX:{fp.name}] 独生子四级标题 {len(singletons)} 处: {singletons}")
 
     in_lt = False
     has_efh = False
@@ -428,16 +431,22 @@ def _scan_single_tex(
         issues.append(f"[TEX:{fp.name}] longtable 缺少 \\endfirsthead: L{missing_efh}")
 
     for pat_str, name in TEX_FORMAT_REDLINES:
-        if name == "小节标题含括号":
-            hits = [i for i, l in enumerate(lines, 1) if l.strip() and _has_heading_paren(l)]
-        elif name == "图表题注含中文括号":
-            hits = [i for i, l in enumerate(lines, 1) if l.strip() and _has_caption_cn_paren(l)]
-        elif name == "代码式科学计数法":
+        if name == "代码式科学计数法":
             hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, _strip_siunitx(l))]
         else:
             hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, l)]
         if hits:
             issues.append(f"[TEX:{fp.name}] 格式红线 [{name}] 出现于 L{hits[:5]}")
+
+    for pat_str, name in TEX_STYLE_WARNINGS:
+        if name == "小节标题含括号":
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and _has_heading_paren(l)]
+        elif name == "图表题注含中文括号":
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and _has_caption_cn_paren(l)]
+        else:
+            hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(pat_str, l)]
+        if hits:
+            warnings.append(f"[TEX:{fp.name}] 排版风格提示 [{name}] 出现于 L{hits[:5]}")
 
     dollar_hits = [i for i, l in enumerate(lines, 1) if l.strip() and re.search(r"(?<!\\)(?:\\\\)*\$", l)]
     if dollar_hits:
@@ -447,49 +456,43 @@ def _scan_single_tex(
         else:
             warnings.append(msg)
 
-    long_parens = [
-        i for i, l in enumerate(lines, 1)
-        if l.strip() and LONG_CN_PAREN_RE.search(_strip_tex_for_paren_check(l))
-    ]
-    if long_parens:
-        warnings.append(f"[TEX:{fp.name}] 超长中文括号（≥25字）共 {len(long_parens)} 行（L{long_parens[:5]}）")
+    if check_prose_style:
+        long_parens = [
+            i for i, l in enumerate(lines, 1)
+            if l.strip() and LONG_CN_PAREN_RE.search(_strip_tex_for_paren_check(l))
+        ]
+        if long_parens:
+            warnings.append(f"[TEX:{fp.name}] 超长中文括号（≥25字）共 {len(long_parens)} 行（L{long_parens[:5]}）")
 
-    prose_blocks: list[tuple[int, str]] = []
-    cur_start: int | None = None
-    cur_parts: list[str] = []
-    for ln, l in enumerate(lines, 1):
-        s = l.strip()
-        if not s or s.startswith("\\") or "&" in s or "\\\\" in s:
-            if cur_start is not None:
-                prose_blocks.append((cur_start, "".join(cur_parts)))
-                cur_start, cur_parts = None, []
-            continue
-        if cur_start is None:
-            cur_start = ln
-        cur_parts.append(s)
-    if cur_start is not None:
-        prose_blocks.append((cur_start, "".join(cur_parts)))
+        prose_blocks: list[tuple[int, str]] = []
+        cur_start: int | None = None
+        cur_parts: list[str] = []
+        for ln, l in enumerate(lines, 1):
+            s = l.strip()
+            if not s or s.startswith("\\") or "&" in s or "\\\\" in s:
+                if cur_start is not None:
+                    prose_blocks.append((cur_start, "".join(cur_parts)))
+                    cur_start, cur_parts = None, []
+                continue
+            if cur_start is None:
+                cur_start = ln
+            cur_parts.append(s)
+        if cur_start is not None:
+            prose_blocks.append((cur_start, "".join(cur_parts)))
 
-    paren_chains = [
-        ln for ln, blk in prose_blocks
-        if not blk.startswith(("其中", "式中")) and _strip_tex_for_paren_check(blk).count("（") >= 4
-    ]
-    if paren_chains:
-        warnings.append(f"[TEX:{fp.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 段（L{paren_chains[:5]}）")
+        paren_chains = [
+            ln for ln, blk in prose_blocks
+            if not blk.startswith(("其中", "式中")) and _strip_tex_for_paren_check(blk).count("（") >= 4
+        ]
+        if paren_chains:
+            warnings.append(f"[TEX:{fp.name}] 中文括号串烧（单段≥4对）共 {len(paren_chains)} 段（L{paren_chains[:5]}）")
 
-    long_paras = [
-        ln for ln, blk in prose_blocks
-        if cjk_char_len(_strip_tex_for_paren_check(blk)) > 350
-    ]
-    if long_paras:
-        warnings.append(f"[TEX:{fp.name}] 超长自然段（>350字）共 {len(long_paras)} 段（L{long_paras[:5]}）")
-
-    isolated = [
-        i for i, l in enumerate(lines, 1)
-        if l.strip() and ISOLATED_YANJIU_RE.search(l)
-    ]
-    if isolated:
-        warnings.append(f"[TEX:{fp.name}] 疑似孤立“研究”主语残痕共 {len(isolated)} 行（L{isolated[:5]}）")
+        long_paras = [
+            ln for ln, blk in prose_blocks
+            if cjk_char_len(_strip_tex_for_paren_check(blk)) > 350
+        ]
+        if long_paras:
+            warnings.append(f"[TEX:{fp.name}] 超长自然段（>350字）共 {len(long_paras)} 段（L{long_paras[:5]}）")
 
     missing_imgs: list[str] = []
     seen_imgs: set[str] = set()
@@ -550,7 +553,9 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
         shared_labels.update(_collect_tex_labels(tree_files))
 
     seen_checked: set[Path] = set()
-    forbid_dollar = bool(ctx.options(NAME).get("tex_forbid_dollar", False))
+    tex_opts = ctx.options(NAME)
+    forbid_dollar = bool(tex_opts.get("tex_forbid_dollar", False))
+    check_prose_style = bool(tex_opts.get("check_prose_style", False))
     for tp, tree_files in trees.items():
         refs: set[str] = set()
         tree_units: list[tuple[str, str]] = []
@@ -585,6 +590,7 @@ def run(ctx: LintContext) -> tuple[list[str], list[str]]:
                     graphics_paths=graphics_paths,
                     forbid_dollar=forbid_dollar,
                     has_chapter=has_chapter,
+                    check_prose_style=check_prose_style,
                 )
                 issues.extend(f_iss)
                 warnings.extend(f_warn)
