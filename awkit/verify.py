@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .common import COMPOSE_REL, CONFIG_REL, is_in_container
+from .common import COMPOSE_REL, CONFIG_REL, is_in_container, read_docker_env
 
 VERIFY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
@@ -169,6 +170,23 @@ def select_changed_verify_names(
     return True, changed_paths, selected
 
 
+def _build_verify_env(root: Path, in_docker: bool) -> dict[str, str] | None:
+    """本机执行时若项目存在 .venv 且未激活其他 VIRTUAL_ENV，优先将其 bin/Scripts 前置到 PATH。"""
+    if in_docker or is_in_container() or os.environ.get("VIRTUAL_ENV", "").strip():
+        return None
+    venv_dir = root / ".venv"
+    if not venv_dir.is_dir():
+        return None
+    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+    if not bin_dir.is_dir():
+        return None
+    env = dict(os.environ)
+    old_path = env.get("PATH", "")
+    env["PATH"] = f"{bin_dir}{os.pathsep}{old_path}" if old_path else str(bin_dir)
+    env["VIRTUAL_ENV"] = str(venv_dir)
+    return env
+
+
 def _build_exec_plan(root: Path, cmd: str, in_docker: bool) -> tuple[list[str] | str, bool]:
     """返回 (popen_args, use_shell)。"""
     if in_docker and not is_in_container():
@@ -184,6 +202,7 @@ def run_verify(
     run_all: bool = False,
     list_only: bool = False,
     in_docker: bool = False,
+    fail_fast: bool = False,
     dry_run: bool = False,
     as_json: bool = False,
 ) -> int:
@@ -226,13 +245,25 @@ def run_verify(
             print(f"[VERIFY] {msg}")
         return 0
 
-    if in_docker and not is_in_container() and not (root_res / COMPOSE_REL).is_file():
-        msg = f"指定了 --docker，但项目未启用容器编排（缺少 {COMPOSE_REL}）。"
-        if as_json:
-            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
-        else:
-            print(f"[ERROR] {msg}", file=sys.stderr)
-        return 1
+    if in_docker and not is_in_container():
+        if not (root_res / COMPOSE_REL).is_file():
+            msg = f"指定了 --docker，但项目未启用容器编排（缺少 {COMPOSE_REL}）。"
+            if as_json:
+                print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[ERROR] {msg}", file=sys.stderr)
+            return 1
+        docker_target = (read_docker_env(root_res).get("DOCKER_TARGET") or "local").strip().lower()
+        if docker_target == "remote-ssh":
+            msg = (
+                "当前项目配置为 DOCKER_TARGET=remote-ssh，无法在本地执行 `docker compose exec`；"
+                "请在远程服务器原位执行或使用 `awkit run remote-docker remote_docker -- exec ...`。"
+            )
+            if as_json:
+                print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[ERROR] {msg}", file=sys.stderr)
+            return 1
 
     selected: list[tuple[str, list[str]]] = []
     changed_paths: list[str] = []
@@ -281,6 +312,7 @@ def run_verify(
             return 1
         selected = [(n, []) for n in parsed_names]
 
+    verify_env = _build_verify_env(root_res, in_docker)
     results: list[dict[str, Any]] = []
     overall_ok = True
     for name, matched in selected:
@@ -315,6 +347,7 @@ def run_verify(
                 popen_args,
                 shell=use_shell,
                 cwd=str(root_res),
+                env=verify_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -326,6 +359,7 @@ def run_verify(
                 popen_args,
                 shell=use_shell,
                 cwd=str(root_res),
+                env=verify_env,
                 check=False,
             )
         elapsed = round(time.monotonic() - t0, 3)
@@ -347,6 +381,8 @@ def run_verify(
         if not as_json:
             status = "PASS" if ok else f"FAIL (rc={proc.returncode})"
             print(f"[VERIFY] {name}: {status} ({elapsed:.2f}s)")
+        if not ok and fail_fast:
+            break
 
     if as_json:
         print(

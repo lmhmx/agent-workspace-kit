@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模板派生与升级共用的公共引擎（纯标准库，直接复用 awkit.plugin_runtime）。"""
+"""模板派生与升级共用的公共引擎（纯标准库，Level 1 最底层原语，禁止依赖同包其他模块）。"""
 from __future__ import annotations
 
 import importlib.metadata
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
 import tomllib
 from datetime import timedelta, timezone
 from pathlib import Path
-from typing import Any
-
-from . import plugin_runtime
+from typing import Any, Callable, Mapping
 
 DIST_NAME = "agent-workspace-kit"
 
@@ -71,17 +70,207 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DIR_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 LEFTOVER_RE = re.compile(r"\{\{(?:PROJECT_NAME|PROJECT_TITLE|PROJECT_DESC|INIT_DATE|KIT_VERSION)\}\}")
 
-COMPOSE_REL: str = plugin_runtime.COMPOSE_REL
-DOCKER_ENV_REL: str = plugin_runtime.DOCKER_ENV_REL
-DOCKER_ENV_AUTO_MARKER: str = plugin_runtime.DOCKER_ENV_AUTO_MARKER
-DOCKER_ENV_TEMPLATE: str = plugin_runtime.DOCKER_ENV_TEMPLATE
+COMPOSE_REL = ".docker/compose.yml"
+DOCKER_ENV_REL = ".docker/.env"
+DOCKER_ENV_AUTO_MARKER = "# --- 脚本自动维护区（由 awkit plugin sync 自动探测写入） ---"
+DOCKER_ENV_TEMPLATE = (
+    "# 本机私有容器环境配置（已 .gitignore，严禁提交 IP/密码/密钥；AI 禁止直接读写本文件）\n"
+    "# 权责分工：人类维护下方「人类配置区」的执行模式与连接变量；脚本仅在「脚本自动维护区」就地合并宿主机探测项，保留全部注释与自定义键。\n"
+    "# 支持变量说明：\n"
+    "#   DOCKER_TARGET        执行目标：local（默认：代码与 Docker 同机）| remote-ssh（本地会话跨机经 SSH 原位操纵远程服务器）\n"
+    "#   REMOTE_SSH_HOST      remote-ssh 必填：~/.ssh/config 中的主机别名（勿写明文密码）\n"
+    "#   REMOTE_PROJECT_DIR   remote-ssh 必填：远程服务器上的项目绝对路径（如 /data/projects/my_proj）\n"
+    "#   REMOTE_COMPOSE_FILE  remote-ssh 可选：远程编排文件相对路径（默认 .docker/compose.yml）\n"
+    "#   REMOTE_SSH_OPTS      remote-ssh 可选：额外 SSH 安全参数（如 -o ConnectTimeout=10）\n"
+    "#   COMPOSE_PROJECT_NAME 可选：覆写 Docker Compose 栈名（默认取 .docker/compose.yml 中的项目名）\n"
+    "#   APT_MIRROR           可选：构建基础镜像时的 Debian APT 镜像源（置空则回退官方源）\n"
+    "#   PIP_INDEX_URL        可选：容器构建时的 PyPI 镜像源（置空则回退官方源）\n"
+    "\n"
+    "# --- 人类配置区（取消注释并按本机需要填写；插件同步与容器重建严格保留） ---\n"
+    "# DOCKER_TARGET=local\n"
+    "# REMOTE_SSH_HOST=my-gpu-server\n"
+    "# REMOTE_PROJECT_DIR=/data/projects/my_proj\n"
+    "# REMOTE_COMPOSE_FILE=.docker/compose.yml\n"
+    "# REMOTE_SSH_OPTS=-o ConnectTimeout=10\n"
+    "# COMPOSE_PROJECT_NAME=\n"
+    "# APT_MIRROR=mirrors.tuna.tsinghua.edu.cn\n"
+    "# PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple\n"
+    "\n"
+    f"{DOCKER_ENV_AUTO_MARKER}\n"
+)
+_ENV_ASSIGN_LINE_RE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)$")
 
-detect_host_fonts_dir = plugin_runtime.detect_host_fonts_dir
-detect_host_uid_gid = plugin_runtime.detect_host_uid_gid
-parse_env_text = plugin_runtime.parse_env_text
-read_docker_env = plugin_runtime.read_docker_env
-render_docker_env_text = plugin_runtime.render_docker_env_text
-write_docker_env = plugin_runtime.write_docker_env
+
+def detect_host_fonts_dir(
+    system: str | None = None,
+    env: Mapping[str, str] | None = None,
+    exists_fn: Callable[[str], bool] | None = None,
+) -> str:
+    """自动探测宿主机字体目录；未命中时返回空串（由插件编排回退内置空字体目录）。"""
+    sys_name = system or platform.system()
+    env_map = env if env is not None else os.environ
+    exists = exists_fn or (lambda p: Path(p).is_dir())
+
+    candidates: list[str] = []
+    if sys_name == "Windows":
+        win_dir = env_map.get("WINDIR", "C:/Windows").replace("\\", "/").rstrip("/")
+        candidates.extend([f"{win_dir}/Fonts", "C:/Windows/Fonts"])
+    elif sys_name == "Darwin":
+        candidates.extend(["/Library/Fonts", "/System/Library/Fonts"])
+    elif sys_name == "Linux":
+        candidates.extend(["/mnt/c/Windows/Fonts", "/usr/share/fonts", "/usr/local/share/fonts"])
+
+    seen: set[str] = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if exists(cand):
+            return cand
+    return ""
+
+
+def detect_host_uid_gid(system: str | None = None) -> tuple[int, int]:
+    """在 Linux / macOS 宿主机探测当前 UID/GID，避免容器产物变成 root 属主；Windows 返回 (0, 0)。"""
+    sys_name = system or platform.system()
+    if sys_name in ("Linux", "Darwin") and hasattr(os, "getuid") and hasattr(os, "getgid"):
+        return int(os.getuid()), int(os.getgid())
+    return 0, 0
+
+
+def parse_env_text(text: str) -> dict[str, str]:
+    """解析 .env 文本中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
+    result: dict[str, str] = {}
+    for raw in text.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            v = v[1:-1]
+        if k:
+            result[k] = v
+    return result
+
+
+def read_docker_env(root: Path) -> dict[str, str]:
+    """读取项目 .docker/.env 中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
+    env_path = root / DOCKER_ENV_REL
+    if not env_path.is_file():
+        return {}
+    try:
+        return parse_env_text(env_path.read_text(encoding="utf-8-sig"))
+    except OSError:
+        return {}
+
+
+def render_docker_env_text(
+    existing_text: str | None,
+    *,
+    fonts_dir: str | None = None,
+    remove_fonts_dir: bool = False,
+    uid_gid: tuple[int, int] | None = None,
+) -> str:
+    """按就地更新策略生成 .docker/.env 文本，完整保留全部注释、空行、示例与用户自定义键。"""
+    existing_keys = set(parse_env_text(existing_text or "").keys())
+    updates: dict[str, str] = {}
+    removals: set[str] = set()
+
+    if remove_fonts_dir:
+        removals.add("HOST_FONTS_DIR")
+    elif fonts_dir is not None:
+        if fonts_dir:
+            updates["HOST_FONTS_DIR"] = fonts_dir
+        else:
+            removals.add("HOST_FONTS_DIR")
+
+    if uid_gid is not None:
+        if uid_gid != (0, 0) or "HOST_UID" in existing_keys:
+            updates["HOST_UID"] = str(uid_gid[0])
+        if uid_gid != (0, 0) or "HOST_GID" in existing_keys:
+            updates["HOST_GID"] = str(uid_gid[1])
+
+    if existing_text is None:
+        src_lines = DOCKER_ENV_TEMPLATE.splitlines()
+    else:
+        src_lines = existing_text.lstrip("\ufeff").replace("\r\n", "\n").splitlines()
+
+    new_lines: list[str] = []
+    seen_updated: set[str] = set()
+    for line in src_lines:
+        m = _ENV_ASSIGN_LINE_RE.match(line)
+        if m:
+            key = m.group(2)
+            if key in removals:
+                continue
+            if key in updates:
+                if key not in seen_updated:
+                    new_lines.append(f"{key}={updates[key]}")
+                    seen_updated.add(key)
+                continue
+        new_lines.append(line)
+
+    missing_entries = [f"{k}={v}" for k, v in updates.items() if k not in seen_updated]
+    if missing_entries:
+        marker_idx = next(
+            (idx for idx, ln in enumerate(new_lines) if ln.strip() == DOCKER_ENV_AUTO_MARKER),
+            None,
+        )
+        if marker_idx is not None:
+            insert_at = marker_idx + 1
+            while (
+                insert_at < len(new_lines)
+                and new_lines[insert_at].strip()
+                and not new_lines[insert_at].lstrip().startswith("#")
+            ):
+                insert_at += 1
+            new_lines[insert_at:insert_at] = missing_entries
+        else:
+            if new_lines and new_lines[-1].strip():
+                new_lines.append("")
+            new_lines.append(DOCKER_ENV_AUTO_MARKER)
+            new_lines.extend(missing_entries)
+
+    return "\n".join(new_lines) + "\n"
+
+
+def write_docker_env(
+    root: Path,
+    fonts_dir: str | None = None,
+    uid_gid: tuple[int, int] | None = None,
+    *,
+    remove_fonts_dir: bool = False,
+) -> Path:
+    """创建或就地更新项目 .docker/.env（保留全部人类注释与自定义键，绝不因移除单个变量而删除文件）。"""
+    env_path = root / DOCKER_ENV_REL
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = env_path.read_text(encoding="utf-8-sig") if env_path.is_file() else None
+    rendered = render_docker_env_text(
+        existing,
+        fonts_dir=fonts_dir,
+        remove_fonts_dir=remove_fonts_dir,
+        uid_gid=uid_gid,
+    )
+    if existing is None or existing.replace("\r\n", "\n") != rendered:
+        env_path.write_text(rendered, encoding="utf-8", newline="\n")
+    return env_path
+
+
+def parse_default_base_image_from_compose(compose_text: str) -> str:
+    m = re.search(r"^\s*BASE_IMAGE:\s*(\S+)", compose_text, re.MULTILINE)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    return "common-ai-base:1"
+
+
+def infer_project_name(dest: Path) -> str:
+    """将目录名规整为合法的项目/Compose 栈名（匹配 NAME_RE）。"""
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", dest.name.lower())
+    cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned).strip("-_")
+    if not cleaned or not NAME_RE.match(cleaned):
+        return "workspace"
+    return cleaned
 
 
 def resolve_default_dest(explicit_dest: Path | None = None) -> Path:
@@ -120,7 +309,7 @@ def parse_base_image(compose_path: Path | None = None) -> str:
     target = compose_path or (DOCKER_PROJECT_TEMPLATE_DIR / "compose.yml")
     if not target.is_file():
         return "common-ai-base:1"
-    return str(plugin_runtime.parse_default_base_image_from_compose(target.read_text(encoding="utf-8-sig")))
+    return str(parse_default_base_image_from_compose(target.read_text(encoding="utf-8-sig")))
 
 
 def parse_kit_version() -> str:
@@ -212,7 +401,7 @@ def get_kit_commit() -> str:
 
 
 def _parse_semver(ver: str) -> tuple[int, int, int] | None:
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", ver.strip().lstrip("v"))
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", ver.strip())
     if not m:
         return None
     return int(m.group(1)), int(m.group(2)), int(m.group(3))

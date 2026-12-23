@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D056`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查与 `init --in-place`）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D057`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`lint`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、4 个内置插件、注释级 `@HUMAN` 全项目扫描、`reference/`/`releases/` 保护、`.docker/` 同步漂移检查、`init --in-place` 及 L1/L2 单向依赖扶正）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -368,3 +368,13 @@
   - `awkit init --in-place` 仅补齐缺失模板文件并合并 `enabled_plugins`，不覆写已有文件；`awkit run` 在宿主机优先解析 `.venv` 解释器；Docker 构建自动去重合并根目录 `requirements.txt`。
   - 清理 `common.py`/`plugins.py`/`plugin_runtime.py` 中 D052 裁撤后的无用函数，并将 `plugin deps` 编排逻辑下沉出 `cli.py`。
 - **原因与否决方案**：消除过期文档对 AI 的误导、提升既有项目接入与本机/容器切换体验并保持核心引擎精简。
+
+## D057 扶正 L1-L4 单向依赖并完善 `lint`/`brief`/`verify`/`init`/`plugin new`
+
+- **日期**：2026-12-23 ｜ **状态**：生效
+- **决策**：消除 `common.py` 对 `plugin_runtime.py` 的反向依赖与死代码，修复 `lint` 损坏插件 fail-open 与 `brief` 退出码/三引号解析，并补齐日常使用高频体验项。
+- **核心约定与边界**：
+  - `.docker/.env` 探测读写与 `infer_project_name` 下沉至 `common.py`（L1 零同包导入），移除 `discover_installed_plugins`、`skip_log_render`、`sys.modules['lint_checks']` 与失效路径分支，统一 `docker_images.format_bootstrap_guidance()`。
+  - `Plugin Contract v1` 新增可选 `contributions.docker.requires_docker` 消除插件名硬编码；`awkit lint` 对损坏/未知插件 fail-closed 并纳入 `docs/*.md` 断链检查。
+  - `awkit brief` 退出码对齐 `ok`、支持 `--all-human` 与 Python 三引号屏蔽；`awkit run --verify` 自动注入 `.venv` 到 `PATH`、阻断 `remote-ssh` 误跑 `--docker` 并支持 `--fail-fast`；`awkit init` 支持省略 `--name` 自动推断，`awkit plugin new` 新增 `--with-tool`。
+- **原因与否决方案**：守住四层单向 DAG 与 fail-closed 门禁底线，降低老项目接入、自定义插件开发与日常分模块验证的摩擦。

@@ -36,7 +36,7 @@ Level 2 · 单源运行时与支撑层（禁止依赖 Level 3/4）
   └── lint_checks/                      # LintContext 与极简 check_governance.py（密钥、断链、reference/releases 保护与 .docker/ 同步漂移）
 
 Level 1 · 最底层原语（禁止依赖同包其他模块）
-  └── common.py                         # 路径常量、哈希、桥接/配置读写、资源路径与向上寻根
+  └── common.py                         # 路径常量、项目配置、.docker/.env 读写与环境探测、项目名推断、资源路径与向上寻根
 ```
 
 ---
@@ -48,7 +48,7 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 | **项目配置** | `.awkit/config.json` | 声明 `enabled_plugins`、可选 `verify`、质检开关与插件参数 |
 | **混合插件解析** | 内置 `plugins/` + `.awkit/plugins/<id>/` | 本地同名相对路径自动覆写内置单文件；本地目录名须与 `id` 一致且禁止抢注未启用内置 ID |
 | **极简治理边界** | `awkit/lint_checks/check_governance.py` | 校验 `.gitignore` 密钥兜底、核心文档相对路径断链、`reference/` 只读与 `releases/` 只增不改，以及 `.docker/` 插件同步漂移；不校验排版格式、字数、日期或哈希 |
-| **退出码契约** | 全局 CLI | `0` 成功；`1` 参数/校验/质检/运行失败 |
+| **退出码契约** | 全局 CLI | `0` 成功；`1` 参数/校验/质检/运行失败（`brief` 遇 `plugin_errors` 或 `verify_error` 亦返回 `1`） |
 
 ---
 

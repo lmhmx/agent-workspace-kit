@@ -155,31 +155,20 @@ def _cmd_plugin_add(argv: list[str]) -> int:
             rc_img = docker_images.cmd_build_image(dest=dest_res, targets=[])
             if rc_img != 0:
                 return rc_img
-        if not is_in_container():
-            compose_cmd = f"docker compose -f {COMPOSE_REL}"
-            registry = docker_images.collect_base_images(dest_res)
-            try:
-                required_specs = docker_images.required_images_for_project(dest_res, registry)
-            except ValueError as exc:
-                print(f"[WARN] 基础镜像依赖链提示: {exc}", file=sys.stderr)
-                required_specs = []
-            missing = [
-                spec.name for spec in required_specs
-                if docker_images.docker_image_exists(spec.image) is False
-            ]
-            print("[INFO] 容器生效下一步:")
-            step = 1
-            if missing:
-                print(f"  {step}) 构建所需基础镜像（仅本机首次需要）: awkit docker build {' '.join(missing)} --dest .")
-                step += 1
-            print(f"  {step}) 重建并启动容器: {compose_cmd} up -d --build")
-        else:
-            print(
-                f"[WARN] 当前运行在容器内，{COMPOSE_REL} 或容器依赖已更新；"
-                f"请回到宿主机执行 `awkit plugin sync && docker compose -f {COMPOSE_REL} up -d --build`（或 Rebuild Container）使其生效。"
-            )
+        bootstrap = sync.get("docker_bootstrap")
+        if not isinstance(bootstrap, dict):
+            bootstrap = docker_images.inspect_docker_bootstrap(dest_res)
+        for line in docker_images.format_bootstrap_guidance(
+            bootstrap,
+            ready_heading="[INFO] 容器生效下一步：",
+            missing_heading="[INFO] 容器生效下一步：",
+        ):
+            if line.startswith("[WARN]"):
+                print(line, file=sys.stderr)
+            else:
+                print(line)
     elif not has_compose:
-        if pid in ("remote-docker", "vscode-devcontainer"):
+        if info.get("requires_docker"):
             print(
                 f"[WARN] 插件 `{pid}` 依赖 .docker/ 容器编排；当前为纯本机模式，"
                 "请运行 `awkit docker init` 启用容器编排后再配合使用。"
@@ -237,6 +226,7 @@ def _cmd_plugin_new(argv: list[str]) -> int:
     ap.add_argument("--dest", default=None, type=Path, help="输出根目录或目标派生项目目录（默认当前目录，--install 时自动向上寻根）")
     ap.add_argument("--name", default="", help="可选：插件展示名称（默认同 plugin_id）")
     ap.add_argument("--with-check", action="store_true", help="生成示例质检模块 checks/check_<id>.py")
+    ap.add_argument("--with-tool", action="store_true", help="生成示例 CLI 工具脚本 scripts/<id>.py")
     ap.add_argument("--with-docker", action="store_true", help="生成容器增量 Python 依赖文件 requirements.txt")
     ap.add_argument("--install", action="store_true", help="直接生成到 <dest>/.awkit/plugins/<id>/ 并在派生项目中同步宿主配置")
     args = ap.parse_args(argv)
@@ -248,6 +238,7 @@ def _cmd_plugin_new(argv: list[str]) -> int:
             eff_dest,
             name=args.name,
             with_check=args.with_check,
+            with_tool=args.with_tool,
             with_docker=args.with_docker,
             install=args.install,
         )
@@ -340,19 +331,11 @@ def _cmd_plugin_sync(argv: list[str]) -> int:
         print(f"  - 同步本机环境配置: {DOCKER_ENV_REL}")
     bootstrap = res.get("docker_bootstrap")
     if isinstance(bootstrap, dict):
-        st = bootstrap.get("status", "")
-        rec_cmd = bootstrap.get("recommended_command", "")
-        if st == "ready" and rec_cmd:
-            print(f"[DOCKER] 本机已具备所需基础镜像，可直接启动：\n  {rec_cmd}")
-        elif st == "missing_base_images":
-            missing_str = ", ".join(bootstrap.get("missing_images") or [])
-            print(f"[DOCKER] 本机缺少基础镜像 ({missing_str})，请先在宿主机构建：\n  {rec_cmd}")
-        elif st == "docker_cli_unavailable":
-            print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 .docker/README.md 构建并启动容器。")
-        elif st == "remote":
-            print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
-        elif st == "invalid_image_chain":
-            print(f"[WARN] 基础镜像依赖链配置异常: {bootstrap.get('error', '')}", file=sys.stderr)
+        for line in docker_images.format_bootstrap_guidance(bootstrap, compact=True):
+            if line.startswith("[WARN]"):
+                print(line, file=sys.stderr)
+            else:
+                print(line)
     return 0
 
 
@@ -516,9 +499,10 @@ def _cmd_brief(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="awkit brief", description="输出项目开工状态快照（进展、聚焦、插件、任务、Git、容器）")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     ap.add_argument("--agents", default=None, type=Path, help="AGENTS.md 路径")
+    ap.add_argument("--all-human", action="store_true", help="输出全部 @HUMAN 批注，不截断显示")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     args = ap.parse_args(argv)
-    return lint.run_brief(resolve_default_dest(args.dest), agents=args.agents, as_json=args.json)
+    return lint.run_brief(resolve_default_dest(args.dest), agents=args.agents, as_json=args.json, all_human=args.all_human)
 
 
 def _cmd_lint(argv: list[str]) -> int:
@@ -552,6 +536,7 @@ def _cmd_run_verify(argv: list[str]) -> int:
     vap.add_argument("--changed", action="store_true", help="仅运行 paths 命中当前 Git 改动文件的验证项")
     vap.add_argument("--all", dest="run_all", action="store_true", help="运行全部已声明的验证项")
     vap.add_argument("--docker", dest="in_docker", action="store_true", help="在 Docker box 容器内转发执行验证命令")
+    vap.add_argument("--fail-fast", action="store_true", help="首个验证项失败后立即中止后续执行")
     vap.add_argument("--dry-run", action="store_true", help="仅预演将执行的验证项与命令，不实际运行")
     vap.add_argument("--json", action="store_true", help="以 JSON 格式输出验证列表或结果")
     vap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
@@ -563,38 +548,16 @@ def _cmd_run_verify(argv: list[str]) -> int:
         run_all=vargs.run_all,
         list_only=vargs.list,
         in_docker=vargs.in_docker,
+        fail_fast=vargs.fail_fast,
         dry_run=vargs.dry_run,
         as_json=vargs.json,
     )
 
 
-def _cmd_run(argv: list[str]) -> int:
-    head_before_sep = argv[: argv.index("--")] if "--" in argv else argv
-    if "--verify" in head_before_sep:
-        v_idx = argv.index("--verify")
-        return _cmd_run_verify(argv[:v_idx] + argv[v_idx + 1 :])
-
-    ap = argparse.ArgumentParser(
-        prog="awkit run",
-        description="运行活跃插件脚本工具，或经 --verify 按模块运行项目业务验证项",
-    )
-    ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 report-cn / sci-compute；省略或传 --list 时列出可用插件工具）")
-    ap.add_argument("tool", nargs="?", help="工具脚本名（如 tex_to_docx / provenance，不含 .py 亦可）")
-    ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
-    ap.add_argument("--verify", action="store_true", help="切换为按模块业务验证模式（awkit run --verify <name> | --changed | --all | --list）")
-    ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")
-    ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
-    if "--" in argv:
-        idx = argv.index("--")
-        head = argv[:idx]
-        extra = argv[idx + 1 :]
-        args = ap.parse_args(head)
-        if args.list or not args.plugin_id:
-            return _print_plugin_tools_list(resolve_default_dest(args.dest), as_json=args.json)
-        if not args.tool:
-            ap.error("运行插件工具时必须同时提供 <plugin_id> 与 <tool>")
-        return run_plugin_tool(resolve_default_dest(args.dest), args.plugin_id, args.tool, extra)
-
+def _parse_run_direct_args(
+    argv: list[str], ap: argparse.ArgumentParser
+) -> tuple[Path | None, bool, bool, list[str], list[str]] | int:
+    """解析未传 `--` 分隔符的 `awkit run` 参数，支持尾随 `--dest` 与透传脚本参数。"""
     dest: Path | None = None
     list_mode = False
     as_json = False
@@ -633,7 +596,38 @@ def _cmd_run(argv: list[str]) -> int:
             return 2
         extra.append(tok)
         i += 1
+    return dest, list_mode, as_json, pos, extra
 
+
+def _cmd_run(argv: list[str]) -> int:
+    head_before_sep = argv[: argv.index("--")] if "--" in argv else argv
+    if "--verify" in head_before_sep:
+        v_idx = argv.index("--verify")
+        return _cmd_run_verify(argv[:v_idx] + argv[v_idx + 1 :])
+
+    ap = argparse.ArgumentParser(
+        prog="awkit run",
+        description="运行活跃插件脚本工具，或经 --verify 按模块运行项目业务验证项",
+    )
+    ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 report-cn / sci-compute；省略或传 --list 时列出可用插件工具）")
+    ap.add_argument("tool", nargs="?", help="工具脚本名（如 tex_to_docx / provenance，不含 .py 亦可）")
+    ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
+    ap.add_argument("--verify", action="store_true", help="切换为按模块业务验证模式（awkit run --verify <name> | --changed | --all | --list）")
+    ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")
+    ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
+    if "--" in argv:
+        idx = argv.index("--")
+        args = ap.parse_args(argv[:idx])
+        if args.list or not args.plugin_id:
+            return _print_plugin_tools_list(resolve_default_dest(args.dest), as_json=args.json)
+        if not args.tool:
+            ap.error("运行插件工具时必须同时提供 <plugin_id> 与 <tool>")
+        return run_plugin_tool(resolve_default_dest(args.dest), args.plugin_id, args.tool, argv[idx + 1 :])
+
+    parsed = _parse_run_direct_args(argv, ap)
+    if isinstance(parsed, int):
+        return parsed
+    dest, list_mode, as_json, pos, extra = parsed
     if list_mode or len(pos) == 0:
         return _print_plugin_tools_list(resolve_default_dest(dest), as_json=as_json)
     if len(pos) < 2:

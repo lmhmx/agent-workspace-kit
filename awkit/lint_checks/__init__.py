@@ -34,7 +34,6 @@ from ..plugin_runtime import (  # noqa: F401
     detect_host_fonts_dir,
     detect_host_uid_gid,
     discover_active_plugins,
-    discover_installed_plugins,
     expected_box_base_image,
     expected_box_volumes,
     parse_default_base_image_from_compose,

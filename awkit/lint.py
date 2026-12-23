@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import lint_checks as awkit_lint_checks
 from .common import (
     CONFIG_REL,
     PROJECT_PLUGINS_REL,
@@ -40,9 +39,6 @@ from .plugin_runtime import (
     resolve_plugin_file,
 )
 from .verify import list_verify_specs
-
-# 兼容外部插件使用 `from lint_checks import LintContext`
-sys.modules.setdefault("lint_checks", awkit_lint_checks)
 
 BUILTIN_CHECKS_DIR = Path(__file__).resolve().parent / "lint_checks"
 
@@ -474,10 +470,52 @@ _HUMAN_TAG_RE = re.compile(r"@HUMAN\b")
 _MD_CHECKED_ITEM_RE = re.compile(r"^\s*[-*+]\s+\[[xX]\]\s+")
 
 
-def _extract_code_comment(line: str, ext: str, in_block_comment: bool) -> tuple[str, bool]:
-    """从单行源码中提取注释文本，跳过字符串字面量与正则，避免假阳性。"""
-    if ext in _HASH_COMMENT_EXTS:
+def _extract_code_comment(
+    line: str,
+    ext: str,
+    in_block_comment: bool,
+    py_multiline_quote: str | None = None,
+) -> tuple[str, bool, str | None]:
+    """从单行源码中提取注释文本，跳过字符串字面量（含 Python 三引号多行串）与正则，避免假阳性。"""
+    if ext == ".py":
+        i = 0
+        n = len(line)
         quote: str | None = None
+        while i < n:
+            if py_multiline_quote is not None:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line.startswith(py_multiline_quote, i):
+                    py_multiline_quote = None
+                    i += 3
+                    continue
+                i += 1
+                continue
+            if quote is not None:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line[i] == quote:
+                    quote = None
+                i += 1
+                continue
+            if line.startswith('"""', i) or line.startswith("'''", i):
+                py_multiline_quote = line[i : i + 3]
+                i += 3
+                continue
+            ch = line[i]
+            if ch in ("'", '"'):
+                quote = ch
+                i += 1
+                continue
+            if ch == "#":
+                return line[i:], False, None
+            i += 1
+        return "", False, py_multiline_quote
+
+    if ext in _HASH_COMMENT_EXTS:
+        quote = None
         escaped = False
         for idx, ch in enumerate(line):
             if escaped:
@@ -494,14 +532,14 @@ def _extract_code_comment(line: str, ext: str, in_block_comment: bool) -> tuple[
                 quote = ch
                 continue
             if ch == "#":
-                return line[idx:], False
-        return "", False
+                return line[idx:], False, None
+        return "", False, None
 
     if ext in _PCT_COMMENT_EXTS:
         for idx, ch in enumerate(line):
             if ch == "%" and (idx == 0 or line[idx - 1] != "\\"):
-                return line[idx:], False
-        return "", False
+                return line[idx:], False, None
+        return "", False, None
 
     if ext in _C_COMMENT_EXTS:
         parts: list[str] = []
@@ -514,7 +552,7 @@ def _extract_code_comment(line: str, ext: str, in_block_comment: bool) -> tuple[
                 end_idx = line.find("*/", i)
                 if end_idx == -1:
                     parts.append(line[i:])
-                    return " ".join(parts), True
+                    return " ".join(parts), True, None
                 parts.append(line[i : end_idx + 2])
                 in_block_comment = False
                 i = end_idx + 2
@@ -543,12 +581,15 @@ def _extract_code_comment(line: str, ext: str, in_block_comment: bool) -> tuple[
                 i += 2
                 continue
             i += 1
-        return " ".join(parts), in_block_comment
+        return " ".join(parts), in_block_comment, None
 
-    return line, False
+    return line, False, None
 
 
-def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[str, Any]], dict[str, int]]:
+_MD_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+
+
+def _collect_brief_human_notes(root: Path, limit: int | None = 15) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """全项目扫描带 @HUMAN / @HUMAN[to be reviewed] 的人类介入批注，优先保留未处理待办。"""
     targets: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -583,14 +624,22 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[s
                 raw_text,
             )
         raw_lines = raw_text.splitlines()
-        in_fence = False
+        fence_marker: tuple[str, int] | None = None
         in_block_comment = False
+        py_multiline_quote: str | None = None
         for lineno, line in enumerate(raw_lines, 1):
             stripped = line.strip()
-            if is_md and stripped.startswith("```"):
-                in_fence = not in_fence
-                continue
-            if in_fence:
+            if is_md:
+                fm = _MD_FENCE_RE.match(stripped)
+                if fm:
+                    f_seq, f_rest = fm.group(1), fm.group(2).strip()
+                    if fence_marker is None:
+                        fence_marker = (f_seq[0], len(f_seq))
+                        continue
+                    if f_seq[0] == fence_marker[0] and len(f_seq) >= fence_marker[1] and not f_rest:
+                        fence_marker = None
+                        continue
+            if fence_marker is not None:
                 continue
             if is_md and _MD_CHECKED_ITEM_RE.match(line):
                 continue
@@ -598,7 +647,9 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[s
                 # Markdown / txt 跳过反引号内语法说明
                 candidate = re.sub(r"`[^`]*`", "", line) if is_md else line
             else:
-                comment_txt, in_block_comment = _extract_code_comment(line, ext, in_block_comment)
+                comment_txt, in_block_comment, py_multiline_quote = _extract_code_comment(
+                    line, ext, in_block_comment, py_multiline_quote
+                )
                 if not comment_txt:
                     continue
                 candidate = re.sub(r"`@HUMAN[^`]*`", "", comment_txt)
@@ -616,7 +667,7 @@ def _collect_brief_human_notes(root: Path, limit: int = 15) -> tuple[list[dict[s
                 review_hits.append(item)
 
     combined = open_hits + review_hits
-    hits = combined[:limit]
+    hits = combined if limit is None else combined[:limit]
     truncated = max(0, len(combined) - len(hits))
     meta = {
         "open": len(open_hits),
@@ -661,7 +712,7 @@ def _has_unstaged_work_without_handoff(dirty_paths: list[str]) -> bool:
     return has_work and not has_handoff
 
 
-def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
+def _run_brief(root: Path, agents_path: Path, as_json: bool, *, all_human: bool = False) -> int:
     valid_plugins, plugin_errors = discover_active_plugins(root)
     project_cfg = load_config(root / ".awkit" / "config.json")
     plugins_cfg_map = project_cfg.get("plugins") if isinstance(project_cfg.get("plugins"), dict) else {}
@@ -699,7 +750,7 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
 
     git_info = _collect_brief_git(root)
     tasks = _collect_brief_tasks(root)
-    human_notes, human_notes_meta = _collect_brief_human_notes(root)
+    human_notes, human_notes_meta = _collect_brief_human_notes(root, limit=None if all_human else 15)
     verify_items, verify_error = _collect_brief_verify(root)
     completed_tasks = [tt["file"] for tt in tasks if tt["open"] == 0 and tt["done"] > 0]
     dirty_paths = git_info.pop("dirty_paths", [])
@@ -729,7 +780,7 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
     }
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 0
+        return 0 if payload["ok"] else 1
 
     print("=== 开工状态快照 (awkit brief) ===")
     print("[项目进展与交接]")
@@ -831,16 +882,16 @@ def _run_brief(root: Path, agents_path: Path, as_json: bool) -> int:
         print("[容器] 未启用（本机模式，按项目独立虚拟环境运行）")
 
     if handoff_hint:
-        print("[提醒] 检测到 src/ 或 docs/ 有未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")
+        print("[提醒] 检测到工作区存在业务文件未提交改动，但 README.md「当前进展」尚未更新（阶段收工时请记得刷新交接状态）。")
     if completed_tasks:
         print(f"[提醒] 以下任务清单已全部完成，建议直接删除（位于 {PROJECT_TASKS_REL}/）: {', '.join(completed_tasks)}")
-    return 0
+    return 0 if payload["ok"] else 1
 
 
-def run_brief(dest: Path, agents: Path | None = None, as_json: bool = False) -> int:
+def run_brief(dest: Path, agents: Path | None = None, as_json: bool = False, *, all_human: bool = False) -> int:
     root = Path(dest).resolve()
     ap = resolve_path(root, agents) if agents is not None else (root / "AGENTS.md")
-    return _run_brief(root, ap, as_json)
+    return _run_brief(root, ap, as_json, all_human=all_human)
 
 
 def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
@@ -854,7 +905,7 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     root = resolve_default_dest(fast_args.dest)
     agents_path = resolve_path(root, fast_args.agents) if fast_args.agents is not None else (root / "AGENTS.md")
 
-    valid_plugins, _plugin_errors = discover_active_plugins(root)
+    valid_plugins, plugin_errors = discover_active_plugins(root)
     checks, load_errors, check_plugins = discover_checks(BUILTIN_CHECKS_DIR, root=root, plugins=valid_plugins)
 
     ap = argparse.ArgumentParser(prog="awkit lint", description=__doc__)
@@ -934,9 +985,10 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
                     for name, mod in checks.items()
                 ],
                 "load_errors": load_errors,
+                "plugin_errors": plugin_errors,
             }
             print(json.dumps(payload, ensure_ascii=False, indent=2))
-            return 0
+            return 1 if plugin_errors else 0
         print("=== 已安装质检模块 ===")
         for name, mod in checks.items():
             state = _check_mode(name)
@@ -947,7 +999,9 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
         for name, err in sorted(load_errors.items()):
             state = _check_mode(name)
             print(f"  - {name} [{state}, load_error]: {err}")
-        return 0
+        for pname, perrs in sorted(plugin_errors.items()):
+            print(f"  [WARN] 插件 {pname} 校验失败: {'; '.join(perrs)}", file=sys.stderr)
+        return 1 if plugin_errors else 0
 
     only_set = {x.strip() for item in args.only for x in item.split(",") if x.strip()}
     skip_set = {x.strip() for item in args.skip for x in item.split(",") if x.strip()}
@@ -1006,7 +1060,11 @@ def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
         plugin_default_options=plugin_default_options,
     )
 
-    all_issues: list[str] = []
+    all_issues: list[str] = [
+        f"插件 {pname} 校验失败: {'; '.join(perrs)}"
+        for pname, perrs in sorted(plugin_errors.items())
+        if pname != "_config"
+    ]
     all_warnings: list[str] = []
     captured_logs: list[str] = []
 

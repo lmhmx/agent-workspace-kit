@@ -551,13 +551,62 @@ def inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict
     return {"status": "ready", "mode": "local", "missing_images": [], "recommended_command": up_cmd}
 
 
-def _infer_project_name(dest: Path) -> str:
-    """将目录名规整为合法的 Compose 项目名（匹配 NAME_RE）。"""
-    cleaned = re.sub(r"[^a-z0-9_-]+", "-", dest.name.lower())
-    cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned).strip("-_")
-    if not cleaned or not NAME_RE.match(cleaned):
-        return "workspace"
-    return cleaned
+def format_bootstrap_guidance(
+    bootstrap: dict[str, Any],
+    *,
+    ready_heading: str = "",
+    missing_heading: str = "后续步骤：",
+    extra_steps: list[str] | None = None,
+    compact: bool = False,
+) -> list[str]:
+    """将 inspect_docker_bootstrap() 的结果格式化为统一的宿主机/容器引导文案行。"""
+    st = str(bootstrap.get("status") or "")
+    rec_cmd = str(bootstrap.get("recommended_command") or "")
+    missing = [str(x) for x in (bootstrap.get("missing_images") or []) if x]
+    lines: list[str] = []
+
+    if st == "in_container":
+        lines.append(
+            f"[WARN] 当前运行在容器内，{COMPOSE_REL} 或容器依赖已更新；"
+            f"请回到宿主机执行 `awkit plugin sync && docker compose -f {COMPOSE_REL} up -d --build`（或 Rebuild Container）使其生效。"
+        )
+        return lines
+    if st == "remote":
+        lines.append("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
+        return lines
+    if st == "invalid_image_chain":
+        lines.append(f"[WARN] 基础镜像依赖链配置异常: {bootstrap.get('error', '')}")
+        return lines
+    if st == "docker_cli_unavailable":
+        if compact:
+            lines.append("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 .docker/README.md 构建并启动容器。")
+        elif rec_cmd:
+            lines.append(f"[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可执行：\n  {rec_cmd}")
+        return lines
+    if st == "docker_unavailable":
+        lines.append(f"[DOCKER] 本机 Docker 守护进程未就绪；启动 Docker 后可执行：\n  {rec_cmd}")
+        return lines
+
+    if compact:
+        if st == "ready" and rec_cmd:
+            lines.append(f"[DOCKER] 本机已具备所需基础镜像，可直接启动：\n  {rec_cmd}")
+        elif st == "missing_base_images":
+            lines.append(f"[DOCKER] 本机缺少基础镜像 ({', '.join(missing)})，请先在宿主机构建：\n  {rec_cmd}")
+        return lines
+
+    steps: list[str] = []
+    if st == "missing_base_images" and missing:
+        steps.append(f"构建所需基础镜像（仅本机首次需要）：awkit docker build {' '.join(missing)} --dest .")
+    steps.append(f"启动统一工作容器 box：docker compose -f {COMPOSE_REL} up -d --build")
+    for extra in extra_steps or ():
+        steps.append(extra)
+
+    heading = ready_heading if st == "ready" else missing_heading
+    if heading:
+        lines.append(heading)
+    for idx, step in enumerate(steps, 1):
+        lines.append(f"  {idx}) {step}")
+    return lines
 
 
 def init_project_docker(
@@ -581,7 +630,7 @@ def init_project_docker(
         if not NAME_RE.match(name):
             raise ValueError(f"非法 --name {project_name!r}（须以小写字母或数字开头，仅含 a-z/0-9/_/-）")
     else:
-        name = _infer_project_name(dest_res)
+        name = common.infer_project_name(dest_res)
 
     docker_dir = dest_res / ".docker"
     if docker_dir.exists() and not force:
@@ -693,15 +742,9 @@ def cmd_init_docker(
             return rc_img
 
     bootstrap = res.get("bootstrap") or {}
-    st = bootstrap.get("status", "")
-    rec_cmd = bootstrap.get("recommended_command", "")
-    if st == "ready" and rec_cmd:
-        print(f"[DOCKER] 本机已具备所需基础镜像，可直接启动：\n  {rec_cmd}")
-    elif st == "missing_base_images":
-        missing_str = ", ".join(bootstrap.get("missing_images") or [])
-        print(f"[DOCKER] 本机缺少基础镜像 ({missing_str})，请先在宿主机构建：\n  {rec_cmd}")
-    elif st == "docker_cli_unavailable":
-        print("[DOCKER] 未检测到本机 docker 命令；安装 Docker 后可按 .docker/README.md 构建并启动容器。")
-    elif st == "remote":
-        print("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
+    for line in format_bootstrap_guidance(bootstrap, compact=True):
+        if line.startswith("[WARN]"):
+            print(line, file=sys.stderr)
+        else:
+            print(line)
     return 0

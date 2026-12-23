@@ -17,6 +17,9 @@
         "summary": "按 .docker/.env 经 SSH 在远程项目目录原位运行 status/compose/exec/run-bg/ps/kill/logs 及单文件单向 fetch（全支持 --dry-run，禁整仓同步）",
         "usage": "awkit run remote-docker remote_docker -- status --dry-run"
       }
-    ]
+    ],
+    "docker": {
+      "requires_docker": true
+    }
   }
 }

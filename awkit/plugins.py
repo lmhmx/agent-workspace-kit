@@ -27,7 +27,6 @@ PLUGIN_ID_RE = plugin_runtime.PLUGIN_ID_RE
 SKILL_STUB_MARKER = plugin_runtime.PLUGIN_SKILL_MARKER_PREFIX
 
 discover_active_plugins = plugin_runtime.discover_active_plugins
-discover_installed_plugins = plugin_runtime.discover_installed_plugins
 check_plugin_conflicts = plugin_runtime.check_plugin_conflicts
 render_plugin_skill_stub = plugin_runtime.render_plugin_skill_stub
 apply_compose_plugin_blocks = plugin_runtime.apply_compose_plugin_blocks
@@ -280,7 +279,12 @@ def install_plugin(dest: Path, spec: str, *, force: bool = False) -> tuple[str, 
     if sync_res["errors"]:
         raise RuntimeError("插件同步失败:\n  - " + "\n  - ".join(sync_res["errors"]))
 
-    return pid, {"source": src_kind, "version": str(pdata["version"]), "sync": sync_res}
+    return pid, {
+        "source": src_kind,
+        "version": str(pdata["version"]),
+        "requires_docker": plugin_runtime.plugin_requires_docker(pdata),
+        "sync": sync_res,
+    }
 
 
 def remove_plugin(dest: Path, plugin_id: str, *, force: bool = False) -> dict[str, Any]:
@@ -604,6 +608,7 @@ def scaffold_new_plugin(
     *,
     name: str = "",
     with_check: bool = False,
+    with_tool: bool = False,
     with_docker: bool = False,
     install: bool = False,
 ) -> dict[str, Any]:
@@ -638,6 +643,15 @@ def scaffold_new_plugin(
             "enable": [check_name],
             "default_options": {},
         }
+    if with_tool:
+        contributions["tools"] = [
+            {
+                "scenario": f"运行 {display_name} 示例工具脚本",
+                "script": f"scripts/{safe_id}.py",
+                "summary": f"{display_name} 示例 CLI 工具（支持 -o/--out 与 --json）",
+                "usage": f"awkit run {pid} {safe_id} -- --help",
+            }
+        ]
     if with_docker:
         contributions["docker"] = {
             "requirements_file": "requirements.txt",
@@ -668,6 +682,8 @@ def scaffold_new_plugin(
     ]
     if with_check:
         skill_lines.append(f"- 质检模块：`{check_name}`（`awkit lint --only {check_name}`）")
+    if with_tool:
+        skill_lines.append(f"- 工具脚本：`awkit run {pid} {safe_id} -- --json`")
     if with_docker:
         skill_lines.append("- Docker 依赖：`requirements.txt`（`awkit plugin sync` 自动合并至 `.docker/requirements.txt`）")
 
@@ -698,6 +714,54 @@ def scaffold_new_plugin(
             newline="\n",
         )
         created_files.append(f"checks/check_{safe_id}.py")
+
+    if with_tool:
+        tool_fp = target_dir / "scripts" / f"{safe_id}.py"
+        tool_fp.parent.mkdir(parents=True, exist_ok=True)
+        tool_fp.write_text(
+            "#!/usr/bin/env python3\n"
+            "# -*- coding: utf-8 -*-\n"
+            f'"""{display_name} 示例插件工具（纯标准库，遵循 -o/--out 与 --json 公约）。"""\n'
+            "from __future__ import annotations\n\n"
+            "import argparse\n"
+            "import json\n"
+            "import os\n"
+            "from pathlib import Path\n\n\n"
+            "def _load_plugin_config() -> dict:\n"
+            '    raw = os.environ.get("AWKIT_PLUGIN_CONFIG_JSON", "").strip()\n'
+            "    if not raw:\n"
+            "        return {}\n"
+            "    try:\n"
+            "        data = json.loads(raw)\n"
+            "        return data if isinstance(data, dict) else {}\n"
+            "    except json.JSONDecodeError:\n"
+            "        return {}\n\n\n"
+            "def main() -> int:\n"
+            f'    ap = argparse.ArgumentParser(description="{display_name} 工具")\n'
+            '    ap.add_argument("-o", "--out", type=Path, default=None, help="可选：输出文件路径")\n'
+            '    ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")\n'
+            "    args = ap.parse_args()\n"
+            "    payload = {\n"
+            '        "ok": True,\n'
+            f'        "plugin": "{pid}",\n'
+            '        "project_root": os.environ.get("AWKIT_PROJECT_ROOT", str(Path.cwd())),\n'
+            '        "config": _load_plugin_config(),\n'
+            "    }\n"
+            "    text = json.dumps(payload, ensure_ascii=False, indent=2)\n"
+            "    if args.out is not None:\n"
+            "        args.out.parent.mkdir(parents=True, exist_ok=True)\n"
+            '        args.out.write_text(text + "\\n", encoding="utf-8", newline="\\n")\n'
+            "    if args.json:\n"
+            "        print(text)\n"
+            "    else:\n"
+            f'        print(f"[OK] {pid} tool executed (root={{payload[\'project_root\']}})")\n'
+            "    return 0\n\n\n"
+            'if __name__ == "__main__":\n'
+            "    raise SystemExit(main())\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        created_files.append(f"scripts/{safe_id}.py")
 
     if with_docker:
         req_fp = target_dir / "requirements.txt"

@@ -402,6 +402,44 @@ class PluginsTests(unittest.TestCase):
             called_cmd = mock_run.call_args[0][0]
             self.assertEqual(Path(called_cmd[0]).resolve(), fake_venv_py.resolve())
 
+    def test_plugin_new_with_tool_and_requires_docker_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "tool_plug_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
+
+            new_res = _awkit(
+                [
+                    "plugin",
+                    "new",
+                    "my-helper",
+                    "--dest",
+                    str(dest),
+                    "--with-check",
+                    "--with-tool",
+                    "--install",
+                ]
+            )
+            self.assertEqual(new_res.returncode, 0, msg=new_res.stdout + new_res.stderr)
+            pdir = dest / ".awkit" / "plugins" / "my-helper"
+            self.assertTrue((pdir / "scripts" / "my_helper.py").is_file())
+            self.assertEqual(_awkit(["plugin", "validate", str(pdir)]).returncode, 0)
+
+            cfg_p = dest / ".awkit" / "config.json"
+            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+            cfg["plugins"] = {"my-helper": {"mode": "fast"}}
+            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            run_res = _awkit(["run", "my-helper", "my_helper", "--dest", str(dest), "--", "--json"])
+            self.assertEqual(run_res.returncode, 0, msg=run_res.stdout + run_res.stderr)
+            run_data = json.loads(run_res.stdout)
+            self.assertTrue(run_data["ok"])
+            self.assertEqual(run_data["config"], {"mode": "fast"})
+
+            # 声明式 requires_docker 在纯本机模式 add 时触发容器编排提示
+            add_rd = _awkit(["plugin", "add", "remote-docker", "--dest", str(dest)])
+            self.assertEqual(add_rd.returncode, 0, msg=add_rd.stdout + add_rd.stderr)
+            self.assertIn("awkit docker init", add_rd.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

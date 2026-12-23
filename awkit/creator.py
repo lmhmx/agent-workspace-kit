@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import common, docker_images, plugins
+from . import common, docker_images, plugin_runtime, plugins
 from .common import (
     COMPOSE_REL,
     CONFIG_REL,
@@ -69,7 +69,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--dest", type=Path, help="新项目目标目录路径（若已存在，可交互确认或传 --archive-existing 存档后初始化）")
-    ap.add_argument("--name", help="新项目名称 / Compose 栈名（小写字母/数字/_/-）")
+    ap.add_argument("--name", help="可选：新项目名称 / Compose 栈名（小写字母/数字/_/-；省略时自动从 --dest 目录名推断）")
     ap.add_argument("--title", help="项目展示标题（默认同 --name）")
     ap.add_argument("--desc", default="待补充项目一句话介绍。", help="项目一句话介绍")
     ap.add_argument(
@@ -141,11 +141,13 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     """校验命令行参数、插件契约与目标路径，构造初始化上下文；失败时打印 [FAIL] 并返回 None。"""
     builtin_plugins = plugins.discover_builtin_plugins()
 
-    if not args.dest or not args.name:
-        print("[FAIL] 必须提供 --dest 与 --name（查看可用插件请运行 `awkit plugin list`）", file=sys.stderr)
+    if not args.dest:
+        print("[FAIL] 必须提供 --dest（查看可用插件请运行 `awkit plugin list`）", file=sys.stderr)
         return None
-    if not NAME_RE.match(args.name):
-        print(f"[FAIL] 非法 --name {args.name!r}（须以小写字母或数字开头，仅含 a-z/0-9/_/-）", file=sys.stderr)
+    dest_resolved = args.dest.resolve()
+    project_name = args.name.strip() if args.name and args.name.strip() else common.infer_project_name(dest_resolved)
+    if not NAME_RE.match(project_name):
+        print(f"[FAIL] 非法 --name {project_name!r}（须以小写字母或数字开头，仅含 a-z/0-9/_/-）", file=sys.stderr)
         return None
     if not DIR_NAME_RE.match(args.archive_dir) or args.archive_dir == ".git":
         print(f"[FAIL] 非法 --archive-dir {args.archive_dir!r}（须为有效子目录名且不能为 .git）", file=sys.stderr)
@@ -232,8 +234,8 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     return _InitContext(
         dest_resolved=dest_resolved,
         template_dir=template_dir,
-        name=args.name,
-        title=args.title or args.name,
+        name=project_name,
+        title=args.title or project_name,
         desc=args.desc,
         docker_enabled=docker_enabled,
         in_place=bool(args.in_place),
@@ -567,7 +569,9 @@ def _print_post_init_guidance(
                 "如需使用完整容器工具链，可运行 `awkit docker init` 启用容器编排并使用对应镜像"
             )
             step_idx += 1
-        docker_dep_plugins = [p for p in ("remote-docker", "vscode-devcontainer") if p in ctx.selected_ids]
+        docker_dep_plugins = [
+            pid for pid, _, pdata, _src_kind in ctx.selected_entries if plugin_runtime.plugin_requires_docker(pdata)
+        ]
         if docker_dep_plugins:
             host_steps.append(
                 f"  {step_idx}) 已选插件 {', '.join(docker_dep_plugins)} 依赖 .docker/ 容器编排："
@@ -582,27 +586,15 @@ def _print_post_init_guidance(
         if rc_img != 0:
             return rc_img
 
-    compose_cmd = f"docker compose -f {COMPOSE_REL}"
-    registry = docker_images.collect_base_images(ctx.dest_resolved)
-    required_specs = docker_images.required_images_for_project(ctx.dest_resolved, registry)
-    missing_imgs = [
-        spec.name for spec in required_specs
-        if docker_images.docker_image_exists(spec.image) is False
-    ]
-    if not missing_imgs:
-        steps = [
-            f"  1) 启动容器：cd {ctx.dest_resolved} && {compose_cmd} up -d --build",
-            f"  2) 运行基线体检：awkit brief && {compose_cmd} exec box awkit lint",
-        ]
-        print(f"\n后续步骤（本机已有 {ctx.box_base_img}）：\n" + "\n".join(steps))
-    else:
-        targets = " ".join(missing_imgs)
-        print(
-            "\n后续步骤：\n"
-            f"  1) 首次构建共用基础镜像（本机仅需一次）：cd {ctx.dest_resolved} && awkit docker build {targets} --dest .\n"
-            f"  2) 启动统一工作容器 box：{compose_cmd} up -d --build\n"
-            f"  3) 运行基线体检：awkit brief && {compose_cmd} exec box awkit lint"
-        )
+    bootstrap = docker_images.inspect_docker_bootstrap(ctx.dest_resolved)
+    guidance = docker_images.format_bootstrap_guidance(
+        bootstrap,
+        ready_heading=f"\n后续步骤（本机已有 {ctx.box_base_img}）：",
+        missing_heading="\n后续步骤：",
+        extra_steps=[f"运行基线体检：awkit brief && docker compose -f {COMPOSE_REL} exec box awkit lint"],
+    )
+    if guidance:
+        print("\n".join(guidance))
     return 0
 
 
@@ -611,7 +603,6 @@ def main(
     *,
     prog: str | None = None,
     configure_io: bool = True,
-    skip_log_render: bool = False,
 ) -> int:
     if configure_io:
         configure_stdio()

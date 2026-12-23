@@ -389,6 +389,95 @@ class GovernanceTests(unittest.TestCase):
             lint_clean = json.loads(_awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"]).stdout)
             self.assertEqual(lint_clean["warnings"], [])
 
+    def test_l1_dependency_lint_fail_closed_brief_and_verify_enhancements(self) -> None:
+        import ast
+
+        # 1) awkit/common.py 严格保持 L1 零同包导入
+        common_src = (REPO_ROOT / "awkit" / "common.py").read_text(encoding="utf-8")
+        tree = ast.parse(common_src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                self.assertEqual(node.level, 0, f"common.py 禁止相对导入同包模块: {ast.dump(node)}")
+                if node.module:
+                    self.assertFalse(node.module.startswith("awkit"), f"common.py 禁止导入 awkit.*: {node.module}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertFalse(alias.name.startswith("awkit"), f"common.py 禁止导入 awkit: {alias.name}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "enh_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
+
+            # 2) lint 对损坏/未知插件 fail-closed，docs/*.md 断链可检出
+            cfg_p = dest / ".awkit" / "config.json"
+            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+            cfg["enabled_plugins"] = ["nonexistent-plugin"]
+            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            bad_lint = _awkit(["lint", "--dest", str(dest), "--json"])
+            self.assertEqual(bad_lint.returncode, 1, msg=bad_lint.stdout + bad_lint.stderr)
+            self.assertFalse(json.loads(bad_lint.stdout)["ok"])
+            self.assertEqual(_awkit(["lint", "--dest", str(dest), "--list"]).returncode, 1)
+
+            bad_brief = _awkit(["brief", "--dest", str(dest), "--json"])
+            self.assertEqual(bad_brief.returncode, 1, msg=bad_brief.stdout + bad_brief.stderr)
+            self.assertFalse(json.loads(bad_brief.stdout)["ok"])
+
+            cfg["enabled_plugins"] = []
+            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            (dest / "docs" / "guide.md").write_text("查看 [坏链](missing_target.md)\n", encoding="utf-8")
+            docs_lint = _awkit(["lint", "--dest", str(dest), "--only", "governance", "--json"])
+            self.assertEqual(docs_lint.returncode, 1)
+            self.assertTrue(any("断链" in i for i in json.loads(docs_lint.stdout)["issues"]))
+            (dest / "docs" / "guide.md").unlink()
+
+            # 3) Python 三引号 docstring 不误报 `@HUMAN`，--all-human 不截断
+            lines_open = "\n".join(f"# @HUMAN: todo {i}" for i in range(18))
+            (dest / "src" / "tri.py").write_text(
+                '"""\n'
+                "docstring line # @HUMAN: should be ignored\n"
+                '"""\n'
+                + lines_open
+                + '\nx = 1  # @HUMAN: tail\n',
+                encoding="utf-8",
+            )
+            b_trunc = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
+            self.assertEqual(len(b_trunc["human_notes"]), 15)
+            self.assertEqual(b_trunc["human_notes_truncated"], 4)
+            self.assertFalse(any("should be ignored" in h["text"] for h in b_trunc["human_notes"]))
+
+            b_all = json.loads(_awkit(["brief", "--dest", str(dest), "--all-human", "--json"]).stdout)
+            self.assertEqual(len(b_all["human_notes"]), 19)
+            self.assertEqual(b_all["human_notes_truncated"], 0)
+
+            # 4) verify: 自动注入 .venv 到 PATH、--fail-fast 与 remote-ssh 阻断 --docker
+            venv_bin = dest / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+            venv_bin.mkdir(parents=True, exist_ok=True)
+            cfg["verify"] = {
+                "v_env": f'"{sys.executable}" -c "import os; assert str(r\'{venv_bin.resolve()}\') in os.environ[\'PATH\']"',
+                "v_fail": f'"{sys.executable}" -c "import sys; sys.exit(2)"',
+                "v_after": f'"{sys.executable}" -c "print(\'SHOULD_NOT_RUN\')"',
+            }
+            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}, clear=False):
+                _ensure_scripts_on_path()
+                from awkit import verify as kit_verify
+
+                self.assertEqual(kit_verify.run_verify(dest, names=["v_env"]), 0)
+
+            ff_res = _awkit(["run", "--verify", "--all", "--fail-fast", "--json", "--dest", str(dest)])
+            self.assertEqual(ff_res.returncode, 1)
+            ff_data = json.loads(ff_res.stdout)
+            self.assertEqual([r["name"] for r in ff_data["results"]], ["v_env", "v_fail"])
+
+            (dest / ".docker").mkdir(parents=True, exist_ok=True)
+            (dest / ".docker" / "compose.yml").write_text("services:\n  box:\n    image: x\n", encoding="utf-8")
+            (dest / ".docker" / ".env").write_text("DOCKER_TARGET=remote-ssh\n", encoding="utf-8")
+            rem_res = _awkit(["run", "--verify", "v_env", "--docker", "--json", "--dest", str(dest)])
+            self.assertEqual(rem_res.returncode, 1)
+            self.assertIn("remote-ssh", json.loads(rem_res.stdout)["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,7 +58,7 @@ def _check_gitignore(root: Path) -> list[str]:
 
 def _check_doc_links(root: Path) -> list[str]:
     md_files: list[Path] = [root / "README.md", root / "AGENTS.md"]
-    for folder in (root / "docs" / "dev", root / "docs" / "dev" / "tasks"):
+    for folder in (root / "docs", root / "docs" / "dev", root / "docs" / "dev" / "tasks"):
         if folder.is_dir():
             md_files.extend(sorted(folder.glob("*.md")))
     broken: list[str] = []

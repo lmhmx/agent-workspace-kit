@@ -22,6 +22,9 @@
         "summary": "一键创建共享插件卷（非 root 默认按 HOST_UID 隔离并自动 chown）、安全合并 .docker/compose.override.yml 并维护 .devcontainer/devcontainer.json（支持 --check/--dry-run）",
         "usage": "awkit run vscode-devcontainer setup_devcontainer"
       }
-    ]
+    ],
+    "docker": {
+      "requires_docker": true
+    }
   }
 }

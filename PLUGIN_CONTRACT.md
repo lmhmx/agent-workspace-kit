@@ -57,6 +57,7 @@
       "requirements_file": "requirements.txt",
       "apt_packages_file": "apt-packages.txt",
       "needs_host_fonts": false,
+      "requires_docker": false,
       "empty_fonts_dir": "docker/empty_fonts"
     },
     "workspace_seeds": {
@@ -70,7 +71,7 @@
 
 1. **`checks`**：`dir`、`enable`、`on_demand`、`default_options`。检查模块使用 `from awkit.lint_checks import LintContext`，不得重名为保留模块 `governance`。
 2. **`tools`**：对象数组，每项包含 `scenario`、`script`、`summary`、`usage`。由 `awkit run --list` 汇总并由 `awkit run <plugin> <tool> -- [args...]` 调度。
-3. **`docker`**：`requirements_file` 固定为 `"requirements.txt"`、`apt_packages_file` 固定为 `"apt-packages.txt"`；可选声明 `base_image`、`base_from`、`base_dockerfile`、`base_context`、`needs_host_fonts`、`empty_fonts_dir`。
+3. **`docker`**：`requirements_file` 固定为 `"requirements.txt"`、`apt_packages_file` 固定为 `"apt-packages.txt"`；可选声明 `base_image`、`base_from`、`base_dockerfile`、`base_context`、`needs_host_fonts`、`requires_docker`（默认 `false`，为 `true` 时表示插件依赖 `.docker/` 容器编排）、`empty_fonts_dir`。
 4. **`workspace_seeds`**：`{"<插件内相对源路径>": "<项目根相对目标路径>"}`，仅在目标文件不存在时复制。
 
 ---
@@ -79,8 +80,8 @@
 
 ```bash
 # 生成脚手架或直接安装至项目 .awkit/plugins/<id>/
-awkit plugin new secret-guard --dest . --with-check --with-docker
-awkit plugin new secret-guard --dest /path/to/my_proj --with-check --install
+awkit plugin new secret-guard --dest . --with-check --with-tool --with-docker
+awkit plugin new secret-guard --dest /path/to/my_proj --with-check --with-tool --install
 
 # 校验与接入
 awkit plugin validate ./secret-guard

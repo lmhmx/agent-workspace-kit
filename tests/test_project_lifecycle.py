@@ -319,6 +319,22 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertIn(".awkit/tmp/remote-jobs", rb.stdout)
             self.assertNotIn(".ai-tmp", rb.stdout)
 
+    def test_init_infers_name_and_awkit_package_exports(self) -> None:
+        _ensure_scripts_on_path()
+        import importlib
+        import awkit
+
+        for mod_name in awkit.__all__:
+            importlib.import_module(f"awkit.{mod_name}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "My Auto Proj"
+            res = _awkit(["init", "--dest", str(dest), "--plugins", "none"])
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            readme_txt = (dest / "README.md").read_text(encoding="utf-8")
+            self.assertIn("`my-auto-proj`", readme_txt)
+            self.assertEqual(_awkit(["lint", "--dest", str(dest)]).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
