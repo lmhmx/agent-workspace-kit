@@ -21,6 +21,5 @@ services:
     command: ["sleep", "infinity"]
     volumes:
       - ..:/workspace
+      - ${HOST_FONTS_DIR:-../.awkit/tmp/empty_fonts}:/usr/local/share/fonts/hostfonts:ro
       # - ../reference:/workspace/reference:ro  # 可选：如需只读参考资料目录，取消注释并先手动创建 reference/
-      # KIT:BOX-VOLUMES BEGIN
-      # KIT:BOX-VOLUMES END

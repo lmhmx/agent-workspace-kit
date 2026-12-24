@@ -61,7 +61,7 @@ my_proj/
 
 内置插件随 `awkit` 分发，项目只需在 `.awkit/config.json` 的 `plugins` 声明启用；第三方自定义插件或单文件覆写按需存于 `.awkit/plugins/<id>/`。
 
-- **`report-cn`**：中文技术报告 / 论文 / Word / PPT / LaTeX 交付与去 AI 化自检插件，内置 6 个脚本工具（含 `check` 文档检查工具，支持纯 CLI 参数与显式 `--config <json>` 规则文件，以及 `docx_template` 样式生成/体检与排版精修脚本）；Docker 模式下自动切换 `common-ai-report:1`（含 `libreoffice-math` 公式渲染）并挂载宿主机字体。
+- **`report-cn`**：中文技术报告 / 论文 / Word / PPT / LaTeX 交付与去 AI 化自检插件，内置 6 个脚本工具（含 `check` 文档检查工具，支持纯 CLI 参数与显式 `--config <json>` 规则文件，以及 `docx_template` 样式生成/体检与排版精修脚本）；在 `requirements` 中显式声明 Python 依赖、APT 包与本机命令（Docker 模式下自动匹配预置 `common-ai-report:1` 镜像）。
 - **`sci-compute`**：科研计算 Python 依赖与绘图规范（支持 `awkit plugin requirements --install` 装配至本机虚拟环境，或自动汇总至 `.docker/requirements.txt`）。
 - **`vscode-devcontainer`**：VS Code Dev Containers 跨项目共享插件卷（`setup_devcontainer.py`）与 `.docker/compose.override.yml` 安全合并。
 
@@ -73,7 +73,7 @@ my_proj/
 | `awkit brief` | 纯只读开工快照（`[HUMAN]` 重点、`README.md`、`checks`、`plugins`、Git、容器及 Dev Container 覆写告警） |
 | `awkit check` | 工作区底线体检（密钥兜底、断链、`reference`/`releases` 保护、同步漂移），或按名/`--all` 运行 `.awkit/config.json` `checks` 项目检查 |
 | `awkit plugin` | 插件管理（日常：`list` / `show` / `add` / `remove`；环境与同步：`sync` / `requirements`） |
-| `awkit docker` | 项目容器编排与宿主机共享基础镜像管理（`init` / `build` / `list`，构建 `base` 时自动离线打包本地 `awkit` 进 `/opt/awkit`） |
+| `awkit docker` | 项目容器编排与预置共享基础镜像管理（`init` / `build` / `list`，从 `catalog.json` 自动按插件 `apt` 交集匹配并计算差量） |
 | `awkit run` | 调度插件工具脚本（`awkit run <plugin> <tool>` / `--list`） |
 
 ---

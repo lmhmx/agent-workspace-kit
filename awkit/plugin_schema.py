@@ -3,48 +3,30 @@
 """Plugin Contract v1 契约校验、混合发现与冲突检测（纯标准库，Level 2 支撑层）。
 
 核心职责与不变量：
-- 契约校验：`validate_plugin_dir()` 强制路径防穿越（`safe_rel_posix` / `resolve_within_dir`），
-  按 3 类扩展点分治校验（`tools`/`docker`/`init_files`）。
+- 严格白名单契约校验：`validate_plugin_dir()` 强制路径防穿越（`safe_rel_posix` / `resolve_within_dir`），
+  顶层、`contributions`、`tools[]`、`requirements` 全部校验白名单键，防止拼写错误静默失效。
+- 3 项环境无关扩展点：`tools`（脚本工具）、`requirements`（python / apt / commands）、`init_files`。
 - 混合发现与单文件覆写：`discover_active_plugins()` 合并内置插件与 `.awkit/plugins/<id>/`
   本地插件（禁止抢注未启用内置 ID）；`resolve_plugin_file()` 优先命中本地单文件覆写。
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Any
 
-from .common import PLUGINS_DIR, parse_kit_version, parse_semver, read_project_config, validate_project_config
+from .common import PLUGINS_DIR, parse_semver, read_project_config, validate_project_config
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-DOCKER_IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{0,127}$")
+TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 
-
-def sha256_dir(plugin_dir: Path) -> str:
-    """确定性目录摘要：按相对 POSIX 路径排序，排除 __pycache__/pyc/pyo，文本统一 LF。"""
-    h = hashlib.sha256()
-    root = plugin_dir.resolve()
-    files: list[tuple[str, Path]] = []
-    if root.is_dir():
-        for fp in root.rglob("*"):
-            if not fp.is_file():
-                continue
-            rel_parts = fp.relative_to(root).parts
-            if "__pycache__" in rel_parts or fp.suffix.lower() in (".pyc", ".pyo"):
-                continue
-            files.append((fp.relative_to(root).as_posix(), fp))
-    for rel, fp in sorted(files, key=lambda item: item[0]):
-        h.update(f"{rel}\n".encode("utf-8"))
-        raw = fp.read_bytes()
-        try:
-            content = raw.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
-        except UnicodeDecodeError:
-            content = raw
-        h.update(content)
-        h.update(b"\0")
-    return h.hexdigest()
+_ALLOWED_TOP_KEYS: frozenset[str] = frozenset(
+    {"schema_version", "id", "name", "version", "description", "when", "skill", "contributions"}
+)
+_ALLOWED_CONTRIBUTION_KEYS: frozenset[str] = frozenset({"tools", "requirements", "init_files"})
+_ALLOWED_TOOL_KEYS: frozenset[str] = frozenset({"script", "summary", "name", "usage"})
+_ALLOWED_REQUIREMENTS_KEYS: frozenset[str] = frozenset({"python", "apt", "commands"})
 
 
 def safe_rel_posix(raw: Any, field_name: str) -> tuple[str | None, str | None]:
@@ -77,11 +59,8 @@ def resolve_within_dir(base_dir: Path, raw: Any, field_name: str) -> tuple[Path 
     return target, None
 
 
-def validate_plugin_dir(
-    plugin_dir: Path,
-    kit_version: str | None = None,
-) -> tuple[dict[str, Any] | None, list[str]]:
-    """按 Plugin Contract v1 校验插件目录与 plugin.json。"""
+def validate_plugin_dir(plugin_dir: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    """按 Plugin Contract v1（零 Docker 严格白名单契约）校验插件目录与 plugin.json。"""
     errs: list[str] = []
     if not plugin_dir.is_dir():
         return None, [f"插件目录不存在: {plugin_dir}"]
@@ -94,6 +73,10 @@ def validate_plugin_dir(
         return None, [f"plugin.json 解析失败: {exc}"]
     if not isinstance(data, dict):
         return None, ["plugin.json 根节点必须为 JSON 对象"]
+
+    unknown_top = sorted(k for k in data.keys() if k not in _ALLOWED_TOP_KEYS)
+    if unknown_top:
+        errs.append(f"plugin.json 顶层包含未知字段: {unknown_top}")
 
     sv = data.get("schema_version")
     if type(sv) is not int or sv != 1:
@@ -114,39 +97,17 @@ def validate_plugin_dir(
         if parse_semver(data["version"]) is None:
             errs.append(f"version 须采用 X.Y.Z 语义化版本格式: {data['version']!r}")
 
-    req_kit = data.get("requires_kit")
-    if not isinstance(req_kit, str) or not req_kit.strip():
-        errs.append("缺少非空字符串字段 requires_kit")
-    else:
-        m_req = re.match(r"^(>=|>|==)\s*(.+)$", req_kit.strip())
-        if not m_req:
-            errs.append(f"requires_kit 格式非法: {req_kit!r}")
-        else:
-            op, ver_str = m_req.group(1), m_req.group(2).strip()
-            req_ver = parse_semver(ver_str)
-            if req_ver is None:
-                errs.append(f"requires_kit 版本号非法: {req_kit!r}")
-            elif kit_version:
-                cur_ver = parse_semver(kit_version)
-                if cur_ver is not None and (
-                    (op == ">=" and cur_ver < req_ver)
-                    or (op == ">" and cur_ver <= req_ver)
-                    or (op == "==" and cur_ver != req_ver)
-                ):
-                    errs.append(f"要求模板版本 {req_kit}，当前基线为 v{kit_version}")
+    if "when" in data and data["when"] is not None:
+        if not isinstance(data["when"], str) or not data["when"].strip():
+            errs.append("when 必须为非空字符串")
 
-    activation = data.get("activation")
-    if not isinstance(activation, dict):
-        errs.append("缺少 activation 对象（须包含 when 与 skill）")
-    else:
-        when = activation.get("when")
-        if not isinstance(when, str) or not when.strip():
-            errs.append("activation.when 必须为非空字符串")
-        skill_target, skill_err = resolve_within_dir(plugin_dir, activation.get("skill"), "activation.skill")
-        if skill_err:
-            errs.append(skill_err)
-        elif skill_target is None or not skill_target.is_file():
-            errs.append(f"activation.skill 文件不存在: {activation.get('skill')!r}")
+    raw_skill = data.get("skill")
+    skill_rel = "SKILL.md" if raw_skill is None else raw_skill
+    skill_target, skill_err = resolve_within_dir(plugin_dir, skill_rel, "skill")
+    if skill_err:
+        errs.append(skill_err)
+    elif skill_target is None or not skill_target.is_file():
+        errs.append(f"skill 文件不存在: {skill_rel!r}")
 
     contributions = data.get("contributions")
     if contributions is not None:
@@ -162,14 +123,25 @@ def _validate_tools_contribution(plugin_dir: Path, tools: Any, errs: list[str]) 
     if not isinstance(tools, list):
         errs.append("contributions.tools 必须为数组")
         return
-    seen_stems: dict[str, str] = {}
+    seen_names: dict[str, str] = {}
     for idx, item in enumerate(tools):
         if not isinstance(item, dict):
             errs.append(f"contributions.tools[{idx}] 必须为 JSON 对象")
             continue
-        for k in ("scenario", "summary", "usage"):
-            if not isinstance(item.get(k), str) or not item[k].strip():
-                errs.append(f"contributions.tools[{idx}].{k} 必须为非空字符串")
+        unknown_tool = sorted(k for k in item.keys() if k not in _ALLOWED_TOOL_KEYS)
+        if unknown_tool:
+            errs.append(f"contributions.tools[{idx}] 包含未知字段: {unknown_tool}")
+        summary = item.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            errs.append(f"contributions.tools[{idx}].summary 必须为非空字符串")
+        if "usage" in item and item["usage"] is not None:
+            if not isinstance(item["usage"], str) or not item["usage"].strip():
+                errs.append(f"contributions.tools[{idx}].usage 必须为非空字符串")
+        if "name" in item and item["name"] is not None:
+            tname = item["name"]
+            if not isinstance(tname, str) or not TOOL_NAME_RE.match(tname.strip()):
+                errs.append(f"contributions.tools[{idx}].name 非法: {tname!r}")
+
         starget, serr = resolve_within_dir(
             plugin_dir, item.get("script"), f"contributions.tools[{idx}].script"
         )
@@ -178,74 +150,46 @@ def _validate_tools_contribution(plugin_dir: Path, tools: Any, errs: list[str]) 
         elif starget is None or not starget.is_file():
             errs.append(f"contributions.tools[{idx}].script 文件不存在: {item.get('script')!r}")
         else:
-            stem = starget.stem
-            if stem in seen_stems:
+            eff_name = (
+                str(item["name"]).strip()
+                if isinstance(item.get("name"), str) and item["name"].strip()
+                else starget.stem
+            )
+            if eff_name in seen_names:
                 errs.append(
-                    f"contributions.tools 存在重复的工具名 {stem!r}: {seen_stems[stem]!r} vs {item.get('script')!r}"
+                    f"contributions.tools 存在重复的工具名 {eff_name!r}: {seen_names[eff_name]!r} vs {item.get('script')!r}"
                 )
             else:
-                seen_stems[stem] = str(item.get("script"))
+                seen_names[eff_name] = str(item.get("script"))
 
 
-def _validate_docker_contribution(plugin_dir: Path, docker_cfg: Any, errs: list[str]) -> None:
-    if not isinstance(docker_cfg, dict):
-        errs.append("contributions.docker 必须为 JSON 对象")
+def _validate_requirements_contribution(plugin_dir: Path, req_cfg: Any, errs: list[str]) -> None:
+    if not isinstance(req_cfg, dict):
+        errs.append("contributions.requirements 必须为 JSON 对象")
         return
-    strict_files = (
-        ("requirements_file", "requirements.txt"),
-        ("apt_packages_file", "apt-packages.txt"),
-    )
-    for fkey, expected_rel in strict_files:
-        if fkey not in docker_cfg or docker_cfg[fkey] is None:
+    unknown_req = sorted(k for k in req_cfg.keys() if k not in _ALLOWED_REQUIREMENTS_KEYS)
+    if unknown_req:
+        errs.append(f"contributions.requirements 包含未知字段: {unknown_req}")
+    for fkey in ("python", "apt"):
+        if fkey not in req_cfg or req_cfg[fkey] is None:
             continue
-        norm_rel, rerr = safe_rel_posix(docker_cfg[fkey], f"contributions.docker.{fkey}")
-        if rerr:
-            errs.append(rerr)
-        elif norm_rel != expected_rel:
-            errs.append(
-                f"contributions.docker.{fkey} 必须固定为 {expected_rel!r}"
-                f"（与 .docker/Dockerfile.dockerignore 及 .docker/Dockerfile 保持一致，当前: {docker_cfg[fkey]!r}）"
-            )
-        else:
-            ftarget, ferr = resolve_within_dir(plugin_dir, norm_rel, f"contributions.docker.{fkey}")
-            if ferr:
-                errs.append(ferr)
-            elif ftarget is None or not ftarget.is_file():
-                errs.append(f"contributions.docker.{fkey} 文件不存在: {docker_cfg[fkey]!r}")
-
-    if "base_image" in docker_cfg and docker_cfg["base_image"] is not None:
-        bimg = docker_cfg["base_image"]
-        if not isinstance(bimg, str) or not DOCKER_IMAGE_RE.match(bimg.strip()):
-            errs.append(f"contributions.docker.base_image 必须为合法镜像标签名: {bimg!r}")
-
-    if "base_from" in docker_cfg and docker_cfg["base_from"] is not None:
-        bf = docker_cfg["base_from"]
-        if not isinstance(bf, str) or not bf.strip():
-            errs.append("contributions.docker.base_from 必须为非空字符串")
-
-    if "base_dockerfile" in docker_cfg and docker_cfg["base_dockerfile"] is not None:
-        ftarget, ferr = resolve_within_dir(
-            plugin_dir, docker_cfg["base_dockerfile"], "contributions.docker.base_dockerfile"
-        )
+        ftarget, ferr = resolve_within_dir(plugin_dir, req_cfg[fkey], f"contributions.requirements.{fkey}")
         if ferr:
             errs.append(ferr)
         elif ftarget is None or not ftarget.is_file():
-            errs.append(f"contributions.docker.base_dockerfile 文件不存在: {docker_cfg['base_dockerfile']!r}")
-
-    if "base_context" in docker_cfg and docker_cfg["base_context"] is not None:
-        ctarget, cerr = resolve_within_dir(
-            plugin_dir, docker_cfg["base_context"], "contributions.docker.base_context"
-        )
-        if cerr:
-            errs.append(cerr)
-        elif ctarget is None or not ctarget.is_dir():
-            errs.append(f"contributions.docker.base_context 目录不存在: {docker_cfg['base_context']!r}")
-
-    if "needs_host_fonts" in docker_cfg and not isinstance(docker_cfg["needs_host_fonts"], bool):
-        errs.append("contributions.docker.needs_host_fonts 必须为布尔值")
-
-    if "requires_docker" in docker_cfg and not isinstance(docker_cfg["requires_docker"], bool):
-        errs.append("contributions.docker.requires_docker 必须为布尔值")
+            errs.append(f"contributions.requirements.{fkey} 文件不存在: {req_cfg[fkey]!r}")
+    if "commands" in req_cfg and req_cfg["commands"] is not None:
+        cmds = req_cfg["commands"]
+        if not isinstance(cmds, list):
+            errs.append("contributions.requirements.commands 必须为字符串数组")
+        else:
+            for idx, cmd in enumerate(cmds):
+                if (
+                    not isinstance(cmd, str)
+                    or not cmd.strip()
+                    or any(ch.isspace() or ord(ch) < 32 for ch in cmd)
+                ):
+                    errs.append(f"contributions.requirements.commands[{idx}] 必须为无空白的有效命令名: {cmd!r}")
 
 
 def _validate_init_files_contribution(plugin_dir: Path, init_files: Any, errs: list[str]) -> None:
@@ -265,27 +209,22 @@ def _validate_init_files_contribution(plugin_dir: Path, init_files: Any, errs: l
             errs.append(f"contributions.init_files 禁止写入受保护路径: {dst_rel!r}")
 
 
-_ALLOWED_CONTRIBUTION_KEYS: frozenset[str] = frozenset({"tools", "docker", "init_files"})
-
-
 def _validate_contributions(plugin_dir: Path, contributions: dict[str, Any], errs: list[str]) -> None:
     if "checks" in contributions and contributions["checks"] is not None:
         errs.append("contributions.checks 已移除，请将检查功能作为工具脚本声明在 contributions.tools 中")
-    unknown_keys = sorted(k for k in contributions.keys() if k not in _ALLOWED_CONTRIBUTION_KEYS and k != "checks")
+    if "docker" in contributions and contributions["docker"] is not None:
+        errs.append("contributions.docker 已移除，请将依赖声明在 contributions.requirements（python / apt / commands）中")
+    unknown_keys = sorted(
+        k for k in contributions.keys() if k not in _ALLOWED_CONTRIBUTION_KEYS and k not in ("checks", "docker")
+    )
     if unknown_keys:
-        errs.append(f"contributions 包含未知扩展点: {unknown_keys}（仅支持: tools, docker, init_files）")
+        errs.append(f"contributions 包含未知扩展点: {unknown_keys}（仅支持: tools, requirements, init_files）")
     if contributions.get("tools") is not None:
         _validate_tools_contribution(plugin_dir, contributions["tools"], errs)
-    if contributions.get("docker") is not None:
-        _validate_docker_contribution(plugin_dir, contributions["docker"], errs)
+    if contributions.get("requirements") is not None:
+        _validate_requirements_contribution(plugin_dir, contributions["requirements"], errs)
     if contributions.get("init_files") is not None:
         _validate_init_files_contribution(plugin_dir, contributions["init_files"], errs)
-
-
-def plugin_requires_docker(pdata: dict[str, Any]) -> bool:
-    """判断插件是否声明依赖 .docker/ 容器编排（contributions.docker.requires_docker）。"""
-    docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
-    return isinstance(docker_cfg, dict) and docker_cfg.get("requires_docker") is True
 
 
 def resolve_plugin_file(root: Path, plugin_id: str, plugin_dir: Path, rel_path: str) -> Path | None:
@@ -308,18 +247,11 @@ def discover_active_plugins(
     root: Path,
     builtin_plugins_dir: Path | None = None,
     *,
-    kit_version: str | None = None,
     config: dict[str, Any] | None = None,
 ) -> tuple[dict[str, tuple[Path, dict[str, Any], str]], dict[str, list[str]]]:
     """混合模式插件发现：读取 .awkit/config.json plugins（内置）+ 扫描 .awkit/plugins/*（自定义 Drop-in）。"""
     valid: dict[str, tuple[Path, dict[str, Any], str]] = {}
     errors: dict[str, list[str]] = {}
-    eff_kit_ver = kit_version
-    if eff_kit_ver is None:
-        try:
-            eff_kit_ver = parse_kit_version()
-        except RuntimeError:
-            eff_kit_ver = None
 
     b_dir = builtin_plugins_dir or PLUGINS_DIR
     all_builtin_ids: set[str] = set()
@@ -353,7 +285,7 @@ def discover_active_plugins(
         if not pdir.is_dir():
             errors[pid] = [f"未知内置插件: {pid!r}"]
             continue
-        data, errs = validate_plugin_dir(pdir, kit_version=eff_kit_ver)
+        data, errs = validate_plugin_dir(pdir)
         if errs or data is None:
             errors[pid] = errs or ["未知内置插件校验错误"]
         else:
@@ -372,7 +304,7 @@ def discover_active_plugins(
                     continue
                 errors[entry.name] = ["缺少 plugin.json（若为内置插件单文件覆写，请确认目录名与内置插件 ID 一致）"]
                 continue
-            data, errs = validate_plugin_dir(entry, kit_version=eff_kit_ver)
+            data, errs = validate_plugin_dir(entry)
             if errs or data is None:
                 errors[entry.name] = errs or ["未知插件校验错误"]
             elif data["id"] in all_builtin_ids:
@@ -395,11 +327,10 @@ def check_plugin_conflicts(
     *,
     root: Path | None = None,
 ) -> list[str]:
-    """检测多插件间的 id、init_files 目标路径及 base_image 冲突。"""
+    """检测多插件间的 id 与 init_files 目标路径冲突。"""
     errs: list[str] = []
     seen_ids: set[str] = set()
     seen_init_files: dict[str, str] = {}
-    image_nodes: dict[str, tuple[str, str]] = {}
 
     for pid, _pdir, pdata in plugins:
         if pid in seen_ids:
@@ -416,51 +347,5 @@ def check_plugin_conflicts(
                         errs.append(f"插件初始文件目标路径冲突 ({norm_dst}): {seen_init_files[norm_dst]} vs {pid}")
                     else:
                         seen_init_files[norm_dst] = pid
-
-        docker_cfg = contrib.get("docker") or {}
-        bimg = docker_cfg.get("base_image")
-        if isinstance(bimg, str) and bimg.strip():
-            raw_from = docker_cfg.get("base_from")
-            bfrom = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else "base"
-            image_nodes[pid] = (bimg.strip(), bfrom)
-
-    if len(image_nodes) > 1:
-        def _ancestors(start_pid: str) -> tuple[set[str], bool]:
-            anc: set[str] = set()
-            cur = start_pid
-            while cur in image_nodes:
-                if cur in anc:
-                    return anc, True
-                anc.add(cur)
-                nxt = image_nodes[cur][1]
-                if nxt == "base":
-                    break
-                cur = nxt
-            return anc, False
-
-        node_ancestors: dict[str, set[str]] = {}
-        has_cycle = False
-        for npid in sorted(image_nodes):
-            anc, cyc = _ancestors(npid)
-            if cyc:
-                errs.append(f"插件基础镜像 base_from 存在循环依赖: {npid}")
-                has_cycle = True
-                break
-            node_ancestors[npid] = anc
-
-        if not has_cycle:
-            pids_sorted = sorted(image_nodes)
-            for i, p1 in enumerate(pids_sorted):
-                for p2 in pids_sorted[i + 1 :]:
-                    img1, _ = image_nodes[p1]
-                    img2, _ = image_nodes[p2]
-                    if img1 == img2:
-                        continue
-                    if p1 not in node_ancestors[p2] and p2 not in node_ancestors[p1]:
-                        errs.append(f"插件基础镜像 base_image 冲突: {p1} ({img1}) vs {p2} ({img2})")
-                        break
-                else:
-                    continue
-                break
 
     return errs

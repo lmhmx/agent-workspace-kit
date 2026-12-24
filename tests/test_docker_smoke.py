@@ -78,7 +78,7 @@ class DockerSmokeTests(unittest.TestCase):
             dest = Path(tmp) / "smoke_proj"
             res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_proj", "--docker", "--plugins", "none"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
-            self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
+            self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitattributes", ".gitignore", "AGENTS.md", "README.md"})
 
             # 放入最小插件验证 .docker/requirements.txt 自动汇总与 BuildKit 安装
             plug_dir = dest / ".awkit" / "plugins" / "tiny-dep"
@@ -92,10 +92,9 @@ class DockerSmokeTests(unittest.TestCase):
                         "id": "tiny-dep",
                         "name": "Tiny Dep",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "smoke test plugin dependency",
-                        "activation": {"when": "Docker smoke dep check.", "skill": "SKILL.md"},
-                        "contributions": {"docker": {"requirements_file": "requirements.txt"}},
+                        "when": "Docker smoke dep check.",
+                        "contributions": {"requirements": {"python": "requirements.txt"}},
                     }
                 ),
                 encoding="utf-8",
@@ -117,10 +116,7 @@ class DockerSmokeTests(unittest.TestCase):
                 self.assertEqual(six_res.returncode, 0, msg=six_res.stdout + six_res.stderr)
                 self.assertTrue(bool(six_res.stdout.strip()))
 
-                chk_res = _run_cmd(
-                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "check", "--dest", "/workspace", "--json"],
-                    cwd=dest,
-                )
+                chk_res = _awkit_cmd(["check", "--dest", str(dest), "--json"], cwd=dest)
                 self.assertEqual(chk_res.returncode, 0, msg=chk_res.stdout + chk_res.stderr)
                 self.assertTrue(json.loads(chk_res.stdout)["ok"])
 
@@ -221,7 +217,7 @@ class DockerSmokeTests(unittest.TestCase):
             dest = tmp_dir / "smoke_rc_cfg"
             res = _awkit_cmd(["init", "--dest", str(dest), "--name", "smoke_rc_cfg", "--docker", "--plugins", "report-cn"])
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
-            self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitignore", "AGENTS.md", "README.md"})
+            self.assertEqual({p.name for p in dest.iterdir() if p.is_file()}, {".gitattributes", ".gitignore", "AGENTS.md", "README.md"})
 
             custom_fonts = tmp_dir / "mock_host_fonts"
             custom_fonts.mkdir()
@@ -280,10 +276,7 @@ class DockerSmokeTests(unittest.TestCase):
                     )
                     self.assertEqual(chk.returncode, 0, msg=f"{tool_cmd} 失败: {chk.stdout}\n{chk.stderr}")
 
-                chk_res = _run_cmd(
-                    [*COMPOSE_CMD, "exec", "-T", "box", "awkit", "check", "--dest", "/workspace", "--json"],
-                    cwd=dest,
-                )
+                chk_res = _awkit_cmd(["check", "--dest", str(dest), "--json"], cwd=dest)
                 self.assertEqual(chk_res.returncode, 0, msg=chk_res.stdout + chk_res.stderr)
                 self.assertTrue(json.loads(chk_res.stdout)["ok"])
             finally:

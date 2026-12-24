@@ -38,7 +38,7 @@ from .plugins import (
     install_plugin,
     list_project_plugin_tools,
     list_plugins_status,
-    manage_project_python_deps,
+    manage_project_requirements,
     remove_plugin,
     run_plugin_tool,
     show_plugin_doc,
@@ -154,16 +154,10 @@ def _cmd_plugin_add(argv: list[str]) -> int:
             else:
                 print(line)
     elif not has_compose:
-        if info.get("requires_docker"):
-            print(
-                f"[WARN] 插件 `{pid}` 依赖 .docker/ 容器编排；当前为纯本机模式，"
-                "请运行 `awkit docker init` 启用容器编排后再配合使用。"
-            )
-        else:
-            print(
-                f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明或用 `awkit run --list` 查看可用工具；"
-                "如需启用容器环境可运行 `awkit docker init`。"
-            )
+        print(
+            f"[INFO] 本机模式：可通过 `awkit plugin show {pid}` 查看插件说明、`awkit plugin requirements` 检查环境依赖，"
+            "或用 `awkit run --list` 查看可用工具；如需启用容器环境可运行 `awkit docker init`。"
+        )
     return 0
 
 
@@ -325,7 +319,7 @@ def _cmd_plugin_requirements(argv: list[str]) -> int:
 
     dest = resolve_default_dest(args.dest)
     try:
-        res = manage_project_python_deps(
+        res = manage_project_requirements(
             dest,
             out=args.out,
             install=args.install,
@@ -366,6 +360,11 @@ def _cmd_plugin_requirements(argv: list[str]) -> int:
                     "python": res["python"],
                     "lines": res["lines"],
                     "packages": res["packages"],
+                    "python_status": res["python_status"],
+                    "commands": res["commands"],
+                    "apt_packages": res["apt_packages"],
+                    "matched_image": res["matched_image"],
+                    "delta_apt": res["delta_apt"],
                     "out_file": res["out_file"],
                     "installed": res["installed"],
                 },
@@ -386,24 +385,40 @@ def _cmd_plugin_requirements(argv: list[str]) -> int:
         else:
             print("[INFO] 当前活跃插件未声明额外 Python 依赖。")
     if not out_written and not args.install:
-        if dep_lines:
-            print("\n".join(dep_lines))
-        else:
-            print("# (当前活跃插件未声明额外 Python 依赖)")
+        cmd_rows = res.get("commands") or []
+        py_rows = res.get("python_status") or []
+        if not cmd_rows and not py_rows:
+            print("# (当前活跃插件未声明环境依赖)")
+            return 0
+        print("=== 插件环境依赖体检 ===")
+        if cmd_rows:
+            print("[系统命令]")
+            for c in cmd_rows:
+                tag = "[OK]     " if c["found"] else "[MISSING]"
+                detail = c["path"] if c["found"] else f"缺少命令 {c['command']}"
+                print(f"  - {tag} {c['command']} ({detail}) [来自 {', '.join(c['plugins'])}]")
+        if py_rows:
+            print(f"[Python 依赖 ({res['python']})]")
+            for p in py_rows:
+                tag = "[OK]     " if p["installed"] else "[MISSING]"
+                ver_txt = f" (已装 {p['version']})" if p["installed"] else " (未安装)"
+                print(f"  - {tag} {p['spec']}{ver_txt} [来自 {', '.join(p['plugins'])}]")
+        if any(not p["installed"] for p in py_rows):
+            print("\n提示: 一键补装缺失 Python 包可执行 `awkit plugin requirements --install`")
     return 0
 
 
 def _cmd_plugin(argv: list[str]) -> int:
     epilog = (
         "日常管理:\n"
-        "  list          列出可用插件（按领域能力 / 容器辅助分类）与能力标签\n"
+        "  list          列出可用插件与能力标签\n"
         "  show          查看插件能力卡片与 SKILL.md（支持 --summary / --json / --list / <file>）\n"
         "  add           启用内置插件或安装本地插件目录（安装时自动校验契约）\n"
         "  remove        禁用/卸载插件并同步宿主配置与 .awkit/PLUGINS.md\n"
         "\n"
         "环境与同步:\n"
         f"  sync          同步插件依赖、{COMPOSE_REL} 编排区块、初始文件与 {PLUGINS_DOC_REL}\n"
-        "  requirements  汇总、导出或一键安装活跃插件的 Python 依赖\n"
+        "  requirements  检查本机命令与 Python 依赖状态，或导出/一键安装 Python 依赖\n"
         "\n"
         "提示：各子命令均支持 --help；项目启用插件后也可直接查阅 .awkit/PLUGINS.md。"
     )
@@ -464,7 +479,7 @@ def _print_plugin_tools_list(dest: Path, as_json: bool) -> int:
     print(f"=== 活跃插件工具清单 ({len(tools)}) ===")
     if tools:
         for t in tools:
-            print(f"  - [{t['plugin']}] {t['scenario']} | `{t['script']}` | {t['summary']} | `{t['usage']}`")
+            print(f"  - [{t['plugin']}] `{t['script']}` | {t['summary']} | `{t['usage']}`")
     else:
         print("  - （当前未启用含脚本工具的插件；可通过 `awkit plugin list` 查看可用插件）")
     for pname, errs in sorted(info["plugin_errors"].items()):
@@ -587,8 +602,8 @@ def _cmd_docker(argv: list[str]) -> int:
             as_json=iargs.json,
         )
     if subcmd == "build":
-        bap = argparse.ArgumentParser(prog="awkit docker build", description="在宿主机构建共享基础镜像")
-        bap.add_argument("targets", nargs="*", help="镜像名（如 base / report-cn；不传则按 --dest 自动推断）")
+        bap = argparse.ArgumentParser(prog="awkit docker build", description="在宿主机构建预置共享基础镜像")
+        bap.add_argument("targets", nargs="*", help="预置镜像名（如 base / report；不传则按 --dest 自动匹配）")
         bap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
         bap.add_argument("--all", action="store_true", help="构建全部已知共享基础镜像")
         bap.add_argument("--rebuild", action="store_true", help="即使本机已存在镜像也强制重建")

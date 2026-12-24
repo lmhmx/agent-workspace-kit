@@ -217,7 +217,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             imgs_res = _awkit(["docker", "list", "--dest", str(p2), "--json"])
             self.assertEqual(imgs_res.returncode, 0, msg=imgs_res.stdout + imgs_res.stderr)
             names = {item["name"] for item in json.loads(imgs_res.stdout)["images"]}
-            self.assertEqual(names, {"base", "report-cn"})
+            self.assertEqual(names, {"base", "report"})
 
             dry_build = _awkit(["docker", "build", "--dest", str(p2), "--dry-run"])
             self.assertEqual(dry_build.returncode, 0, msg=dry_build.stdout + dry_build.stderr)
@@ -244,36 +244,11 @@ class ProjectLifecycleTests(unittest.TestCase):
                 "tmp_* 临时文件应被 .gitignore 忽略",
             )
 
-    def test_wheel_bundling_run_flags_and_overrides(self) -> None:
-        _ensure_scripts_on_path()
-        from awkit import docker_images
-
+    def test_run_flags_overrides_and_catalog_docker_list(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
 
-            # 1) 本地 wheel 打包验证（纯标准库，供 common-ai-base:1 离线预装）
-            whl_path = docker_images.build_local_awkit_wheel(tmp_dir / "dist")
-            self.assertTrue(whl_path.is_file())
-            with zipfile.ZipFile(whl_path, "r") as zf:
-                names = set(zf.namelist())
-            self.assertFalse(any("__pycache__" in n for n in names))
-            self.assertIn("awkit/cli.py", names)
-            self.assertIn("awkit/docker_base/Dockerfile.base", names)
-            self.assertIn("awkit/docker_base/project_template/compose.yml", names)
-            self.assertIn("awkit/docker_base/project_template/Dockerfile", names)
-            self.assertFalse(any(n.startswith("awkit/_bundled/template/.docker/") for n in names))
-            self.assertIn("awkit/_bundled/template/.gitattributes", names)
-            self.assertIn("awkit/_bundled/template/AGENTS.md", names)
-            self.assertIn("awkit/_bundled/plugins/report-cn/plugin.json", names)
-            self.assertIn("awkit/_bundled/plugins/report-cn/技术报告写作与自检规范.md", names)
-            self.assertFalse(any("plugins/report-cn/specs/" in n for n in names))
-            self.assertFalse(any("plugins/remote-docker/" in n for n in names))
-            self.assertTrue(any(n.endswith(".dist-info/METADATA") for n in names))
-            self.assertTrue(any(n.endswith(".dist-info/WHEEL") for n in names))
-            self.assertTrue(any(n.endswith(".dist-info/entry_points.txt") for n in names))
-            self.assertTrue(any(n.endswith(".dist-info/RECORD") for n in names))
-
-            # 2) awkit run --dest 置于 <plugin> <tool> 之后（含带 -- 与省略 --）
+            # 1) awkit run --dest 置于 <plugin> <tool> 之后（含带 -- 与省略 --）
             proj = tmp_dir / "cli_polish_proj"
             self.assertEqual(
                 _awkit(["init", "--dest", str(proj), "--name", "cli_polish_proj", "--docker", "--plugins", "report-cn,sci-compute"]).returncode,
@@ -349,16 +324,9 @@ class ProjectLifecycleTests(unittest.TestCase):
             import shutil
             shutil.rmtree(bad_plug)
 
-            # 2) 直接覆写 report-cn Dockerfile 后 docker list 标记 source == "override"
-            _ensure_scripts_on_path()
-            import shutil
-            from awkit import common as kit_common
-            ov_df = proj / ".awkit" / "plugins" / "report-cn" / "docker" / "Dockerfile.report"
-            ov_df.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(kit_common.PLUGINS_DIR / "report-cn" / "docker" / "Dockerfile.report", ov_df)
             dl_ov = json.loads(_awkit(["docker", "list", "--dest", str(proj), "--json"]).stdout)
-            rep_row = next(r for r in dl_ov["images"] if r["name"] == "report-cn")
-            self.assertEqual(rep_row["source"], "override")
+            rep_row = next(r for r in dl_ov["images"] if r["name"] == "report")
+            self.assertTrue(rep_row["required_by_project"])
 
             # 3) --in-place 不覆写已有桥接文件与已有本地插件目录
             (proj / "CLAUDE.md").write_text("CUSTOM_CLAUDE\n", encoding="utf-8")
@@ -377,15 +345,14 @@ class ProjectLifecycleTests(unittest.TestCase):
                         "id": "report-cn",
                         "name": "Hijack",
                         "version": "0.1.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "hijack",
-                        "activation": {"when": "t", "skill": "SKILL.md"},
                     }
                 ),
                 encoding="utf-8",
             )
             self.assertEqual(_awkit(["docker", "list", "--dest", str(proj), "--json"]).returncode, 1)
             self.assertEqual(_awkit(["docker", "build", "--dest", str(proj), "--dry-run"]).returncode, 1)
+            import shutil
             shutil.rmtree(hijack_dir)
 
             # 5) docker init --force 保留 requirements.txt、apt-packages.txt 及 Dockerfile 自定义安装区
@@ -402,26 +369,6 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(_awkit(["docker", "init", "--dest", str(proj), "--force"]).returncode, 0)
             self.assertIn("my-custom-pkg==1.2.3", req_p.read_text(encoding="utf-8"))
             self.assertIn("RUN echo CUSTOM_DOCKER_LAYER", df_p.read_text(encoding="utf-8"))
-
-    def test_wheel_builder_matches_pyproject_metadata(self) -> None:
-        _ensure_scripts_on_path()
-        from awkit import wheel_builder
-
-        pp = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
-        proj_meta = pp["project"]
-        scripts = proj_meta["scripts"]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            whl_path = wheel_builder.build_local_awkit_wheel(Path(tmp))
-            with zipfile.ZipFile(whl_path, "r") as zf:
-                meta_name = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
-                ep_name = next(n for n in zf.namelist() if n.endswith(".dist-info/entry_points.txt"))
-                meta_txt = zf.read(meta_name).decode("utf-8")
-                ep_txt = zf.read(ep_name).decode("utf-8")
-            self.assertIn(f"Version: {proj_meta['version']}", meta_txt)
-            self.assertIn(f"Requires-Python: {proj_meta['requires-python']}", meta_txt)
-            for cmd_name, entry_target in scripts.items():
-                self.assertIn(f"{cmd_name} = {entry_target}", ep_txt)
 
     def test_docker_init_json_envelope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

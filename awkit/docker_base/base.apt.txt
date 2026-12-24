@@ -1,0 +1,6 @@
+# 预置基础镜像 common-ai-base:1 的系统包清单（构建输入与匹配真源）
+git
+curl
+ca-certificates
+openssh-client
+vim

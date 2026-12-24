@@ -3,57 +3,50 @@
   "id": "report-cn",
   "name": "中文技术报告与演示文稿",
   "version": "0.2.0",
-  "requires_kit": ">=0.2.0",
   "description": "中文技术报告、学术论文与演示文稿（LaTeX/Word/PPT/PDF）交付与去 AI 化自检插件",
-  "activation": {
-    "when": "撰写、润色、转换、质检或视觉抽检中文技术报告、学术论文、LaTeX、Word (.docx)、PowerPoint (.pptx)、PDF 及 OOXML/OMML 公式时触发 (Trigger for Chinese technical reports, academic papers, LaTeX/Word/PPT/PDF deliverables, OOXML/OMML formulas, and visual preview).",
-    "skill": "SKILL.md"
-  },
+  "when": "撰写、润色、转换、质检或视觉抽检中文技术报告、学术论文、LaTeX、Word (.docx)、PowerPoint (.pptx)、PDF 及 OOXML/OMML 公式时触发 (Trigger for Chinese technical reports, academic papers, LaTeX/Word/PPT/PDF deliverables, OOXML/OMML formulas, and visual preview).",
   "contributions": {
     "tools": [
       {
-        "scenario": "检查中文技术报告文档红线、禁词与 OOXML 合规",
         "script": "scripts/check.py",
         "summary": "检查 Markdown/LaTeX/Word/PPTX 禁用词、格式红线、OOXML 结构与可选文风节奏（纯标准库，支持显式 --config JSON）",
         "usage": "awkit run report-cn check -- --docx docs/out.docx"
       },
       {
-        "scenario": "生成或校验可视化 Word 样式模板",
         "script": "scripts/docx_template.py",
         "summary": "一键生成含全部 Pandoc 样式示范的 `样式模板.docx`，或通过 `--check` 校验已有样式模板与 OOXML 合规（纯标准库）",
         "usage": "awkit run report-cn docx_template"
       },
       {
-        "scenario": "LaTeX 编译为 Word（含可选 PDF）",
         "script": "scripts/tex_to_docx.py",
-        "summary": "Pandoc + 中文编号 Lua filter 转换，并串接 OOXML 精修与审计（容器内 pandoc）",
+        "summary": "Pandoc + 中文编号 Lua filter 转换，并串接 OOXML 精修与审计（依赖 pandoc）",
         "usage": "awkit run report-cn tex_to_docx -- --tex docs/main.tex"
       },
       {
-        "scenario": "对已有 Word 执行 OOXML 精修",
         "script": "scripts/docx_polish.py",
         "summary": "公式居中右编号、表头加粗、补框线、分节页码、清理 U+200B 与子元素排序（纯标准库）",
         "usage": "awkit run report-cn docx_polish -- .awkit/tmp/raw.docx -o docs/out.docx"
       },
       {
-        "scenario": "生成 PPT 原生可编辑公式",
         "script": "scripts/latex_to_omml.py",
-        "summary": "将 LaTeX 数学式转为 PowerPoint 原生 OMML 节点（基于容器内 pandoc）",
+        "summary": "将 LaTeX 数学式转为 PowerPoint 原生 OMML 节点（依赖 pandoc）",
         "usage": "awkit run report-cn latex_to_omml -- --latex \"E = mc^2\""
       },
       {
-        "scenario": "导出文档逐页 PNG 抽检",
         "script": "scripts/render_preview.py",
-        "summary": "将 `.docx`/`.pptx`/`.pdf` 转为逐页 PNG 供视觉核验（LibreOffice + pdftoppm）",
+        "summary": "将 `.docx`/`.pptx`/`.pdf` 转为逐页 PNG 供视觉核验（依赖 LibreOffice + pdftoppm）",
         "usage": "awkit run report-cn render_preview -- docs/out.docx"
       }
     ],
-    "docker": {
-      "base_image": "common-ai-report:1",
-      "base_from": "base",
-      "base_dockerfile": "docker/Dockerfile.report",
-      "base_context": "docker",
-      "needs_host_fonts": true
+    "requirements": {
+      "python": "requirements.txt",
+      "apt": "apt-packages.txt",
+      "commands": [
+        "pandoc",
+        "soffice",
+        "pdftoppm",
+        "xelatex"
+      ]
     },
     "init_files": {
       "技术报告写作与自检规范.md": "docs/dev/技术报告写作与自检规范.md"

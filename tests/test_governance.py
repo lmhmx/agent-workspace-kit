@@ -88,33 +88,43 @@ class GovernanceTests(unittest.TestCase):
 
         _, img_major = _tpl_version_and_series()
         base_img = f"common-ai-base:{img_major}"
+        doc_img = f"common-ai-report:{img_major}"
+
+        catalog = psync.load_docker_catalog()
+        cat_by_name = {c.name: c for c in catalog}
+        self.assertEqual(set(cat_by_name.keys()), {"base", "report"})
+        self.assertEqual(cat_by_name["base"].image, base_img)
+        self.assertEqual(cat_by_name["report"].image, doc_img)
 
         base_df = (AWKIT_DIR / "docker_base" / "Dockerfile.base").read_text(encoding="utf-8")
         self.assertIn(f'LABEL template.image_major="{img_major}"', base_df)
-        self.assertIn("/opt/awkit", base_df)
+        self.assertIn("base.apt.txt", base_df)
+        self.assertNotIn("/opt/awkit", base_df)
         self.assertIn("kit-entrypoint.sh", base_df)
         self.assertIn("ENTRYPOINT", base_df)
 
         base_req = (AWKIT_DIR / "docker_base" / "requirements.base.txt").read_text(encoding="utf-8")
         self.assertIn(f"# Docker Image: {base_img}", base_req)
 
-        doc_img = f"common-ai-report:{img_major}"
-        doc_df = (PLUGINS_DIR / "report-cn" / "docker" / "Dockerfile.report").read_text(encoding="utf-8")
-        self.assertIn(f"ARG BASE_IMAGE={base_img}", doc_df)
-        self.assertIn("FROM ${BASE_IMAGE}", doc_df)
+        doc_df = (AWKIT_DIR / "docker_base" / "Dockerfile.report").read_text(encoding="utf-8")
+        self.assertIn("FROM python:3.12-slim", doc_df)
+        self.assertIn("report.apt.txt", doc_df)
         self.assertIn(f'LABEL template.image_major="{img_major}"', doc_df)
         self.assertIn("10-fonts.sh", doc_df)
-        self.assertIn("libreoffice-math", doc_df)
-        self.assertIn("fonts-opensymbol", doc_df)
 
-        doc_req = (PLUGINS_DIR / "report-cn" / "docker" / "requirements.report.txt").read_text(encoding="utf-8")
-        self.assertIn(f"# Docker Image: {doc_img}", doc_req)
+        doc_apt = (AWKIT_DIR / "docker_base" / "report.apt.txt").read_text(encoding="utf-8")
+        self.assertIn("libreoffice-math", doc_apt)
+        self.assertIn("fonts-opensymbol", doc_apt)
 
         rep_manifest = json.loads((PLUGINS_DIR / "report-cn" / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(rep_manifest["contributions"]["docker"]["base_image"], doc_img)
-        self.assertEqual(rep_manifest["contributions"]["docker"]["base_from"], "base")
+        self.assertNotIn("docker", rep_manifest.get("contributions") or {})
+        self.assertEqual(rep_manifest["contributions"]["requirements"]["python"], "requirements.txt")
+        self.assertEqual(rep_manifest["contributions"]["requirements"]["apt"], "apt-packages.txt")
+        self.assertFalse((PLUGINS_DIR / "report-cn" / "docker").exists())
 
         tpl_compose = (AWKIT_DIR / "docker_base" / "project_template" / "compose.yml").read_text(encoding="utf-8")
+        self.assertIn(":/usr/local/share/fonts/hostfonts:ro", tpl_compose)
+        self.assertNotIn("KIT:BOX-VOLUMES", tpl_compose)
         self.assertEqual(kit_common.parse_base_image(), base_img)
         self.assertEqual(kit_common.parse_default_base_image_from_compose(tpl_compose), base_img)
 
@@ -258,11 +268,11 @@ class GovernanceTests(unittest.TestCase):
 
             with mock.patch.object(docker_images, "is_in_container", return_value=False), mock.patch.object(
                 docker_images.shutil, "which", return_value="docker"
-            ), mock.patch.object(docker_images, "docker_image_exists", side_effect=[False, False]):
+            ), mock.patch.object(docker_images, "docker_image_exists", return_value=False):
                 b_miss = docker_images.inspect_docker_bootstrap(proj)
             self.assertEqual(b_miss["status"], "missing_base_images")
-            self.assertEqual(b_miss["missing_images"], ["base", "report-cn"])
-            self.assertIn("awkit docker build base report-cn --dest .", b_miss["recommended_command"])
+            self.assertEqual(b_miss["missing_images"], ["report"])
+            self.assertIn("awkit docker build report --dest .", b_miss["recommended_command"])
 
             with mock.patch.object(docker_images, "is_in_container", return_value=False), mock.patch.object(
                 docker_images.shutil, "which", return_value="docker"
@@ -423,10 +433,10 @@ class GovernanceTests(unittest.TestCase):
             "awkit/plugin_sdk.py",
             "awkit/plugin_schema.py",
             "awkit/plugin_sync.py",
-            "awkit/wheel_builder.py",
         ):
             bad_l2 = [m for m in _imports_of(l2_path) if m.split(".")[0] in l3_l4_mods]
             self.assertEqual(bad_l2, [], f"{l2_path} 禁止反向依赖 L3/L4: {bad_l2}")
+        self.assertFalse((AWKIT_DIR / "wheel_builder.py").exists())
 
         for l3_path in (
             "awkit/brief.py",

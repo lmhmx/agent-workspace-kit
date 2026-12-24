@@ -49,9 +49,6 @@ RUN --mount=type=bind,target=/tmp/kit-ctx \
     fi; \
     rm -f /tmp/all-requirements.raw /tmp/all-requirements.txt /tmp/requirements.lock.clean
 
-# 3. awkit CLI 已在共享底座 common-ai-base:1 预装至独立 /opt/awkit（零 GitHub 联网依赖且与宿主机同版本）
-#    宿主机升级 awkit 后如需同步容器内 CLI，在宿主机执行 `awkit docker build base --rebuild` 即可
-
 # === 项目自定义安装区（特殊软件可在此追加 RUN 指令，仅影响本项目镜像） ===
 
 WORKDIR /workspace

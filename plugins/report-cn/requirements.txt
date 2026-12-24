@@ -1,5 +1,4 @@
-# Docker Image: common-ai-report:1
-# 镜像大版本与模板版本号解耦；常规增补/维护在 :1 上原地重建，仅底层 Python/OS 破坏性换代时递增镜像大版本号（如 :2）。
+# report-cn 插件 Python 依赖清单
 
 # Office & Document Processing
 python-docx>=1.1,<2

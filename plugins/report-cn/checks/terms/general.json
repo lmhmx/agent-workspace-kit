@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "description": "跨领域通用中文技术报告高置信度去 AI 化词表（学科/行业特有词请配置于各项目 .awkit/config.json）",
+  "description": "跨领域通用中文技术报告高置信度去 AI 化词表（学科/行业特有词请配置于项目显式传入的 JSON 规则文件）",
   "categories": {
     "metaphor_and_buzzwords": [
       "筑底", "护航", "兜底", "托底", "第一梯队", "前三强", "短板",

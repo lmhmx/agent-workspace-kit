@@ -124,7 +124,6 @@ class _InitContext:
     tpl_version: str
     base_image: str
     box_base_img: str
-    needs_host_fonts: bool
     today: str
     now_ts: str
     existing_entries: list[Path]
@@ -175,7 +174,7 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     tpl_version = common.parse_kit_version()
     plugin_errs: list[str] = []
     for _, pdir, _, _ in selected_entries:
-        _, errs = validate_plugin_dir(pdir, kit_version=tpl_version)
+        _, errs = validate_plugin_dir(pdir)
         plugin_errs.extend(errs)
     plugin_errs.extend(plugin_schema.check_plugin_conflicts([(pid, pdir, pdata) for pid, pdir, pdata, _ in selected_entries]))
     if plugin_errs:
@@ -219,10 +218,6 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     base_image = common.parse_base_image()
     selected_plugins_map = {pid: (pdir, pdata) for pid, pdir, pdata, _ in selected_entries}
     box_base_img = plugin_sync.expected_box_base_image(selected_plugins_map, base_image)
-    needs_host_fonts = any(
-        bool((pdata.get("contributions", {}) or {}).get("docker", {}).get("needs_host_fonts"))
-        for _, _, pdata, _ in selected_entries
-    )
     now_bj = datetime.now(get_tz())
     existing_entries: list[Path] = []
     planned_archive_name = ""
@@ -247,13 +242,12 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
         tpl_version=tpl_version,
         base_image=base_image,
         box_base_img=box_base_img,
-        needs_host_fonts=needs_host_fonts,
         today=now_bj.strftime("%Y-%m-%d"),
         now_ts=now_bj.strftime("%Y-%m-%d %H:%M"),
         existing_entries=existing_entries,
         planned_archive_name=planned_archive_name,
         uid_gid=detect_host_uid_gid(),
-        detected_fonts=detect_host_fonts_dir() if needs_host_fonts else "",
+        detected_fonts=detect_host_fonts_dir(),
     )
 
 
@@ -283,7 +277,7 @@ def _print_dry_run_plan(ctx: _InitContext, args: argparse.Namespace) -> int:
     print(f"  - 创建标准目录: {', '.join(STANDARD_DIRS)}")
     if ctx.docker_enabled:
         print(f"  - 生成自解释本机环境配置: {DOCKER_ENV_REL}")
-        if ctx.needs_host_fonts and ctx.detected_fonts:
+        if ctx.detected_fonts:
             print(f"  - 探测宿主机字体目录: {ctx.detected_fonts} -> {DOCKER_ENV_REL}")
         if ctx.uid_gid != (0, 0):
             print(f"  - 探测宿主机 UID/GID: {ctx.uid_gid[0]}:{ctx.uid_gid[1]} -> {DOCKER_ENV_REL}")
@@ -549,36 +543,27 @@ def _print_post_init_guidance(
             f"  1) 进入项目并运行基线体检：cd {ctx.dest_resolved} && awkit brief && awkit check",
         ]
         dep_plugins: list[str] = []
-        container_toolchain_plugins: list[str] = []
+        sys_plugins: list[str] = []
         for pid, _, pdata, _src_kind in ctx.selected_entries:
-            docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
-            if not isinstance(docker_cfg, dict):
+            req_cfg = (pdata.get("contributions") or {}).get("requirements") or {}
+            if not isinstance(req_cfg, dict):
                 continue
-            req_file = docker_cfg.get("requirements_file")
-            if isinstance(req_file, str) and req_file.strip():
+            if isinstance(req_cfg.get("python"), str) and req_cfg["python"].strip():
                 dep_plugins.append(pid)
-            if docker_cfg.get("base_image") or docker_cfg.get("base_dockerfile"):
-                container_toolchain_plugins.append(pid)
+            if req_cfg.get("commands") or req_cfg.get("apt"):
+                sys_plugins.append(pid)
         step_idx = 2
-        if dep_plugins:
+        if dep_plugins or sys_plugins:
             host_steps.append(
-                f"  {step_idx}) 在项目独立虚拟环境中安装插件 ({', '.join(dep_plugins)}) Python 依赖："
-                "awkit plugin requirements --install（或导出清单：awkit plugin requirements -o requirements.txt）"
+                f"  {step_idx}) 检查插件环境依赖（本机命令与 Python 包）："
+                "awkit plugin requirements"
+                + ("（一键安装 Python 依赖：awkit plugin requirements --install）" if dep_plugins else "")
             )
             step_idx += 1
-        if container_toolchain_plugins:
+        if sys_plugins:
             host_steps.append(
-                f"  {step_idx}) 插件 {', '.join(container_toolchain_plugins)} 的纯标准库质检与工具可在本机直接运行；"
-                "如需使用完整容器工具链，可运行 `awkit docker init` 启用容器编排并使用对应镜像"
-            )
-            step_idx += 1
-        docker_dep_plugins = [
-            pid for pid, _, pdata, _src_kind in ctx.selected_entries if plugin_schema.plugin_requires_docker(pdata)
-        ]
-        if docker_dep_plugins:
-            host_steps.append(
-                f"  {step_idx}) 已选插件 {', '.join(docker_dep_plugins)} 依赖 .docker/ 容器编排："
-                "如需使用，请运行 `awkit docker init`（或在初始化时追加 `--docker`）"
+                f"  {step_idx}) 如需容器化运行（预置镜像匹配: {ctx.box_base_img}），"
+                "可随时执行 `awkit docker init` 启用容器编排"
             )
             step_idx += 1
         print("\n后续步骤（本机无容器模式，建议在项目独立虚拟环境中运行业务代码）：\n" + "\n".join(host_steps))
@@ -594,7 +579,7 @@ def _print_post_init_guidance(
         bootstrap,
         ready_heading=f"\n后续步骤（本机已有 {ctx.box_base_img}）：",
         missing_heading="\n后续步骤：",
-        extra_steps=[f"运行基线体检：awkit brief && docker compose -f {COMPOSE_REL} exec box awkit check"],
+        extra_steps=[f"运行基线体检：awkit brief && awkit check"],
     )
     if guidance:
         print("\n".join(guidance))

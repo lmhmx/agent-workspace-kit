@@ -29,13 +29,12 @@ Level 3 · 领域编排层（6 项独立小工具命令，彼此解耦）
   ├── brief.py                          # brief 只读开工快照（[HUMAN] 重点、README、Git、容器及 Dev Container 覆写告警）
   ├── check.py                          # check 工作区底线体检，以及按显式名称 / --all 调度 checks 项目检查
   ├── plugins.py                        # plugin 生命周期管理（6 项子命令）+ run 插件脚本调度
-  └── docker_images.py                  # docker 按需项目容器脚手架（init）与共享基础镜像注册表、拓扑构建
+  └── docker_images.py                  # docker 按需项目容器脚手架（init）与预置共享基础镜像目录（catalog.json）构建/查询
 
 Level 2 · 单源运行时与支撑层（禁止依赖 Level 3/4）
-  ├── plugin_schema.py                  # 插件契约校验（tools/docker/init_files）、冲突检测、混合发现与单文件覆写解析
-  ├── plugin_sync.py                    # 插件能力摘要/卡片、.awkit/PLUGINS.md 生成与漂移检查、宿主同步（.docker/ 依赖、compose 区块、init_files、.env）
-  ├── plugin_sdk.py                     # 供插件脚本复用的极薄 SDK（stdio、寻根与 .docker/.env 读取）
-  └── wheel_builder.py                  # 纯标准库本地 awkit wheel 离线打包器
+  ├── plugin_schema.py                  # 插件契约严格白名单校验（tools/requirements/init_files，零 Docker）、混合发现与单文件覆写解析
+  ├── plugin_sync.py                    # 预置镜像 catalog.json 交集匹配与差量计算、.awkit/PLUGINS.md 生成与漂移检查、宿主同步（.docker/ 依赖、compose 区块、init_files、.env）
+  └── plugin_sdk.py                     # 供插件脚本复用的极薄 SDK（stdio、寻根与 .docker/.env 读取）
 
 Level 1 · 最底层原语（禁止依赖同包其他模块）
   └── common.py                         # 路径常量、项目配置读写与 Schema 校验、NUL 分隔 Git 状态解析、.docker/.env 读写与环境探测、项目名推断、资源路径与向上寻根
@@ -48,9 +47,9 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 | 契约 | 载体 / 位置 | 核心不变量 |
 |---|---|---|
 | **项目配置** | `.awkit/config.json` | 仅含 `plugins`（启用插件 ID 列表）与可选 `checks`（显式项目检查命令映射），经 `validate_project_config` 校验 |
-| **混合插件解析** | 内置 `plugins/` + `.awkit/plugins/<id>/` | 本地同名相对路径自动覆写内置单文件；本地目录名须与 `id` 一致且禁止抢注未启用内置 ID；仅开放 `tools`/`docker`/`init_files` 3 项扩展点 |
+| **混合插件解析** | 内置 `plugins/` + `.awkit/plugins/<id>/` | 本地同名相对路径自动覆写内置单文件；本地目录名须与 `id` 一致且禁止抢注未启用内置 ID；仅开放 `tools`/`requirements`/`init_files` 3 项零 Docker 扩展点 |
 | **底线与项目检查** | `awkit/check.py` | 默认跑工作区 5 项底线（配置/契约、密钥兜底、断链、`reference/` & `releases/` 保护、插件与 `.docker/` 漂移），也支持 `--list` / `<name>` / `--all` 跑 `checks` |
-| **退出码契约** | 全局 CLI | `0` 成功；`1` 参数/校验/质检/运行失败（`brief` 遇 `plugin_errors` 或 `verify_error` 亦返回 `1`） |
+| **退出码契约** | 全局 CLI | `0` 成功；`1` 参数/校验/质检/运行失败（`brief` 遇 `plugin_errors` 或 `checks_error` 亦返回 `1`） |
 
 ---
 
@@ -61,7 +60,7 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 | **新增或调整 CLI 子命令** | 对应领域模块 + `awkit/cli.py`（保持薄封装） | `common.resolve_default_dest()` 向上寻根；`tests/test_project_lifecycle.py` |
 | **扩展 Plugin Contract v1 字段** | `awkit/plugin_schema.py` + `awkit/plugin_sync.py` | `PLUGIN_CONTRACT.md`；`tests/test_plugins.py` |
 | **修改 `template/` 或内置插件** | `template/` 或 `plugins/<id>/` | 先核查 [specification-模板维护与联动矩阵.md](dev/specification-模板维护与联动矩阵.md) |
-| **新增随 wheel 分发的顶层资源** | `pyproject.toml`（`force-include`） | `awkit/common.py:_resolve_kit_roots`；`tests/test_project_lifecycle.py`（wheel 用例） |
+| **新增随 wheel 分发的顶层资源** | `pyproject.toml`（`force-include`） | `awkit/common.py:_resolve_kit_roots`；`.github/workflows/ci.yml`（wheel 安装验证） |
 
 ---
 
@@ -71,7 +70,7 @@ Level 1 · 最底层原语（禁止依赖同包其他模块）
 - `tests/test_governance.py`：工作区底线体检（`awkit check`）、`checks` 调度、`brief`（含 `[HUMAN]` 重点与 Dev Container 覆写告警）
 - `tests/test_plugins.py`：Plugin Contract v1（3 扩展点）、3 个内置插件与第三方 Drop-in 插件
 - `tests/test_report_cn.py`：`report-cn check` 独立工具与 OOXML/OMML/TeX 脚本
-- `tests/test_project_lifecycle.py`：`init`、`docker` 与 wheel 打包
+- `tests/test_project_lifecycle.py`：`init`、`docker` 与插件覆写
 - `tests/test_docker_smoke.py`：可选真实 Docker 冒烟（不随默认套件运行）
 
 **提测必跑验收**：

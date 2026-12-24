@@ -1,4 +1,4 @@
-# sci-compute 插件增量 Python 依赖（由 .docker/Dockerfile 自动汇入 box 镜像）
+# sci-compute 插件 Python 依赖（本机 .venv 与容器模式共用）
 numpy>=1.26,<3
 scipy>=1.11,<2
 pandas>=2.1,<3

@@ -3,24 +3,18 @@
   "id": "sci-compute",
   "name": "科学计算与科研绘图",
   "version": "0.2.0",
-  "requires_kit": ">=0.2.0",
-  "description": "科学计算、数据分析与科研绘图插件（自动装配 NumPy/SciPy/Pandas/Matplotlib 等容器依赖及同源绘图规范）",
-  "activation": {
-    "when": "开展数值计算、仿真实验、数据分析或绘制 300 DPI 科研图表时激活。Use when running scientific computing, numerical simulations, data analysis, or plotting publication-grade figures.",
-    "skill": "SKILL.md"
-  },
+  "description": "科学计算、数据分析与科研绘图插件（声明 NumPy/SciPy/Pandas/Matplotlib 等依赖及同源绘图规范）",
+  "when": "开展数值计算、仿真实验、数据分析或绘制 300 DPI 科研图表时激活。Use when running scientific computing, numerical simulations, data analysis, or plotting publication-grade figures.",
   "contributions": {
     "tools": [
       {
-        "scenario": "为计算结果 JSON 写入或核查轻量溯源信息（_meta）",
         "script": "scripts/provenance.py",
         "summary": "在 results/*.json 写入生成时间、来源脚本、Git 提交与输入哈希，或一键核查过期/未打标结果（纯标准库）",
         "usage": "awkit run sci-compute provenance -- inspect"
       }
     ],
-    "docker": {
-      "requirements_file": "requirements.txt",
-      "needs_host_fonts": false
+    "requirements": {
+      "python": "requirements.txt"
     }
   }
 }

@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Docker 共享基础镜像声明式注册、拓扑排序与构建管理（纯标准库）。"""
+"""Docker 项目编排与预置共享基础镜像管理（纯标准库，Level 3 领域编排层）。"""
 from __future__ import annotations
 
 import json
 import shutil
 import subprocess
 import sys
-import tempfile
-from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from . import common, plugin_schema, plugin_sync
-from .wheel_builder import build_local_awkit_wheel
 from .common import (
     COMPOSE_REL,
     DEVCONTAINER_REL,
@@ -29,169 +26,18 @@ from .common import (
     write_devcontainer_file,
     write_docker_env,
 )
+from .plugin_sync import CatalogImageSpec
 
 
-@dataclass(frozen=True)
-class BaseImageSpec:
-    name: str
-    image: str
-    base_from: str | None
-    dockerfile: Path
-    context: Path
-    source: str
-    override_context: Path | None = None
-
-
-def collect_base_images_checked(dest: Path | None = None) -> tuple[dict[str, BaseImageSpec], dict[str, list[str]]]:
-    """收集全部共享基础镜像并校验本地插件（fail-closed 返回错误映射）。"""
-    default_base_img = common.parse_base_image()
-    registry: dict[str, BaseImageSpec] = {
-        "base": BaseImageSpec(
-            name="base",
-            image=default_base_img,
-            base_from=None,
-            dockerfile=DOCKER_BASE_DIR / "Dockerfile.base",
-            context=DOCKER_BASE_DIR,
-            source="builtin",
-        )
-    }
-    plugin_errors: dict[str, list[str]] = {}
-    all_builtin_ids: set[str] = set()
-    try:
-        eff_kit_ver: str | None = common.parse_kit_version()
-    except RuntimeError:
-        eff_kit_ver = None
-
-    def _scan_dir(pdir: Path, source_label: str) -> None:
-        pj = pdir / "plugin.json"
-        if not pj.is_file():
-            return
-        if source_label == "local":
-            pdata, perrs = plugin_schema.validate_plugin_dir(pdir, kit_version=eff_kit_ver)
-            if perrs or pdata is None:
-                plugin_errors[pdir.name] = perrs or ["plugin.json 校验失败"]
-                return
-            if str(pdata.get("id") or "") in all_builtin_ids:
-                plugin_errors[pdir.name] = [
-                    f"自定义插件 id 与内置插件重名: {pdata['id']}（内置插件单文件定制请直接写入 .awkit/plugins/<id>/<file>（可用 awkit plugin show <id> <file> 查看原文），勿创建 plugin.json）"
-                ]
-                return
-        else:
-            try:
-                pdata = json.loads(pj.read_text(encoding="utf-8-sig"))
-            except (OSError, json.JSONDecodeError):
-                return
-            if not isinstance(pdata, dict):
-                return
-            all_builtin_ids.add(str(pdata.get("id") or pdir.name).strip())
-        pid = str(pdata.get("id") or pdir.name).strip()
-        docker_cfg = (pdata.get("contributions") or {}).get("docker") or {}
-        if not isinstance(docker_cfg, dict):
-            return
-        df_rel = docker_cfg.get("base_dockerfile")
-        bimg = docker_cfg.get("base_image")
-        if not isinstance(df_rel, str) or not df_rel.strip() or not isinstance(bimg, str) or not bimg.strip():
-            return
-        df_path, df_err = plugin_schema.resolve_within_dir(pdir, df_rel, "contributions.docker.base_dockerfile")
-        if df_err or df_path is None:
-            return
-        eff_df = (
-            plugin_schema.resolve_plugin_file(dest, pid, pdir, df_rel)
-            if dest is not None
-            else df_path
-        ) or df_path
-        if not eff_df.is_file():
-            return
-        ctx_rel = docker_cfg.get("base_context")
-        ov_ctx_dir: Path | None = None
-        if isinstance(ctx_rel, str) and ctx_rel.strip():
-            ctx_path, ctx_err = plugin_schema.resolve_within_dir(pdir, ctx_rel, "contributions.docker.base_context")
-            ctx_dir = ctx_path if (not ctx_err and ctx_path is not None and ctx_path.is_dir()) else df_path.parent
-            if dest is not None:
-                ov_cand = dest / common.PROJECT_PLUGINS_REL / pid / Path(*ctx_rel.strip().replace("\\", "/").split("/"))
-                if ov_cand.is_dir() and any(p.is_file() for p in ov_cand.rglob("*")):
-                    ov_ctx_dir = ov_cand.resolve()
-        else:
-            ctx_dir = df_path.parent
-            if dest is not None and eff_df != df_path:
-                ov_ctx_dir = eff_df.parent
-        eff_source = "override" if (eff_df != df_path or ov_ctx_dir is not None) else source_label
-        raw_from = docker_cfg.get("base_from")
-        base_from = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else "base"
-        registry[pid] = BaseImageSpec(
-            name=pid,
-            image=bimg.strip(),
-            base_from=base_from,
-            dockerfile=eff_df,
-            context=ctx_dir,
-            source=eff_source,
-            override_context=ov_ctx_dir,
-        )
-
-    if common.PLUGINS_DIR.is_dir():
-        for entry in sorted(common.PLUGINS_DIR.iterdir(), key=lambda p: p.name):
-            if entry.is_dir() and not entry.name.startswith("."):
-                _scan_dir(entry, "builtin")
-
-    if dest is not None:
-        local_dir = dest / common.PROJECT_PLUGINS_REL
-        if local_dir.is_dir():
-            for entry in sorted(local_dir.iterdir(), key=lambda p: p.name):
-                if entry.is_dir() and not entry.name.startswith("."):
-                    _scan_dir(entry, "local")
-
-    return registry, plugin_errors
-
-
-def collect_base_images(dest: Path | None = None) -> dict[str, BaseImageSpec]:
-    """收集全部共享基础镜像：内置 base + 所有声明了 base_dockerfile 的内置/自定义插件。"""
-    registry, _ = collect_base_images_checked(dest)
-    return registry
-
-
-def resolve_build_order(registry: dict[str, BaseImageSpec], target_names: list[str]) -> list[BaseImageSpec]:
-    """按 base_from 依赖做拓扑排序，检测未知镜像或循环依赖。"""
-    ordered: list[BaseImageSpec] = []
-    visited: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-
-    def _visit(name: str) -> None:
-        state = visited.get(name, 0)
-        if state == 2:
-            return
-        if state == 1:
-            raise ValueError(f"检测到基础镜像循环依赖: {name}")
-        if name not in registry:
-            raise ValueError(f"未知基础镜像 {name!r}（可用: {', '.join(sorted(registry))}）")
-        visited[name] = 1
-        spec = registry[name]
-        if spec.base_from:
-            _visit(spec.base_from)
-        visited[name] = 2
-        ordered.append(spec)
-
-    for t in target_names:
-        _visit(t)
-    return ordered
-
-
-def required_images_for_project(dest: Path, registry: dict[str, BaseImageSpec]) -> list[BaseImageSpec]:
-    """返回项目当前启用插件所需的基础镜像构建链（默认仅 ['base']）。"""
+def required_image_for_project(dest: Path) -> tuple[CatalogImageSpec, list[str]]:
+    """根据项目活跃插件的 apt 依赖并集，匹配 1 张预置共享基础镜像与差量 apt。"""
     active, plugin_errs = plugin_schema.discover_active_plugins(dest, common.PLUGINS_DIR)
     if plugin_errs:
         msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(plugin_errs.items())]
         raise ValueError("项目插件校验失败: " + "; ".join(msgs))
-    target_names: list[str] = ["base"]
-    for pid, (_, pdata, _) in sorted(active.items()):
-        bimg = ((pdata.get("contributions") or {}).get("docker") or {}).get("base_image")
-        if isinstance(bimg, str) and bimg.strip():
-            if pid in registry:
-                target_names.append(pid)
-            else:
-                for spec in registry.values():
-                    if spec.image == bimg.strip():
-                        target_names.append(spec.name)
-                        break
-    return resolve_build_order(registry, target_names)
+    valid_plugins = {pid: (pdir, pdata) for pid, (pdir, pdata, _) in active.items()}
+    reqs = plugin_sync.collect_plugin_requirements(valid_plugins, root=dest)
+    return plugin_sync.match_docker_base_image(reqs["apt_packages"])
 
 
 def docker_image_exists(image: str) -> bool | None:
@@ -214,33 +60,6 @@ def docker_image_exists(image: str) -> bool | None:
         return None
 
 
-def docker_image_awkit_version(image: str) -> str | None:
-    """读取本机基础镜像 LABEL awkit.version（不存在、未标注或不可连接时返回 None）。"""
-    if is_in_container():
-        return None
-    docker_bin = shutil.which("docker")
-    if not docker_bin:
-        return None
-    try:
-        res = subprocess.run(
-            [docker_bin, "image", "inspect", "-f", '{{index .Config.Labels "awkit.version"}}', image],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=3,
-            check=False,
-        )
-    except Exception:
-        return None
-    if res.returncode != 0:
-        return None
-    val = res.stdout.strip()
-    if not val or val in ("unknown", "<no value>"):
-        return None
-    return val
-
-
 def _resolve_build_args(
     dest: Path | None,
     apt_mirror: str | None,
@@ -260,30 +79,17 @@ def _resolve_build_args(
 
 
 def build_image_command(
-    spec: BaseImageSpec,
+    spec: CatalogImageSpec,
     *,
-    registry: dict[str, BaseImageSpec] | None = None,
     build_args: dict[str, str] | None = None,
     no_cache: bool = False,
-    awkit_version: str | None = None,
 ) -> list[str]:
     cmd = ["docker", "build", "-f", str(spec.dockerfile), "-t", spec.image]
     if no_cache:
         cmd.append("--no-cache")
     for k, v in (build_args or {}).items():
         cmd.extend(["--build-arg", f"{k}={v}"])
-    if spec.name == "base":
-        ver = awkit_version or common.parse_kit_version()
-        cmd.extend(["--build-arg", f"AWKIT_VERSION={ver}"])
-    if spec.base_from:
-        parent_img = ""
-        if registry and spec.base_from in registry:
-            parent_img = registry[spec.base_from].image
-        elif spec.base_from == "base":
-            parent_img = common.parse_base_image()
-        if parent_img:
-            cmd.extend(["--build-arg", f"BASE_IMAGE={parent_img}"])
-    cmd.append(str(spec.context))
+    cmd.append(str(DOCKER_BASE_DIR))
     return cmd
 
 
@@ -317,9 +123,6 @@ def _merge_dockerfile_custom_section(rendered_df: str, custom_block: str) -> str
     return f"{rendered_df}{sep}{custom_block}\n"
 
 
-__all_wheel_builder = build_local_awkit_wheel
-
-
 def cmd_build_image(
     *,
     dest: Path,
@@ -332,28 +135,34 @@ def cmd_build_image(
     pip_index_url: str | None = None,
 ) -> int:
     if is_in_container():
-        print("[FAIL] 检测到当前位于容器内，共享基础镜像请在宿主机执行 `awkit docker build`。")
+        print("[FAIL] 检测到当前位于容器内，预置共享基础镜像请在宿主机执行 `awkit docker build`。")
         return 1
 
     dest_res = dest.resolve()
-    registry, scan_errs = collect_base_images_checked(dest_res if dest_res.is_dir() else None)
-    if scan_errs:
-        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items())]
-        print(f"[FAIL] 插件契约校验失败: {'; '.join(msgs)}", file=sys.stderr)
-        return 1
     try:
+        catalog = plugin_sync.load_docker_catalog()
+        by_name = {spec.name: spec for spec in catalog}
         if build_all:
-            plan = resolve_build_order(registry, sorted(registry.keys()))
+            plan = catalog
         elif targets:
-            plan = resolve_build_order(registry, targets)
+            plan = []
+            seen: set[str] = set()
+            for t in targets:
+                if t not in by_name:
+                    avail = ", ".join(by_name)
+                    raise ValueError(f"未知预置基础镜像 {t!r}（可用: {avail}）")
+                if t not in seen:
+                    seen.add(t)
+                    plan.append(by_name[t])
         else:
-            plan = required_images_for_project(dest_res, registry)
-    except ValueError as exc:
-        print(f"[FAIL] {exc}")
+            matched, _ = required_image_for_project(dest_res)
+            plan = [matched]
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 
     if not dry_run and not shutil.which("docker"):
-        print("[FAIL] 本机未检测到 docker 命令，请先安装或启动 Docker。")
+        print("[FAIL] 本机未检测到 docker 命令，请先安装或启动 Docker。", file=sys.stderr)
         return 1
 
     build_args = _resolve_build_args(dest_res, apt_mirror, pip_index_url)
@@ -362,145 +171,82 @@ def cmd_build_image(
     for spec in plan:
         exists = False if (force_build or dry_run) else docker_image_exists(spec.image)
         if exists is True and not force_build:
-            print(f"[SKIP] 基础镜像已存在: {spec.name} ({spec.image})")
+            print(f"[SKIP] 预置基础镜像已存在: {spec.name} ({spec.image})")
             continue
+        cmd = build_image_command(spec, build_args=build_args, no_cache=no_cache)
         if dry_run:
-            cmd = build_image_command(spec, registry=registry, build_args=build_args, no_cache=no_cache)
             print(f"[DRY-RUN] {spec.name} ({spec.image}): {' '.join(cmd)}")
             built_any = True
             continue
         print(f"[BUILD] 正在构建 {spec.name} ({spec.image}) ...")
-        if spec.name == "base":
-            with tempfile.TemporaryDirectory(prefix="awkit-base-ctx-") as tmp_dir:
-                tmp_ctx = Path(tmp_dir)
-                shutil.copytree(
-                    spec.context,
-                    tmp_ctx,
-                    dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.whl", "project_template"),
-                )
-                build_local_awkit_wheel(tmp_ctx / "_awkit_dist")
-                eff_spec = replace(spec, dockerfile=tmp_ctx / spec.dockerfile.name, context=tmp_ctx)
-                cmd = build_image_command(eff_spec, registry=registry, build_args=build_args, no_cache=no_cache)
-                res = subprocess.run(cmd, check=False)
-        elif spec.override_context is not None:
-            with tempfile.TemporaryDirectory(prefix=f"awkit-{spec.name}-ctx-") as tmp_dir:
-                tmp_ctx = Path(tmp_dir)
-                shutil.copytree(
-                    spec.context,
-                    tmp_ctx,
-                    dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-                )
-                if spec.override_context.is_dir():
-                    shutil.copytree(
-                        spec.override_context,
-                        tmp_ctx,
-                        dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-                    )
-                eff_df_path = tmp_ctx / spec.dockerfile.name
-                if spec.dockerfile.is_file():
-                    shutil.copy2(spec.dockerfile, eff_df_path)
-                eff_spec = replace(spec, dockerfile=eff_df_path, context=tmp_ctx)
-                cmd = build_image_command(eff_spec, registry=registry, build_args=build_args, no_cache=no_cache)
-                res = subprocess.run(cmd, check=False)
-        else:
-            cmd = build_image_command(spec, registry=registry, build_args=build_args, no_cache=no_cache)
-            res = subprocess.run(cmd, check=False)
+        res = subprocess.run(cmd, check=False)
         if res.returncode != 0:
-            print(f"[FAIL] 构建基础镜像失败: {spec.name} ({spec.image})")
+            print(f"[FAIL] 构建预置基础镜像失败: {spec.name} ({spec.image})", file=sys.stderr)
             return res.returncode
         built_any = True
 
     if not built_any and not dry_run:
-        print("[OK] 所需共享基础镜像均已就绪。")
+        print("[OK] 所需预置基础镜像均已就绪。")
     elif not dry_run:
-        print("[OK] 共享基础镜像构建完成。")
+        print("[OK] 预置基础镜像构建完成。")
     return 0
 
 
 def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
     dest_res = dest.resolve()
-    registry, scan_errs = collect_base_images_checked(dest_res if dest_res.is_dir() else None)
-    chain_err: str | None = None
-    if scan_errs:
-        chain_err = "; ".join(f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items()))
-    required: set[str] = set()
-    if dest_res.is_dir() and chain_err is None:
+    catalog = plugin_sync.load_docker_catalog()
+    match_err: str | None = None
+    required_name: str | None = None
+    if dest_res.is_dir():
         try:
-            required = {s.name for s in required_images_for_project(dest_res, registry)}
+            matched, _ = required_image_for_project(dest_res)
+            required_name = matched.name
         except ValueError as exc:
-            chain_err = str(exc)
-    host_ver = common.parse_kit_version()
+            match_err = str(exc)
+
     rows: list[dict[str, Any]] = []
-    for name in sorted(registry):
-        spec = registry[name]
+    for spec in catalog:
         exists = docker_image_exists(spec.image)
-        img_awkit_ver = docker_image_awkit_version(spec.image) if exists is True else None
         rows.append(
             {
                 "name": spec.name,
                 "image": spec.image,
-                "base_from": spec.base_from,
-                "source": spec.source,
-                "required_by_project": spec.name in required,
+                "apt_count": len(spec.apt_packages),
+                "required_by_project": spec.name == required_name,
                 "present": exists,
-                "awkit_version": img_awkit_ver,
             }
         )
     if as_json:
-        payload: dict[str, Any] = {"ok": chain_err is None, "images": rows}
-        if chain_err:
-            payload["error"] = chain_err
-        if scan_errs:
-            payload["errors"] = scan_errs
+        payload: dict[str, Any] = {"ok": match_err is None, "images": rows}
+        if match_err:
+            payload["error"] = match_err
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 1 if chain_err else 0
-    print("=== 可用共享基础镜像 ===")
-    if chain_err:
-        print(f"  [FAIL] 项目基础镜像依赖链异常: {chain_err}", file=sys.stderr)
+        return 1 if match_err else 0
+    print("=== 预置共享基础镜像 (catalog.json) ===")
+    if match_err:
+        print(f"  [FAIL] 项目插件校验异常: {match_err}", file=sys.stderr)
     for r in rows:
-        req_tag = " [本项目需要]" if r["required_by_project"] else ""
+        req_tag = " [本项目匹配]" if r["required_by_project"] else ""
         if r["present"] is True:
-            if r["awkit_version"]:
-                stale = (
-                    common.parse_semver(r["awkit_version"]) is not None
-                    and common.parse_semver(host_ver) is not None
-                    and common.parse_semver(r["awkit_version"]) < common.parse_semver(host_ver)  # type: ignore[operator]
-                )
-                st = f"已存在 (awkit=v{r['awkit_version']}{', 建议 --rebuild 同步宿主机 v' + host_ver if stale else ''})"
-            else:
-                st = "已存在"
+            st = "已存在"
         elif r["present"] is False:
             st = "未构建"
         else:
             st = "未知(容器内/无docker)"
-        parent = f" (基于 {r['base_from']})" if r["base_from"] else ""
-        print(f"  - {r['name']}: {r['image']}{parent} | 来源={r['source']} | 状态={st}{req_tag}")
-    return 1 if chain_err else 0
+        print(f"  - {r['name']}: {r['image']} | 预装APT={r['apt_count']} | 状态={st}{req_tag}")
+    return 1 if match_err else 0
 
 
-def inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict[str, Any]:
-    """探测宿主机 Docker 与项目所需基础镜像状态，返回定制的一行启动指令。"""
+def inspect_docker_bootstrap(root: Path) -> dict[str, Any]:
+    """探测宿主机 Docker 与项目匹配到的预置基础镜像状态，返回定制引导信息。"""
     if not (root / COMPOSE_REL).is_file():
         return {"status": "disabled", "mode": "host", "missing_images": [], "recommended_command": ""}
     if is_in_container():
         return {"status": "in_container", "mode": "container", "missing_images": [], "recommended_command": ""}
 
-    registry, scan_errs = collect_base_images_checked(root)
-    if scan_errs:
-        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items())]
-        return {
-            "status": "invalid_image_chain",
-            "mode": "local",
-            "missing_images": [],
-            "error": "; ".join(msgs),
-            "recommended_command": "",
-        }
     try:
-        required = required_images_for_project(root, registry)
-    except ValueError as exc:
+        matched, _ = required_image_for_project(root)
+    except (ValueError, FileNotFoundError, OSError) as exc:
         return {
             "status": "invalid_image_chain",
             "mode": "local",
@@ -510,33 +256,28 @@ def inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict
         }
     up_cmd = f"docker compose -f {COMPOSE_REL} up -d --build"
     if not shutil.which("docker"):
-        build_cmd = f"awkit docker build --dest {root}"
+        build_cmd = f"awkit docker build {matched.name} --dest {root}"
         return {
             "status": "docker_cli_unavailable",
             "mode": "local",
-            "missing_images": [spec.name for spec in required],
-            "recommended_command": f"{build_cmd} && {up_cmd}" if required else up_cmd,
+            "missing_images": [matched.name],
+            "recommended_command": f"{build_cmd} && {up_cmd}",
         }
 
-    missing: list[str] = []
-    for spec in required:
-        exists = docker_image_exists(spec.image)
-        if exists is None:
-            return {
-                "status": "docker_unavailable",
-                "mode": "local",
-                "missing_images": [],
-                "recommended_command": f"awkit docker build --dest . && {up_cmd}",
-            }
-        if not exists:
-            missing.append(spec.name)
-    if missing:
-        targets = " ".join(missing)
+    exists = docker_image_exists(matched.image)
+    if exists is None:
+        return {
+            "status": "docker_unavailable",
+            "mode": "local",
+            "missing_images": [],
+            "recommended_command": f"awkit docker build --dest . && {up_cmd}",
+        }
+    if not exists:
         return {
             "status": "missing_base_images",
             "mode": "local",
-            "missing_images": missing,
-            "recommended_command": f"awkit docker build {targets} --dest . && {up_cmd}",
+            "missing_images": [matched.name],
+            "recommended_command": f"awkit docker build {matched.name} --dest . && {up_cmd}",
         }
     return {"status": "ready", "mode": "local", "missing_images": [], "recommended_command": up_cmd}
 
@@ -562,7 +303,7 @@ def format_bootstrap_guidance(
         )
         return lines
     if st == "invalid_image_chain":
-        lines.append(f"[WARN] 基础镜像依赖链配置异常: {bootstrap.get('error', '')}")
+        lines.append(f"[WARN] 预置基础镜像匹配异常: {bootstrap.get('error', '')}")
         return lines
     if st == "docker_cli_unavailable":
         if compact:
@@ -573,17 +314,14 @@ def format_bootstrap_guidance(
     if st == "docker_unavailable":
         lines.append(f"[DOCKER] 本机 Docker 守护进程未就绪；启动 Docker 后可执行：\n  {rec_cmd}")
         return lines
-
     if compact:
-        if st == "ready" and rec_cmd:
-            lines.append(f"[DOCKER] 本机已具备所需基础镜像，可直接启动：\n  {rec_cmd}")
-        elif st == "missing_base_images":
-            lines.append(f"[DOCKER] 本机缺少基础镜像 ({', '.join(missing)})，请先在宿主机构建：\n  {rec_cmd}")
+        if st == "missing_base_images" and missing:
+            lines.append(f"[DOCKER] 本机缺少预置基础镜像 ({', '.join(missing)})，请先在宿主机构建：\n  {rec_cmd}")
         return lines
 
     steps: list[str] = []
     if st == "missing_base_images" and missing:
-        steps.append(f"构建所需基础镜像（仅本机首次需要）：awkit docker build {' '.join(missing)} --dest .")
+        steps.append(f"构建所需预置基础镜像（仅本机首次需要）：awkit docker build {' '.join(missing)} --dest .")
     steps.append(f"启动统一工作容器 box：docker compose -f {COMPOSE_REL} up -d --build")
     for extra in extra_steps or ():
         steps.append(extra)
@@ -659,13 +397,8 @@ def init_project_docker(
     if leftovers:
         raise RuntimeError(f"容器模板存在未替换占位符: {leftovers}")
 
-    active, _ = plugin_schema.discover_active_plugins(dest_res, common.PLUGINS_DIR)
-    needs_host_fonts = any(
-        bool((pdata.get("contributions") or {}).get("docker", {}).get("needs_host_fonts"))
-        for _, pdata, _ in active.values()
-    )
     uid_gid = detect_host_uid_gid()
-    fonts_dir = detect_host_fonts_dir() if needs_host_fonts else ""
+    fonts_dir = detect_host_fonts_dir()
     write_docker_env(
         dest_res,
         fonts_dir=fonts_dir or None,
@@ -679,7 +412,6 @@ def init_project_docker(
         sync_res = plugin_sync.sync_plugins(
             dest_res,
             builtin_plugins_dir=common.PLUGINS_DIR,
-            kit_version=common.parse_kit_version(),
         )
         flat_errs = plugin_sync.flatten_sync_errors(sync_res.get("errors"))
         sync_res["errors"] = flat_errs
@@ -732,7 +464,7 @@ def cmd_init_docker(
                         {
                             "ok": False,
                             "dest": str(dest_res),
-                            "error": f"基础镜像构建失败 (exit={rc_img})",
+                            "error": f"预置基础镜像构建失败 (exit={rc_img})",
                             **res,
                         },
                         ensure_ascii=False,

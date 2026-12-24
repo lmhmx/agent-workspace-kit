@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "name": "base",
+      "image": "common-ai-base:1",
+      "dockerfile": "Dockerfile.base",
+      "apt": "base.apt.txt"
+    },
+    {
+      "name": "report",
+      "image": "common-ai-report:1",
+      "dockerfile": "Dockerfile.report",
+      "apt": "report.apt.txt"
+    }
+  ]
+}

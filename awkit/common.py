@@ -159,7 +159,6 @@ def render_docker_env_text(
     existing_text: str | None,
     *,
     fonts_dir: str | None = None,
-    remove_fonts_dir: bool = False,
     uid_gid: tuple[int, int] | None = None,
 ) -> str:
     """按就地更新策略生成 .docker/.env 文本，完整保留全部注释、空行、示例与用户自定义键。"""
@@ -167,9 +166,7 @@ def render_docker_env_text(
     updates: dict[str, str] = {}
     removals: set[str] = set()
 
-    if remove_fonts_dir:
-        removals.add("HOST_FONTS_DIR")
-    elif fonts_dir is not None:
+    if fonts_dir is not None:
         if fonts_dir:
             updates["HOST_FONTS_DIR"] = fonts_dir
         else:
@@ -229,8 +226,6 @@ def write_docker_env(
     root: Path,
     fonts_dir: str | None = None,
     uid_gid: tuple[int, int] | None = None,
-    *,
-    remove_fonts_dir: bool = False,
 ) -> Path:
     """创建或就地更新项目 .docker/.env（保留全部人类注释与自定义键，绝不因移除单个变量而删除文件）。"""
     env_path = root / DOCKER_ENV_REL
@@ -239,7 +234,6 @@ def write_docker_env(
     rendered = render_docker_env_text(
         existing,
         fonts_dir=fonts_dir,
-        remove_fonts_dir=remove_fonts_dir,
         uid_gid=uid_gid,
     )
     if existing is None or existing.replace("\r\n", "\n") != rendered:

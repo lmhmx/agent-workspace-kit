@@ -1,0 +1,22 @@
+# report-cn 插件所需 Debian 系统软件包（由 awkit docker 自动匹配预置基础镜像并计算差量）
+pandoc
+libreoffice-writer
+libreoffice-impress
+libreoffice-calc
+libreoffice-math
+poppler-utils
+fonts-noto-cjk
+fonts-dejavu-core
+fonts-opensymbol
+fontconfig
+libcairo2
+texlive-xetex
+texlive-latex-recommended
+texlive-latex-extra
+texlive-fonts-recommended
+texlive-science
+texlive-lang-chinese
+texlive-bibtex-extra
+biber
+latexmk
+ghostscript

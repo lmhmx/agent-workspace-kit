@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D065`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`check`/`plugin`/`run`/`docker`、独立自洽 `template/` + 按需 `.docker/`、极简 `config.json`（仅 `plugins`/`checks`）、3 扩展点插件契约（`tools`/`docker`/`init_files`）、3 个内置插件（`report-cn`/`sci-compute`/`vscode-devcontainer`）、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、协作文档 `[HUMAN]` 重点提取、底线+项目检查合一 `awkit check`、`report-cn` 6 工具）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D066`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`check`/`plugin`/`run`/`docker`、独立自洽 `template/` + 按需 `.docker/`、极简 `config.json`（仅 `plugins`/`checks`）、零 Docker 3 扩展点插件契约（`tools`/`requirements`/`init_files`）、并列预置镜像目录 `catalog.json` 自动匹配与差量安装、3 个内置插件（`report-cn`/`sci-compute`/`vscode-devcontainer`）、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、协作文档 `[HUMAN]` 重点提取、底线+项目检查合一 `awkit check`、`report-cn` 6 工具）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -454,3 +454,12 @@
 - **日期**：2026-12-24 ｜ **状态**：生效
 - **决策**：删除内置插件 `plugins/remote-docker/`，并清理 `awkit/{common,brief,check,docker_images}.py` 中的 `DOCKER_TARGET=remote-ssh`、`REMOTE_SSH_*` 模板字段与特判分支，内置插件收敛为 3 个（`report-cn`、`sci-compute`、`vscode-devcontainer`）。
 - **原因与否决方案**：IDE/Antigravity 已原生支持 Remote-SSH 直接打开远程工作区同机协作，消除本机控制桩半截桥接及反向污染通用 `.docker/.env` 模板与内核模块的耦合。
+
+## D066 插件契约彻底去 Docker 化、统一 `requirements` 体检与并列预置镜像匹配
+
+- **日期**：2026-12-24 ｜ **状态**：生效
+- **决策**：从插件契约彻底移除 `contributions.docker`、`requires_kit`、`requires_docker` 与 `activation` 嵌套，统一为 3 项环境无关扩展点（`tools`/`requirements`/`init_files`）并执行严格白名单键校验；将共享基础镜像收编至 `awkit/docker_base/catalog.json`（并列无互相依赖的 `base` 与 `report`，各自 `*.apt.txt` 为构建与匹配单一真源），删除 `awkit/wheel_builder.py` 与 `plugins/report-cn/docker/`，`.docker/compose.yml` 采用静态只读字体挂载（方式 B）。
+- **核心约定与边界**：
+  - `requirements` 统一承载 `python`（`requirements.txt`）、`apt`（`apt-packages.txt`）与 `commands`（本机 `shutil.which` 体检）；`awkit plugin requirements` 同时输出本机命令与 Python 包安装状态。
+  - `awkit plugin sync` 对启用插件 `apt` 并集在 `catalog.json` 中选出交集最大（同分最轻）的 1 张基础镜像，仅将差量写入 `.docker/apt-packages.txt`。
+- **原因与否决方案**：实现插件环境声明与运行载体（本机 vs Docker）完全解耦、避免跨项目重复构建大镜像与多插件 `base_from` 冲突；否决多容器拆分及自造抽象能力 ID / `provides` 词表。

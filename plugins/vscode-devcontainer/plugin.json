@@ -3,23 +3,15 @@
   "id": "vscode-devcontainer",
   "name": "VS Code Dev Containers 共享插件卷与初始化",
   "version": "0.2.0",
-  "requires_kit": ">=0.2.0",
   "description": "跨平台初始化 VS Code Dev Containers 共享插件卷、非 root 卷权限修正、.docker/compose.override.yml 安全合并与缺失覆写告警",
-  "activation": {
-    "when": "配置或排查 VS Code Dev Containers（Reopen in Container）、跨项目共享插件卷持久化、Linux/macOS 非 root 卷权限或新机器缺失 .docker/compose.override.yml 时激活。",
-    "skill": "SKILL.md"
-  },
+  "when": "配置或排查 VS Code Dev Containers（Reopen in Container）、跨项目共享插件卷持久化、Linux/macOS 非 root 卷权限或新机器缺失 .docker/compose.override.yml 时激活。",
   "contributions": {
     "tools": [
       {
-        "scenario": "初始化本机 VS Code Dev Containers 共享插件卷与覆写编排",
         "script": "scripts/setup_devcontainer.py",
         "summary": "一键创建共享插件卷（非 root 默认按 HOST_UID 隔离并自动 chown）、安全合并 .docker/compose.override.yml 并维护 .devcontainer/devcontainer.json（支持 --check/--dry-run）",
         "usage": "awkit run vscode-devcontainer setup_devcontainer"
       }
-    ],
-    "docker": {
-      "requires_docker": true
-    }
+    ]
   }
 }

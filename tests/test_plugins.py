@@ -50,12 +50,13 @@ class PluginsTests(unittest.TestCase):
         self.assertFalse(hasattr(kit_plugins, "discover_active_plugins"))
         self.assertFalse(hasattr(kit_plugins, "sync_plugins"))
 
-        # plugin list 按领域/容器辅助分组并展示能力标签，plugin --help 分组清晰
+        # plugin list 平铺展示内置插件与能力标签，plugin --help 分组清晰
         plist_txt = _awkit(["plugin", "list"]).stdout
-        self.assertIn("领域能力插件:", plist_txt)
-        self.assertIn("容器与 IDE 辅助插件", plist_txt)
+        self.assertIn("内置可用插件:", plist_txt)
         self.assertIn("6 工具", plist_txt)
-        self.assertIn("需Docker", plist_txt)
+        self.assertIn("系统包(", plist_txt)
+        self.assertIn("命令(", plist_txt)
+        self.assertNotIn("需Docker", plist_txt)
         self.assertNotIn("质检", plist_txt)
 
         phelp_txt = _awkit(["plugin", "--help"]).stdout
@@ -87,9 +88,8 @@ class PluginsTests(unittest.TestCase):
                         "id": "trav-plug",
                         "name": "Trav",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "bad path",
-                        "activation": {"when": "test", "skill": "../escape.md"},
+                        "skill": "../escape.md",
                     }
                 ),
                 encoding="utf-8",
@@ -109,9 +109,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "git-init-plug",
                         "name": "GitInit",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "bad init_files",
-                        "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {"init_files": {"a.txt": ".git/hooks/evil"}},
                     }
                 ),
@@ -120,30 +118,17 @@ class PluginsTests(unittest.TestCase):
             _, errs_git = ps.validate_plugin_dir(git_init_dir)
             self.assertTrue(any("受保护路径" in e for e in errs_git), msg=errs_git)
 
-            # 4) 多插件 base_image 与 init_files 冲突检测
+            # 4) 多插件 init_files 冲突检测
             p1_dir = tdir / "p1"
             p2_dir = tdir / "p2"
             p1_dir.mkdir()
             p2_dir.mkdir()
-            p1_data = {
-                "id": "p1",
-                "contributions": {
-                    "docker": {"base_image": "img-a:1"},
-                    "init_files": {"a.md": "docs/dev/shared.md"},
-                },
-            }
-            p2_data = {
-                "id": "p2",
-                "contributions": {
-                    "docker": {"base_image": "img-b:1"},
-                    "init_files": {"b.md": "docs/dev/shared.md"},
-                },
-            }
+            p1_data = {"id": "p1", "contributions": {"init_files": {"a.md": "docs/dev/shared.md"}}}
+            p2_data = {"id": "p2", "contributions": {"init_files": {"b.md": "docs/dev/shared.md"}}}
             conflicts = ps.check_plugin_conflicts([("p1", p1_dir, p1_data), ("p2", p2_dir, p2_data)])
-            self.assertTrue(any("base_image" in c for c in conflicts), msg=conflicts)
             self.assertTrue(any("初始文件目标路径冲突" in c for c in conflicts), msg=conflicts)
 
-            # 5) contributions.checks 已移除，须被契约校验拒绝
+            # 5) 已移除字段（checks / docker / activation / 未知顶层键）须被严格白名单拒绝
             chk_plug_dir = tdir / "old-checks-plug"
             chk_plug_dir.mkdir()
             (chk_plug_dir / "SKILL.md").write_text("---\nname: old-checks-plug\ndescription: x\n---\n", encoding="utf-8")
@@ -154,16 +139,20 @@ class PluginsTests(unittest.TestCase):
                         "id": "old-checks-plug",
                         "name": "OldChecks",
                         "version": "1.0.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "legacy checks extension",
-                        "activation": {"when": "test", "skill": "SKILL.md"},
-                        "contributions": {"checks": {"dir": "checks", "enable": ["foo"]}},
+                        "unknown_top": 1,
+                        "contributions": {
+                            "checks": {"dir": "checks", "enable": ["foo"]},
+                            "docker": {"requires_docker": True},
+                        },
                     }
                 ),
                 encoding="utf-8",
             )
             _, errs_chk = ps.validate_plugin_dir(chk_plug_dir)
             self.assertTrue(any("contributions.checks 已移除" in e for e in errs_chk), msg=errs_chk)
+            self.assertTrue(any("contributions.docker 已移除" in e for e in errs_chk), msg=errs_chk)
+            self.assertTrue(any("未知字段" in e for e in errs_chk), msg=errs_chk)
 
     def test_hybrid_plugins_enable_show_sync_and_remove(self) -> None:
         _, series = _tpl_version_and_series()
@@ -255,16 +244,12 @@ class PluginsTests(unittest.TestCase):
                         "id": "secret-guard",
                         "name": "Secret Guard",
                         "version": "0.1.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "secret guard",
-                        "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
                             "tools": [
                                 {
-                                    "scenario": "scan secrets",
                                     "script": "scripts/scan.py",
                                     "summary": "scan tool",
-                                    "usage": "awkit run secret-guard scan",
                                 }
                             ]
                         },
@@ -332,12 +317,10 @@ class PluginsTests(unittest.TestCase):
                         "id": "local-demo",
                         "name": "Local Demo",
                         "version": "0.1.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "local demo",
-                        "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
                             "tools": [
-                                {"scenario": "d", "script": "scripts/demo.py", "summary": "d", "usage": "awkit run local-demo demo"}
+                                {"script": "scripts/demo.py", "summary": "d", "usage": "awkit run local-demo demo"}
                             ]
                         },
                     }
@@ -364,9 +347,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "real-id",
                         "name": "Mismatch",
                         "version": "0.1.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "dir mismatch",
-                        "activation": {"when": "test", "skill": "SKILL.md"},
                     }
                 ),
                 encoding="utf-8",
@@ -386,9 +367,7 @@ class PluginsTests(unittest.TestCase):
                         "id": "report-cn",
                         "name": "Hijack",
                         "version": "0.1.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "hijack builtin",
-                        "activation": {"when": "test", "skill": "SKILL.md"},
                     }
                 ),
                 encoding="utf-8",
@@ -495,7 +474,7 @@ class PluginsTests(unittest.TestCase):
             called_cmd = mock_run.call_args[0][0]
             self.assertEqual(Path(called_cmd[0]).resolve(), fake_venv_py.resolve())
 
-    def test_custom_tool_plugin_and_requires_docker_contract(self) -> None:
+    def test_custom_tool_plugin_and_requirements_env_probe(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "tool_plug_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
@@ -515,25 +494,25 @@ class PluginsTests(unittest.TestCase):
                         "id": "my-helper",
                         "name": "My Helper",
                         "version": "0.1.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "helper",
-                        "activation": {"when": "test", "skill": "SKILL.md"},
                         "contributions": {
                             "tools": [
                                 {
-                                    "scenario": "run helper",
+                                    "name": "helper",
                                     "script": "scripts/my_helper.py",
                                     "summary": "helper tool",
-                                    "usage": "awkit run my-helper my_helper",
                                 }
                             ],
+                            "requirements": {
+                                "commands": ["python" if os.name == "nt" else "sh", "no_such_cmd_xyz_999"],
+                            },
                         },
                     }
                 ),
                 encoding="utf-8",
             )
 
-            run_res = _awkit(["run", "my-helper", "my_helper", "--dest", str(dest), "--", "--mode", "fast"])
+            run_res = _awkit(["run", "my-helper", "helper", "--dest", str(dest), "--", "--mode", "fast"])
             self.assertEqual(run_res.returncode, 0, msg=run_res.stdout + run_res.stderr)
             run_data = json.loads(run_res.stdout)
             self.assertTrue(run_data["ok"])
@@ -541,10 +520,14 @@ class PluginsTests(unittest.TestCase):
             self.assertFalse(run_data["has_cfg_env"])
             self.assertEqual(run_data["args"], ["--mode", "fast"])
 
-            # 声明式 requires_docker 在纯本机模式 add 时触发容器编排提示
+            req_json = json.loads(_awkit(["plugin", "requirements", "--dest", str(dest), "--json"]).stdout)
+            self.assertTrue(req_json["ok"])
+            cmd_map = {c["command"]: c["found"] for c in req_json["commands"]}
+            self.assertFalse(cmd_map["no_such_cmd_xyz_999"])
+            self.assertTrue(cmd_map["python" if os.name == "nt" else "sh"])
+
             add_dc = _awkit(["plugin", "add", "vscode-devcontainer", "--dest", str(dest)])
             self.assertEqual(add_dc.returncode, 0, msg=add_dc.stdout + add_dc.stderr)
-            self.assertIn("awkit docker init", add_dc.stdout)
 
     def test_report_cn_single_file_override_and_sdk_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -593,15 +576,18 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(p_res.returncode, 0, msg=p_res.stdout + p_res.stderr)
             self.assertEqual(json.loads(p_res.stdout)[0]["status"], "untracked")
 
-    def test_d059_run_override_chain_requires_kit_and_base_from(self) -> None:
+    def test_d066_override_chain_catalog_matching_and_delta_apt(self) -> None:
         _ensure_scripts_on_path()
         from awkit import plugin_schema as ps
         from awkit import plugin_sync as psync
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            dest = tdir / "d059_plug_proj"
-            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "d059_plug_proj", "--plugins", "report-cn"]).returncode, 0)
+            dest = tdir / "d066_plug_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(dest), "--name", "d066_plug_proj", "--docker", "--plugins", "report-cn"]).returncode,
+                0,
+            )
 
             # 1) awkit run 单文件覆写双向验证：
             # 1a) 仅覆写主脚本 scripts/docx_template.py，仍能导入内置 docx_ooxml
@@ -628,30 +614,41 @@ class PluginsTests(unittest.TestCase):
             self.assertIn("OVERRIDE_DOCX_OOXML_ACTIVE", r_helper_ov.stdout)
             shutil.rmtree(dest / ".awkit" / "plugins" / "report-cn")
 
-            # 2) 不满足 requires_kit 的本地插件在 brief / lint / docker list 均 fail-closed 返回 1
-            fut_dir = dest / ".awkit" / "plugins" / "future-plug"
-            fut_dir.mkdir(parents=True, exist_ok=True)
-            (fut_dir / "SKILL.md").write_text("---\nname: future-plug\ndescription: x\n---\n", encoding="utf-8")
-            (fut_dir / "plugin.json").write_text(
+            # 2) 本地插件新增增量 apt 包（ffmpeg）与 report-cn 组合时：
+            #    自动匹配 common-ai-report:1 且 .docker/apt-packages.txt 仅写入差量 ffmpeg
+            media_dir = dest / ".awkit" / "plugins" / "media-kit"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            (media_dir / "SKILL.md").write_text("---\nname: media-kit\ndescription: x\n---\n", encoding="utf-8")
+            (media_dir / "apt-packages.txt").write_text("ffmpeg\npandoc\n", encoding="utf-8")
+            (media_dir / "plugin.json").write_text(
                 json.dumps(
                     {
                         "schema_version": 1,
-                        "id": "future-plug",
-                        "name": "Future",
+                        "id": "media-kit",
+                        "name": "MediaKit",
                         "version": "0.1.0",
-                        "requires_kit": ">=9.9.0",
-                        "description": "future kit",
-                        "activation": {"when": "t", "skill": "SKILL.md"},
+                        "description": "media",
+                        "contributions": {
+                            "requirements": {
+                                "apt": "apt-packages.txt",
+                                "commands": ["ffmpeg"],
+                            }
+                        },
                     }
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(_awkit(["brief", "--dest", str(dest), "--json"]).returncode, 1)
-            self.assertEqual(_awkit(["check", "--dest", str(dest), "--json"]).returncode, 1)
-            self.assertEqual(_awkit(["docker", "list", "--dest", str(dest), "--json"]).returncode, 1)
-            shutil.rmtree(fut_dir)
+            sync_res = _awkit(["plugin", "sync", "--dest", str(dest), "--json"])
+            self.assertEqual(sync_res.returncode, 0, msg=sync_res.stdout + sync_res.stderr)
+            sync_j = json.loads(sync_res.stdout)
+            self.assertEqual(sync_j["box_base_image"], "common-ai-report:1")
+            self.assertEqual(sync_j["delta_apt"], ["ffmpeg"])
+            apt_txt = (dest / ".docker" / "apt-packages.txt").read_text(encoding="utf-8")
+            self.assertIn("ffmpeg", apt_txt)
+            self.assertNotIn("pandoc", apt_txt)
+            shutil.rmtree(media_dir)
 
-            # 3) 同插件重复工具 stem 校验失败
+            # 3) 同插件重复工具名校验失败
             dup_tool_dir = tdir / "dup-tool-plug"
             (dup_tool_dir / "scripts").mkdir(parents=True, exist_ok=True)
             (dup_tool_dir / "alt").mkdir(parents=True, exist_ok=True)
@@ -665,13 +662,11 @@ class PluginsTests(unittest.TestCase):
                         "id": "dup-tool-plug",
                         "name": "DupTool",
                         "version": "0.1.0",
-                        "requires_kit": ">=0.2.0",
                         "description": "dup stem",
-                        "activation": {"when": "t", "skill": "SKILL.md"},
                         "contributions": {
                             "tools": [
-                                {"scenario": "a", "script": "scripts/helper.py", "summary": "a", "usage": "u1"},
-                                {"scenario": "b", "script": "alt/helper.py", "summary": "b", "usage": "u2"},
+                                {"script": "scripts/helper.py", "summary": "a"},
+                                {"script": "alt/helper.py", "summary": "b"},
                             ]
                         },
                     }
@@ -681,18 +676,10 @@ class PluginsTests(unittest.TestCase):
             _, dup_errs = ps.validate_plugin_dir(dup_tool_dir)
             self.assertTrue(any("重复的工具名" in e for e in dup_errs), msg=dup_errs)
 
-            # 4) base_from 线性派生链不报冲突，且 expected_box_base_image 选中叶子镜像
-            p1_dir = tdir / "p1"
-            p2_dir = tdir / "p2"
-            p1_dir.mkdir()
-            p2_dir.mkdir()
-            p1_data = {"id": "p1", "contributions": {"docker": {"base_image": "img-p1:1", "base_from": "base"}}}
-            p2_data = {"id": "p2", "contributions": {"docker": {"base_image": "img-p2:1", "base_from": "p1"}}}
-            self.assertEqual(ps.check_plugin_conflicts([("p1", p1_dir, p1_data), ("p2", p2_dir, p2_data)]), [])
-            self.assertEqual(
-                psync.expected_box_base_image({"p1": (p1_dir, p1_data), "p2": (p2_dir, p2_data)}),
-                "img-p2:1",
-            )
+            # 4) catalog 无 apt 需求自动匹配 base 镜像
+            spec_base, delta_base = psync.match_docker_base_image(set())
+            self.assertEqual(spec_base.name, "base")
+            self.assertEqual(delta_base, [])
 
     def test_d060_plugin_json_envelopes(self) -> None:
         _ensure_scripts_on_path()
