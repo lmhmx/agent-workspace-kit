@@ -10,13 +10,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from . import common, plugin_schema, plugin_sync
 from .common import (
+    COMPOSE_REL,
     CONFIG_REL,
     PROJECT_PLUGINS_REL,
+    TMP_DIR_REL,
     read_project_config,
     write_project_config,
 )
@@ -656,8 +659,74 @@ def list_project_plugin_tools(dest: Path) -> dict[str, Any]:
     }
 
 
-def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list[str]) -> int:
-    """调度内置或自定义插件的脚本工具（注入 AWKIT_PROJECT_ROOT 与 PYTHONPATH）。"""
+def _run_plugin_tool_in_docker(
+    dest_res: Path,
+    plugin_id: str,
+    pdir: Path,
+    candidate_rel: str,
+    extra_args: list[str],
+) -> int:
+    if not (dest_res / COMPOSE_REL).is_file():
+        print(f"[FAIL] 指定了 --docker，但项目未启用容器编排（缺少 {COMPOSE_REL}）。", file=sys.stderr)
+        return 1
+
+    norm_rel = candidate_rel.strip().replace("\\", "/").lstrip("./")
+    pdir_res = pdir.resolve()
+    try:
+        pdir_rel = pdir_res.relative_to(dest_res)
+    except ValueError:
+        pdir_rel = None
+
+    def _exec_container(c_script: str, c_scripts_dir: str | None) -> int:
+        cmd: list[str] = [
+            "docker",
+            "compose",
+            "-f",
+            COMPOSE_REL,
+            "exec",
+            "-T",
+            "-e",
+            "AWKIT_PROJECT_ROOT=/workspace",
+            "-e",
+            f"AWKIT_PLUGIN_ID={plugin_id}",
+            "-e",
+            "PYTHONSAFEPATH=1",
+        ]
+        if c_scripts_dir:
+            cmd.extend(["-e", f"PYTHONPATH={c_scripts_dir}"])
+        cmd.extend(["box", "python", c_script, *extra_args])
+        return subprocess.run(cmd, cwd=str(dest_res), check=False).returncode
+
+    if pdir_rel is not None:
+        base_posix = pdir_rel.as_posix().rstrip("/")
+        c_script = f"/workspace/{base_posix}/{norm_rel}"
+        c_scripts_dir = f"/workspace/{base_posix}/scripts" if (pdir_res / "scripts").is_dir() else None
+        return _exec_container(c_script, c_scripts_dir)
+
+    tmp_root = dest_res / TMP_DIR_REL
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"_docker_run_{plugin_id}_", dir=str(tmp_root)) as stage_dir:
+        stage_path = Path(stage_dir)
+        ignore_fn = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+        shutil.copytree(pdir_res, stage_path, dirs_exist_ok=True, ignore=ignore_fn)
+        ov_dir = dest_res / PROJECT_PLUGINS_REL / plugin_id
+        if ov_dir.is_dir() and not (ov_dir / "plugin.json").is_file():
+            shutil.copytree(ov_dir, stage_path, dirs_exist_ok=True, ignore=ignore_fn)
+        stage_rel = stage_path.relative_to(dest_res).as_posix()
+        c_script = f"/workspace/{stage_rel}/{norm_rel}"
+        c_scripts_dir = f"/workspace/{stage_rel}/scripts" if (stage_path / "scripts").is_dir() else None
+        return _exec_container(c_script, c_scripts_dir)
+
+
+def run_plugin_tool(
+    dest: Path,
+    plugin_id: str,
+    tool_name: str,
+    extra_args: list[str],
+    *,
+    in_docker: bool = False,
+) -> int:
+    """调度内置或自定义插件的脚本工具（注入 AWKIT_PROJECT_ROOT 与 PYTHONPATH，支持 --docker）。"""
     dest_res = dest.resolve()
     try:
         common.read_project_config(dest_res, strict=True)
@@ -719,6 +788,9 @@ def run_plugin_tool(dest: Path, plugin_id: str, tool_name: str, extra_args: list
     if script_fp is None or not script_fp.is_file():
         print(f"[FAIL] 插件工具文件不存在: {candidate_rel}", file=sys.stderr)
         return 1
+
+    if in_docker and not common.is_in_container():
+        return _run_plugin_tool_in_docker(dest_res, plugin_id, pdir, candidate_rel, extra_args)
 
     pkg_parent = str(Path(__file__).resolve().parent.parent)
     ov_scripts_dir = dest_res / PROJECT_PLUGINS_REL / plugin_id / "scripts"

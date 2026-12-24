@@ -7,10 +7,10 @@
   - 可选调用 `latexmk`/`xelatex` 同步编译 PDF；
   - 组合调用 `docx_ooxml.check_template`、`docx_polish.finalize_docx`、`docx_ooxml.audit_ooxml`。
 
-用法示例（在 box 容器内执行）：
-    docker compose -f .docker/compose.yml exec box awkit run report-cn tex_to_docx -- --tex docs/main.tex
-    docker compose -f .docker/compose.yml exec box awkit run report-cn tex_to_docx -- --tex docs/main.tex --template docs/templates/style.docx --with-pdf
-    docker compose -f .docker/compose.yml exec box awkit run report-cn tex_to_docx -- --tex docs/main.tex --no-polish
+用法示例（宿主机直接执行；容器模式下追加 `--docker`）：
+    awkit run report-cn tex_to_docx --docker -- --tex docs/main.tex
+    awkit run report-cn tex_to_docx --docker -- --tex docs/main.tex --template docs/templates/style.docx --with-pdf
+    awkit run report-cn tex_to_docx --docker -- --tex docs/main.tex --no-polish
 """
 from __future__ import annotations
 

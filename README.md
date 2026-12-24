@@ -4,7 +4,7 @@
 
 > **核心定位**：
 > - **模板独立自洽**：派生出的项目只是一套清晰的 Markdown 约定与可选 `.docker/` 编排，不用 `awkit` 也能由人或 AI 顺畅开发。
-> - **`awkit` 是可选小工具箱**：提供项目生成、开工快照、按需专业插件（中文报告、科研计算、远程 Docker、Dev Containers）、共享基础镜像管理与分模块验证。
+> - **`awkit` 是可选小工具箱**：提供项目生成、开工快照、按需专业插件（中文报告、科研计算、Dev Containers）、共享基础镜像管理与分模块验证。
 > - 插件契约见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)；架构地图见 [docs/architecture.md](docs/architecture.md)；决策台账见 [docs/dev/decisions.md](docs/dev/decisions.md)。
 
 ## 3 步快速开始
@@ -74,7 +74,7 @@ my_proj/
 | `awkit check` | 工作区底线体检（密钥兜底、断链、`reference`/`releases` 保护、同步漂移），或按名/`--all` 运行 `.awkit/config.json` `checks` 项目检查 |
 | `awkit plugin` | 插件管理（日常：`list` / `show` / `add` / `remove`；环境与同步：`sync` / `requirements`） |
 | `awkit docker` | 项目容器编排与预置共享基础镜像管理（`init` / `build` / `list`，从 `catalog.json` 自动按插件 `apt` 交集匹配并计算差量） |
-| `awkit run` | 调度插件工具脚本（`awkit run <plugin> <tool>` / `--list`） |
+| `awkit run` | 调度插件工具脚本（`awkit run <plugin> <tool>` / `--docker` / `--list`） |
 
 ---
 

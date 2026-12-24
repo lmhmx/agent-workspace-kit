@@ -489,11 +489,12 @@ def _print_plugin_tools_list(dest: Path, as_json: bool) -> int:
 
 def _parse_run_direct_args(
     argv: list[str], ap: argparse.ArgumentParser
-) -> tuple[Path | None, bool, bool, list[str], list[str]] | int:
-    """解析未传 `--` 分隔符的 `awkit run` 参数，支持尾随 `--dest` 与透传脚本参数。"""
+) -> tuple[Path | None, bool, bool, bool, list[str], list[str]] | int:
+    """解析未传 `--` 分隔符的 `awkit run` 参数，支持尾随 `--dest`、`--docker` 与透传脚本参数。"""
     dest: Path | None = None
     list_mode = False
     as_json = False
+    in_docker = False
     pos: list[str] = []
     extra: list[str] = []
     i = 0
@@ -508,6 +509,10 @@ def _parse_run_direct_args(
             continue
         if len(pos) < 2 and tok == "--json" and (list_mode or not pos):
             as_json = True
+            i += 1
+            continue
+        if not extra and not in_docker and tok == "--docker":
+            in_docker = True
             i += 1
             continue
         if not extra and dest is None and tok == "--dest":
@@ -529,18 +534,19 @@ def _parse_run_direct_args(
             return 2
         extra.append(tok)
         i += 1
-    return dest, list_mode, as_json, pos, extra
+    return dest, list_mode, as_json, in_docker, pos, extra
 
 
 def _cmd_run(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit run",
-        description="运行活跃插件脚本工具（awkit run <plugin> <tool> -- [参数...]）",
+        description="运行活跃插件脚本工具（awkit run <plugin> <tool> [--docker] -- [参数...]）",
     )
     ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 report-cn / sci-compute；省略或传 --list 时列出可用插件工具）")
     ap.add_argument("tool", nargs="?", help="工具脚本名（如 check / tex_to_docx / provenance，不含 .py 亦可）")
     ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
     ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")
+    ap.add_argument("--docker", action="store_true", help="在项目容器 box 内运行插件脚本（容器内无需安装 awkit）")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     if "--" in argv:
         idx = argv.index("--")
@@ -549,18 +555,20 @@ def _cmd_run(argv: list[str]) -> int:
             return _print_plugin_tools_list(resolve_default_dest(args.dest), as_json=args.json)
         if not args.tool:
             ap.error("运行插件工具时必须同时提供 <plugin_id> 与 <tool>")
-        return run_plugin_tool(resolve_default_dest(args.dest), args.plugin_id, args.tool, argv[idx + 1 :])
+        return run_plugin_tool(
+            resolve_default_dest(args.dest), args.plugin_id, args.tool, argv[idx + 1 :], in_docker=args.docker
+        )
 
     parsed = _parse_run_direct_args(argv, ap)
     if isinstance(parsed, int):
         return parsed
-    dest, list_mode, as_json, pos, extra = parsed
+    dest, list_mode, as_json, in_docker, pos, extra = parsed
     if list_mode or len(pos) == 0:
         return _print_plugin_tools_list(resolve_default_dest(dest), as_json=as_json)
     if len(pos) < 2:
         ap.error("运行插件工具时必须同时提供 <plugin_id> 与 <tool>（查看列表请用 `awkit run --list`）")
         return 2
-    return run_plugin_tool(resolve_default_dest(dest), pos[0], pos[1], extra)
+    return run_plugin_tool(resolve_default_dest(dest), pos[0], pos[1], extra, in_docker=in_docker)
 
 
 def _cmd_docker(argv: list[str]) -> int:

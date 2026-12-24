@@ -1238,6 +1238,27 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(dup_tex.returncode, 1)
             self.assertFalse(json.loads(dup_tex.stdout)["ok"])
 
+    def test_render_preview_libreoffice_lookup(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        rp_path = PLUGINS_DIR / "report-cn" / "scripts" / "render_preview.py"
+        spec = importlib.util.spec_from_file_location("render_preview_test_mod", rp_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with mock.patch.object(mod.shutil, "which", side_effect=lambda name: "C:/LO/soffice.exe" if name == "soffice" else None):
+            self.assertEqual(mod._find_libreoffice(), "C:/LO/soffice.exe")
+
+        with mock.patch.object(mod.shutil, "which", side_effect=lambda name: "/usr/bin/libreoffice" if name == "libreoffice" else None):
+            self.assertEqual(mod._find_libreoffice(), "/usr/bin/libreoffice")
+
+        with mock.patch.object(mod.shutil, "which", return_value=None):
+            with self.assertRaises(RuntimeError) as ctx:
+                mod._find_libreoffice()
+            self.assertIn("soffice", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

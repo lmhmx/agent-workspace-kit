@@ -17,11 +17,11 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
   ```bash
   awkit docker build report --dest . && docker compose -f .docker/compose.yml up -d --build
   ```
-- **本机无容器模式（默认）**：写作规范、4 个质检模块与纯标准库脚本（`check` / `docx_template` / `docx_polish`）可直接在宿主机运行；转换与预览脚本复用本机已安装的 `pandoc` / `xelatex` / `libreoffice` / `pdftoppm`，或随时 `awkit docker init` 切回容器模式。
+- **本机无容器模式（默认）**：写作规范、4 个质检模块与纯标准库脚本（`check` / `docx_template` / `docx_polish`）可直接在宿主机运行；转换与预览脚本复用本机已安装的 `pandoc` / `xelatex` / `soffice` / `pdftoppm`，或随时 `awkit docker init` 切回容器模式。
 
-## 3. 工具与常用参数速查表（建议在 `box` 容器内执行）
+## 3. 工具与常用参数速查表（容器模式下可追加 `--docker`）
 
-所有工具均通过 `awkit run report-cn <tool> -- [参数...]` 调用，统一支持 `-o / --out` 与 `--json`（除 `latex_to_omml` 默认输出 JSON）：
+所有工具均通过 `awkit run report-cn <tool> [--docker] -- [参数...]` 从宿主机调度（容器内无需安装 `awkit`，加 `--docker` 时自动在 `box` 容器内执行），统一支持 `-o / --out` 与 `--json`（除 `latex_to_omml` 默认输出 JSON）：
 
 | 工具名 | 职责 | 常用参数与说明 |
 |---|---|---|

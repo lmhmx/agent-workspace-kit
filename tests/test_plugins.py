@@ -710,6 +710,86 @@ class PluginsTests(unittest.TestCase):
             rm_ok = json.loads(_awkit(["plugin", "remove", "vscode-devcontainer", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(rm_ok["ok"])
 
+    def test_run_plugin_tool_docker_forwarding_and_override_staging(self) -> None:
+        import subprocess
+        _ensure_scripts_on_path()
+        from awkit import plugins as kit_plugins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+
+            # 1) 未启用 .docker/ 时 awkit run --docker 报错提示缺少 .docker/compose.yml（带 -- 与不带 -- 均识别）
+            host_proj = tdir / "host_only_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(host_proj), "--plugins", "report-cn"]).returncode, 0)
+            for argv in (
+                ["run", "report-cn", "docx_template", "--docker", "--dest", str(host_proj), "--", "--help"],
+                ["run", "report-cn", "docx_template", "--dest", str(host_proj), "--docker"],
+            ):
+                bad = _awkit(argv)
+                self.assertEqual(bad.returncode, 1, msg=bad.stdout + bad.stderr)
+                self.assertIn("缺少 .docker/compose.yml", bad.stderr)
+
+            # 2) 启用 --docker 且存在单文件覆写时：内置插件在 .awkit/tmp/ 暂存合并副本并执行后清理
+            dk_proj = tdir / "dk_run_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dk_proj), "--docker", "--plugins", "report-cn"]).returncode, 0)
+            ov_script = dk_proj / ".awkit" / "plugins" / "report-cn" / "scripts" / "docx_template.py"
+            ov_script.parent.mkdir(parents=True, exist_ok=True)
+            ov_script.write_text("# DOCKER_OVERRIDE_MARKER\nprint('ok')\n", encoding="utf-8")
+
+            captured: list[list[str]] = []
+            seen_override_in_stage: list[bool] = []
+
+            def _fake_run(cmd, cwd=None, check=False, **_kwargs):
+                captured.append(list(cmd))
+                py_arg = next(a for a in cmd if a.startswith("/workspace/.awkit/tmp/_docker_run_report-cn_"))
+                rel_in_proj = py_arg.removeprefix("/workspace/")
+                staged_fp = dk_proj / Path(*rel_in_proj.split("/"))
+                seen_override_in_stage.append(
+                    staged_fp.is_file() and "DOCKER_OVERRIDE_MARKER" in staged_fp.read_text(encoding="utf-8")
+                )
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch("awkit.common.is_in_container", return_value=False), mock.patch.object(
+                kit_plugins.subprocess, "run", side_effect=_fake_run
+            ):
+                rc = kit_plugins.run_plugin_tool(dk_proj, "report-cn", "docx_template", ["--json"], in_docker=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_override_in_stage, [True])
+            self.assertEqual(len(captured), 1)
+            cmd0 = captured[0]
+            self.assertEqual(cmd0[:5], ["docker", "compose", "-f", ".docker/compose.yml", "exec"])
+            self.assertIn("AWKIT_PROJECT_ROOT=/workspace", cmd0)
+            self.assertIn("box", cmd0)
+            self.assertEqual(cmd0[-1], "--json")
+            self.assertFalse(list((dk_proj / ".awkit" / "tmp").glob("_docker_run_*")))
+
+            # 3) 本地 drop-in 插件直接指向 /workspace/.awkit/plugins/<id>/，不创建 _docker_run_* 暂存目录
+            local_dir = dk_proj / ".awkit" / "plugins" / "my-local"
+            (local_dir / "scripts").mkdir(parents=True, exist_ok=True)
+            (local_dir / "SKILL.md").write_text("---\nname: my-local\ndescription: x\n---\n", encoding="utf-8")
+            (local_dir / "scripts" / "hi.py").write_text("print('hi')\n", encoding="utf-8")
+            (local_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "my-local",
+                        "name": "Local",
+                        "version": "0.1.0",
+                        "description": "local",
+                        "contributions": {"tools": [{"script": "scripts/hi.py", "summary": "hi"}]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            captured.clear()
+            with mock.patch("awkit.common.is_in_container", return_value=False), mock.patch.object(
+                kit_plugins.subprocess, "run", side_effect=lambda cmd, **_kw: (captured.append(list(cmd)), subprocess.CompletedProcess(cmd, 0))[1]
+            ):
+                rc_loc = kit_plugins.run_plugin_tool(dk_proj, "my-local", "hi", ["--flag"], in_docker=True)
+            self.assertEqual(rc_loc, 0)
+            self.assertIn("/workspace/.awkit/plugins/my-local/scripts/hi.py", captured[0])
+            self.assertIn("PYTHONPATH=/workspace/.awkit/plugins/my-local/scripts", captured[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D066`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`check`/`plugin`/`run`/`docker`、独立自洽 `template/` + 按需 `.docker/`、极简 `config.json`（仅 `plugins`/`checks`）、零 Docker 3 扩展点插件契约（`tools`/`requirements`/`init_files`）、并列预置镜像目录 `catalog.json` 自动匹配与差量安装、3 个内置插件（`report-cn`/`sci-compute`/`vscode-devcontainer`）、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、协作文档 `[HUMAN]` 重点提取、底线+项目检查合一 `awkit check`、`report-cn` 6 工具）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D067`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`check`/`plugin`/`run`/`docker`、独立自洽 `template/` + 按需 `.docker/`、极简 `config.json`（仅 `plugins`/`checks`）、零 Docker 3 扩展点插件契约（`tools`/`requirements`/`init_files`）、并列预置镜像目录 `catalog.json` 自动匹配与差量安装、容器内不装 `awkit` 并支持 `awkit run --docker`、3 个内置插件（`report-cn`/`sci-compute`/`vscode-devcontainer`）、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、协作文档 `[HUMAN]` 重点提取、底线+项目检查合一 `awkit check`、`report-cn` 6 工具）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -463,3 +463,9 @@
   - `requirements` 统一承载 `python`（`requirements.txt`）、`apt`（`apt-packages.txt`）与 `commands`（本机 `shutil.which` 体检）；`awkit plugin requirements` 同时输出本机命令与 Python 包安装状态。
   - `awkit plugin sync` 对启用插件 `apt` 并集在 `catalog.json` 中选出交集最大（同分最轻）的 1 张基础镜像，仅将差量写入 `.docker/apt-packages.txt`。
 - **原因与否决方案**：实现插件环境声明与运行载体（本机 vs Docker）完全解耦、避免跨项目重复构建大镜像与多插件 `base_from` 冲突；否决多容器拆分及自造抽象能力 ID / `provides` 词表。
+
+## D067 容器内零安装 `awkit`、新增 `awkit run --docker` 与 `render_preview` 跨平台兼容
+
+- **日期**：2026-12-24 ｜ **状态**：生效
+- **决策**：明确容器内不预装 `awkit`，新增宿主机 `awkit run <plugin> <tool> --docker`（与 `awkit check --docker` 对称）：本地插件直连 `/workspace/.awkit/plugins/<id>/` 执行，内置插件于 `.awkit/tmp/` 临时暂存合并单文件覆写副本并由 `docker compose exec -T box python` 执行后自动清理；同步修复 `render_preview.py` 优先探测 `soffice` 再回退 `libreoffice`。
+- **原因与否决方案**：避免宿主机与容器双端 `awkit` 版本漂移及重新引入离线打包复杂度，同时打通 Docker 模式下调用 `report-cn` 等重工具链的最后一公里。

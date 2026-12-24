@@ -2,15 +2,16 @@
 # -*- coding: utf-8 -*-
 """将 .docx / .pptx / .pdf 渲染为逐页 PNG 预览图，便于视觉核查排版。
 
-用法（在 box 容器内执行）：
-    docker compose -f .docker/compose.yml exec box awkit run report-cn render_preview -- docs/report.docx
-    docker compose -f .docker/compose.yml exec box awkit run report-cn render_preview -- docs/slides.pptx --dpi 150 --pages 1-3,8
+用法示例（宿主机直接执行；容器模式下追加 `--docker`）：
+    awkit run report-cn render_preview --docker -- docs/report.docx
+    awkit run report-cn render_preview --docker -- docs/slides.pptx --dpi 150 --pages 1-3,8
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,6 +78,16 @@ def _run_pdftoppm(pdf_path: Path, prefix: Path, dpi: int, page_ranges: list[tupl
         )
 
 
+def _find_libreoffice() -> str:
+    exe = shutil.which("soffice") or shutil.which("libreoffice")
+    if not exe:
+        raise RuntimeError(
+            "未找到 LibreOffice 可执行文件（soffice / libreoffice），"
+            "请安装 LibreOffice 或在容器模式使用 `awkit run report-cn render_preview --docker`"
+        )
+    return exe
+
+
 def render_to_pngs(
     src: Path,
     out_dir: Path,
@@ -104,7 +115,7 @@ def render_to_pngs(
         ):
             profile_uri = Path(lo_profile).resolve().as_uri()
             cmd = [
-                "libreoffice",
+                _find_libreoffice(),
                 "--headless",
                 f"-env:UserInstallation={profile_uri}",
                 "--convert-to",
