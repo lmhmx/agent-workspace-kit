@@ -709,12 +709,43 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-o", "--out", type=Path, default=None, help=f"输出样式模板路径（默认 <项目根>/{DEFAULT_OUT}）")
+    ap.add_argument("--check", type=Path, default=None, help="只读校验已有 Word 样式模板的必需样式与 OOXML 合规性")
     ap.add_argument("--title", default="技术研究报告标题示例", help="封面主标题示例文本")
     ap.add_argument("--org", default="研发单位名称示例", help="封面单位示例文本")
     ap.add_argument("--date", default="二零二六年十二月", help="封面日期示例文本")
     ap.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的样式模板")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = ap.parse_args(argv)
+
+    if args.check is not None:
+        tpl_fp = args.check
+        if not tpl_fp.is_file():
+            msg = f"样式模板文件不存在: {tpl_fp}"
+            if args.json:
+                print(json.dumps({"ok": False, "error": msg, "check": str(tpl_fp)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[FAIL] {msg}", file=sys.stderr)
+            return 1
+        missing, total = check_template(tpl_fp)
+        problems = audit_ooxml(tpl_fp)
+        ok = not missing and not problems
+        if args.json:
+            payload: dict[str, object] = {
+                "ok": ok,
+                "check": str(tpl_fp),
+                "styles": total,
+                "missing": missing,
+                "audit_problems": problems,
+            }
+            if not ok:
+                payload["error"] = f"模板校验未通过: missing={missing}, audit_problems={problems[:5]}"
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0 if ok else 1
+        if not ok:
+            print(f"[FAIL] 样式模板校验未通过 ({tpl_fp}): missing={missing}, problems={problems[:5]}", file=sys.stderr)
+            return 1
+        print(f"[OK] 样式模板校验通过 -> {tpl_fp}（样式数={total}, OOXML 审计通过）")
+        return 0
 
     eff_title = args.title or "技术研究报告标题示例"
     eff_org = args.org or "研发单位名称示例"

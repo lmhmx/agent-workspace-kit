@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""工作区底线只读体检（awkit check，纯标准库，Level 3 领域编排层）。
+"""工作区底线体检与项目验证调度器（awkit check，纯标准库，Level 3 领域编排层）。
 
-零配置、零插件检查耦合，固定校验 5 项底线：
-1. `.awkit/config.json` 与已启用插件契约/冲突校验；
-2. `.gitignore` 敏感密钥兜底忽略规则（`.env` / `*.pem` / `*.key`）；
-3. 核心文档（`README.md`、`AGENTS.md`、`docs/**/*.md`）大小写敏感相对路径断链；
-4. `reference/` 只读与 `releases/` 只增不改保护（Git 工作区状态）；
-5. `.docker/` 与 `.awkit/PLUGINS.md` 插件同步漂移告警。
+支持三种模式：
+- `awkit check`：运行内置 5 项工作区底线只读检查（配置/插件契约、密钥兜底、文档断链、`reference/` & `releases/` 保护、同步漂移）；
+- `awkit check --list` / `awkit check <name1,name2>`：列出或按显式名称运行 `.awkit/config.json` 中 `checks` 定义的项目检查项；
+- `awkit check --all`：先运行工作区底线检查，再全量运行所有已声明的 `checks` 项目检查项。
 """
 from __future__ import annotations
 
@@ -15,13 +13,19 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from .common import (
+    COMPOSE_REL,
+    CONFIG_REL,
     collect_git_status,
     configure_stdio,
+    is_in_container,
+    list_check_specs,
     read_project_config,
     resolve_default_dest,
     validate_project_config,
@@ -144,7 +148,8 @@ def _check_protected_dirs(root: Path) -> tuple[list[str], list[str]]:
     return issues, warnings
 
 
-def run_check(root: Path, *, as_json: bool = False) -> int:
+def run_workspace_check(root: Path) -> tuple[list[str], list[str]]:
+    """运行内置 5 项工作区底线只读检查，返回 (issues, warnings)。"""
     root_res = Path(root).resolve()
     issues: list[str] = []
     warnings: list[str] = []
@@ -181,42 +186,317 @@ def run_check(root: Path, *, as_json: bool = False) -> int:
     warnings.extend(prot_warnings)
     if cfg_ok:
         warnings.extend(check_plugins_sync_status(root_res))
+    return issues, warnings
 
+
+def _build_check_env(root: Path, in_docker: bool) -> dict[str, str] | None:
+    """本机执行时若项目存在 .venv 且未激活其他 VIRTUAL_ENV，优先将其 bin/Scripts 前置到 PATH。"""
+    if in_docker or is_in_container() or os.environ.get("VIRTUAL_ENV", "").strip():
+        return None
+    venv_dir = root / ".venv"
+    if not venv_dir.is_dir():
+        return None
+    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+    if not bin_dir.is_dir():
+        return None
+    env = dict(os.environ)
+    old_path = env.get("PATH", "")
+    env["PATH"] = f"{bin_dir}{os.pathsep}{old_path}" if old_path else str(bin_dir)
+    env["VIRTUAL_ENV"] = str(venv_dir)
+    return env
+
+
+def _build_exec_plan(cmd: str, in_docker: bool) -> tuple[list[str] | str, bool]:
+    if in_docker and not is_in_container():
+        return ["docker", "compose", "-f", COMPOSE_REL, "exec", "-T", "box", "sh", "-lc", cmd], False
+    return cmd, True
+
+
+def _validate_docker_exec(root_res: Path, *, as_json: bool) -> int | None:
+    if not (root_res / COMPOSE_REL).is_file():
+        msg = f"指定了 --docker，但项目未启用容器编排（缺少 {COMPOSE_REL}）。"
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {msg}", file=sys.stderr)
+        return 1
+    return None
+
+
+def _execute_project_checks(
+    root_res: Path,
+    specs: dict[str, dict[str, Any]],
+    selected: list[str],
+    *,
+    in_docker: bool,
+    fail_fast: bool,
+    dry_run: bool,
+    as_json: bool,
+) -> tuple[bool, list[dict[str, Any]]]:
+    check_env = _build_check_env(root_res, in_docker)
+    results: list[dict[str, Any]] = []
+    overall_ok = True
+    for name in selected:
+        cmd = specs[name]["cmd"]
+        popen_args, use_shell = _build_exec_plan(cmd, in_docker)
+        if dry_run:
+            results.append(
+                {
+                    "name": name,
+                    "cmd": cmd,
+                    "in_docker": bool(in_docker and not is_in_container()),
+                    "dry_run": True,
+                    "ok": True,
+                    "returncode": 0,
+                }
+            )
+            if not as_json:
+                env_tag = "[docker] " if (in_docker and not is_in_container()) else ""
+                print(f"[DRY-RUN] {name}: {env_tag}{cmd}")
+            continue
+
+        if not as_json:
+            print(f"[CHECK] 运行 {name}: {cmd}")
+
+        t0 = time.monotonic()
+        if as_json:
+            proc = subprocess.run(
+                popen_args,
+                shell=use_shell,
+                cwd=str(root_res),
+                env=check_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        else:
+            proc = subprocess.run(
+                popen_args,
+                shell=use_shell,
+                cwd=str(root_res),
+                env=check_env,
+                check=False,
+            )
+        elapsed = round(time.monotonic() - t0, 3)
+        ok = proc.returncode == 0
+        if not ok:
+            overall_ok = False
+        entry: dict[str, Any] = {
+            "name": name,
+            "cmd": cmd,
+            "ok": ok,
+            "returncode": proc.returncode,
+            "elapsed_sec": elapsed,
+        }
+        if as_json:
+            entry["stdout"] = proc.stdout
+            entry["stderr"] = proc.stderr
+        results.append(entry)
+        if not as_json:
+            status = "PASS" if ok else f"FAIL (rc={proc.returncode})"
+            print(f"[CHECK] {name}: {status} ({elapsed:.2f}s)")
+        if not ok and fail_fast:
+            break
+    return overall_ok, results
+
+
+def run_check(
+    root: Path,
+    *,
+    names: list[str] | None = None,
+    run_all: bool = False,
+    list_only: bool = False,
+    in_docker: bool = False,
+    fail_fast: bool = False,
+    dry_run: bool = False,
+    as_json: bool = False,
+) -> int:
+    """运行工作区底线检查，或按 `--list` / 显式名称 / `--all` 调度 `.awkit/config.json` 中 `checks`。"""
+    root_res = Path(root).resolve()
+    parsed_names: list[str] = []
+    for raw in names or []:
+        for part in raw.split(","):
+            tok = part.strip()
+            if tok and tok not in parsed_names:
+                parsed_names.append(tok)
+
+    if list_only:
+        try:
+            specs = list_check_specs(root_res)
+        except ValueError as exc:
+            if as_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
+        items = list(specs.values())
+        if as_json:
+            print(json.dumps({"ok": True, "root": str(root_res), "checks": items}, ensure_ascii=False, indent=2))
+            return 0
+        if not items:
+            print(f'当前项目未配置项目检查项（可在 {CONFIG_REL} 添加 "checks": {{"unit": "..."}}）。')
+            return 0
+        print(f"=== 项目自定义检查项 ({len(items)}) ===")
+        for item in items:
+            desc = f" — {item['desc']}" if item["desc"] else ""
+            print(f"  - {item['name']}{desc}")
+            print(f"      cmd: {item['cmd']}")
+        print("提示：支持 `awkit check <name1,name2>` 或 `awkit check --all`。")
+        return 0
+
+    if not parsed_names and not run_all:
+        issues, warnings = run_workspace_check(root_res)
+        if as_json:
+            payload: dict[str, Any] = {
+                "ok": not issues,
+                "root": str(root_res),
+                "issues": issues,
+                "warnings": warnings,
+            }
+            if issues:
+                payload["error"] = "; ".join(issues)
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 1 if issues else 0
+
+        if warnings:
+            print("\n[WARN] 提示性核查项（不阻断门禁）:")
+            for item in warnings:
+                print("  -", item)
+        if issues:
+            print("\n[FAIL] 发现以下问题:")
+            for item in issues:
+                print("  -", item)
+            return 1
+        print("\n[OK] 工作区底线体检全部通过。")
+        return 0
+
+    try:
+        specs = list_check_specs(root_res)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
+    if parsed_names:
+        unknown = [n for n in parsed_names if n not in specs]
+        if unknown:
+            msg = f"未知检查项: {', '.join(unknown)}（可用: {', '.join(specs) or '无'}）"
+            if as_json:
+                print(json.dumps({"ok": False, "error": msg, "available": list(specs)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[FAIL] {msg}", file=sys.stderr)
+            return 1
+        if in_docker and not is_in_container():
+            rc_dk = _validate_docker_exec(root_res, as_json=as_json)
+            if rc_dk is not None:
+                return rc_dk
+        ok, results = _execute_project_checks(
+            root_res,
+            specs,
+            parsed_names,
+            in_docker=in_docker,
+            fail_fast=fail_fast,
+            dry_run=dry_run,
+            as_json=as_json,
+        )
+        if as_json:
+            print(
+                json.dumps(
+                    {"ok": ok, "root": str(root_res), "selected": parsed_names, "results": results},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            passed = sum(1 for r in results if r["ok"])
+            tag = "DRY-RUN" if dry_run else ("PASS" if ok else "FAIL")
+            print(f"=== 检查汇总 ({tag}): {passed}/{len(results)} 通过 ===")
+        return 0 if ok else 1
+
+    # --all：先跑工作区底线体检，再跑全部项目检查项
+    issues, warnings = run_workspace_check(root_res)
+    ws_ok = not issues
+    if not as_json:
+        if warnings:
+            print("\n[WARN] 提示性核查项（不阻断门禁）:")
+            for item in warnings:
+                print("  -", item)
+        if issues:
+            print("\n[FAIL] 工作区底线体检发现以下问题:")
+            for item in issues:
+                print("  -", item)
+        else:
+            print("[OK] 工作区底线体检通过。")
+
+    selected = list(specs.keys())
+    if selected and (ws_ok or not fail_fast):
+        if in_docker and not is_in_container():
+            rc_dk = _validate_docker_exec(root_res, as_json=as_json)
+            if rc_dk is not None:
+                return rc_dk
+        checks_ok, results = _execute_project_checks(
+            root_res,
+            specs,
+            selected,
+            in_docker=in_docker,
+            fail_fast=fail_fast,
+            dry_run=dry_run,
+            as_json=as_json,
+        )
+    else:
+        checks_ok = True
+        results = []
+
+    overall_ok = ws_ok and checks_ok
     if as_json:
-        payload: dict[str, Any] = {
-            "ok": not issues,
+        payload = {
+            "ok": overall_ok,
             "root": str(root_res),
             "issues": issues,
             "warnings": warnings,
+            "selected": selected,
+            "results": results,
         }
         if issues:
             payload["error"] = "; ".join(issues)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 1 if issues else 0
-
-    if warnings:
-        print("\n[WARN] 提示性核查项（不阻断门禁）:")
-        for item in warnings:
-            print("  -", item)
-
-    if issues:
-        print("\n[FAIL] 发现以下问题:")
-        for item in issues:
-            print("  -", item)
-        return 1
-
-    print("\n[OK] 工作区底线体检全部通过。")
-    return 0
+    elif selected and results:
+        passed = sum(1 for r in results if r["ok"])
+        tag = "DRY-RUN" if dry_run else ("PASS" if overall_ok else "FAIL")
+        print(f"=== 全量检查汇总 ({tag}): 底线={'PASS' if ws_ok else 'FAIL'}, 项目检查={passed}/{len(results)} ===")
+    return 0 if overall_ok else 1
 
 
 def main(argv: list[str] | None = None, *, configure_io: bool = True) -> int:
     if configure_io:
         configure_stdio()
-    ap = argparse.ArgumentParser(prog="awkit check", description="运行工作区底线只读体检（密钥兜底、文档断链、冻结目录与插件同步漂移）")
+    ap = argparse.ArgumentParser(
+        prog="awkit check",
+        description="运行工作区底线体检，或按名称 / --all 运行 .awkit/config.json 中 checks 定义的项目检查项",
+    )
+    ap.add_argument("names", nargs="*", help="可选：要运行的项目检查项名称（空格或逗号分隔；省略时仅运行工作区底线体检）")
     ap.add_argument("--dest", type=Path, default=None, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
+    ap.add_argument("--list", action="store_true", help="列出当前项目声明的检查项 (checks)")
+    ap.add_argument("--all", dest="run_all", action="store_true", help="同时运行工作区底线体检与全部项目检查项")
+    ap.add_argument("--docker", dest="in_docker", action="store_true", help="在 Docker box 容器内转发执行项目检查命令")
+    ap.add_argument("--fail-fast", action="store_true", help="首个检查失败后立即中止后续执行")
+    ap.add_argument("--dry-run", action="store_true", help="仅预演将执行的项目检查命令，不实际运行")
     ap.add_argument("--json", action="store_true", help="以结构化 JSON 输出检查结果")
     args = ap.parse_args(argv)
-    return run_check(resolve_default_dest(args.dest), as_json=args.json)
+    return run_check(
+        resolve_default_dest(args.dest),
+        names=args.names,
+        run_all=args.run_all,
+        list_only=args.list,
+        in_docker=args.in_docker,
+        fail_fast=args.fail_fast,
+        dry_run=args.dry_run,
+        as_json=args.json,
+    )
 
 
 if __name__ == "__main__":

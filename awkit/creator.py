@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import common, docker_images, plugin_schema, plugins
+from . import common, docker_images, plugin_schema, plugin_sync, plugins
 from .common import (
     COMPOSE_REL,
     CONFIG_REL,
@@ -50,8 +50,6 @@ from .common import (
 )
 from .plugins import (
     PROJECT_PLUGINS_REL,
-    check_plugin_conflicts,
-    format_plugins_list,
     resolve_plugin_specs,
     sync_project_plugins,
     validate_plugin_dir,
@@ -179,7 +177,7 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     for _, pdir, _, _ in selected_entries:
         _, errs = validate_plugin_dir(pdir, kit_version=tpl_version)
         plugin_errs.extend(errs)
-    plugin_errs.extend(check_plugin_conflicts([(pid, pdir, pdata) for pid, pdir, pdata, _ in selected_entries]))
+    plugin_errs.extend(plugin_schema.check_plugin_conflicts([(pid, pdir, pdata) for pid, pdir, pdata, _ in selected_entries]))
     if plugin_errs:
         for e in plugin_errs:
             print(f"[FAIL] {e}", file=sys.stderr)
@@ -220,7 +218,7 @@ def _resolve_and_validate_init(args: argparse.Namespace) -> _InitContext | None:
     selected_ids = [pid for pid, _, _, _ in selected_entries]
     base_image = common.parse_base_image()
     selected_plugins_map = {pid: (pdir, pdata) for pid, pdir, pdata, _ in selected_entries}
-    box_base_img = plugins.expected_box_base_image(selected_plugins_map, base_image)
+    box_base_img = plugin_sync.expected_box_base_image(selected_plugins_map, base_image)
     needs_host_fonts = any(
         bool((pdata.get("contributions", {}) or {}).get("docker", {}).get("needs_host_fonts"))
         for _, _, pdata, _ in selected_entries
@@ -379,7 +377,7 @@ def _copy_template_and_plugins(ctx: _InitContext) -> tuple[list[str], list[str]]
         proj_cfg["plugins"] = list(dict.fromkeys([*existing_plugins, *builtin_selected_ids]))
     else:
         proj_cfg["plugins"] = builtin_selected_ids
-    proj_cfg.setdefault("verify", {})
+    proj_cfg.setdefault("checks", {})
     write_project_config(ctx.dest_resolved, proj_cfg)
     return created_rel, skipped_rel
 

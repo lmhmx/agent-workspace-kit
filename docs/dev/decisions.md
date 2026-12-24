@@ -1,7 +1,7 @@
 # 关键决策记录
 
 > 追加式记录，每条 ≤ 15 行，编号 `D001` 起；状态取值：`生效` / `已被 DXXX 替代` / `已废弃`。决策被替代时不删除原记录，追加新编号并在原条目标注“已被 DXXX 替代”。
-> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D063`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`check`/`plugin`/`docker`/`run`、独立自洽 `template/` + 按需 `.docker/`、极简 `config.json`（仅 `plugins`/`verify`）、3 扩展点插件契约（`tools`/`docker`/`init_files`）、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、注释级 `@HUMAN` 全项目扫描、零配置工作区底线 `awkit check`、`report-cn check` 独立工具）；`D001`–`D051` 为早期演进与局部特性记录。
+> **当前生效架构速查（`v0.3.0` 基线）**：直接查阅 **`D052`–`D065`**（单人+AI 定位不内置多人协作治理、6 命令轻量 `awkit` 工具箱 `init`/`brief`/`check`/`plugin`/`run`/`docker`、独立自洽 `template/` + 按需 `.docker/`、极简 `config.json`（仅 `plugins`/`checks`）、3 扩展点插件契约（`tools`/`docker`/`init_files`）、3 个内置插件（`report-cn`/`sci-compute`/`vscode-devcontainer`）、`.awkit/PLUGINS.md` 只读能力索引、6 项精简 `plugin` 子命令、协作文档 `[HUMAN]` 重点提取、底线+项目检查合一 `awkit check`、`report-cn` 6 工具）；`D001`–`D051` 为早期演进与局部特性记录。
 
 ## D001
 
@@ -438,3 +438,19 @@
   - `report-cn` 文档检查重构为独立工具 `awkit run report-cn check`（支持纯 CLI 参数与显式 `--config <json>`，禁止顶层 `files`，取消 `.txt` 规则协议与隐藏配置目录）。
   - `awkit run --verify` 仅保留按显式名称与 `--all` 运行（移除 `paths` 与 `--changed` 演进候选）；所有插件工具回归纯 CLI 显式传参。
 - **原因与否决方案**：消除核心与插件的双向耦合、隐式参数黑箱及 `paths` 漏配静默跳过风险；否决新增 `.awkit/configs/`、保留 `checks` 扩展点与 `verify --changed [ref]`。
+
+## D064 收口精简：`verify` 并入 `awkit check`、`[HUMAN]` 回归重点标注并清理 `tasks/` 与低频入口
+
+- **日期**：2026-12-24 ｜ **状态**：生效
+- **决策**：将 `awkit run --verify` 合并进 `awkit check`（`.awkit/config.json` 键名同步为 `checks`，移除 `awkit/verify.py`）；`awkit run` 回归纯插件工具调度；彻底移除 `docs/dev/tasks/`、`handoff_reminder` 与 `awkit docker show`；`@HUMAN` 回归初衷为 `[HUMAN]`（仅作协作文档重点/红线标注，删去 `[to be reviewed]` 状态机与多语言代码词法解析器）。
+- **核心约定与边界**：
+  - `awkit check` 默认仅跑 5 项工作区底线，传 `--list` / `<name>` / `--all` 时读取 `common.list_check_specs()` 调度 `checks` 项目验证。
+  - `awkit brief` 仅轻量扫描 `AGENTS.md`、`README.md` 与 `docs/**/*.md`（排除 `decisions.md`、HTML 注释与反引号内容）中的 `[HUMAN]` 条目并置顶展示。
+  - `report-cn` 将样式模板校验并入 `docx_template --check`，`docx_ooxml.py` 退回纯内部库（对外工具 7 → 6）并消除 `check_docx.py` 重复表；清理 `awkit/plugins.py` 历史别名重导出垫片。
+- **原因与否决方案**：消除 `verify` 与 `check` 概念重叠、`brief.py` 词法状态机重度维护负担及 `@HUMAN` 工单化跑偏；否决将 `verify` 拆成第 7 个一级命令或保留代码批注工单流转。
+
+## D065 移除 `remote-docker` 插件并清理内核 `remote-ssh` 耦合
+
+- **日期**：2026-12-24 ｜ **状态**：生效
+- **决策**：删除内置插件 `plugins/remote-docker/`，并清理 `awkit/{common,brief,check,docker_images}.py` 中的 `DOCKER_TARGET=remote-ssh`、`REMOTE_SSH_*` 模板字段与特判分支，内置插件收敛为 3 个（`report-cn`、`sci-compute`、`vscode-devcontainer`）。
+- **原因与否决方案**：IDE/Antigravity 已原生支持 Remote-SSH 直接打开远程工作区同机协作，消除本机控制桩半截桥接及反向污染通用 `.docker/.env` 模板与内核模块的耦合。

@@ -104,8 +104,9 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue((dest / "docs" / "dev" / "技术报告写作与自检规范.md").is_file())
 
             tools_txt = _awkit(["run", "--list", "--dest", str(dest)]).stdout
-            for tool_name in ("check", "docx_template", "docx_polish", "docx_ooxml", "render_preview"):
+            for tool_name in ("check", "docx_template", "docx_polish", "render_preview"):
                 self.assertIn(tool_name, tools_txt)
+            self.assertNotIn("docx_ooxml", tools_txt)
 
             self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
             # 无参数调用 check 明确报错
@@ -220,7 +221,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("【自定义禁词XYZ】", bad_docx_res.stdout)
             self.assertIn("T0R1C1", bad_docx_res.stdout)
 
-            # 3b. 一键生成可视化 Word 样式模板并通过 check-template / audit / report-cn check 三重校验
+            # 3b. 一键生成可视化 Word 样式模板并通过 docx_template --check / docx_ooxml / report-cn check 三重校验
             tpl_script = plug_root / "scripts" / "docx_template.py"
             ooxml_script = plug_root / "scripts" / "docx_ooxml.py"
             tpl_docx = dest / "docs" / "templates" / "样式模板.docx"
@@ -228,6 +229,12 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(tpl_docx.is_file())
             self.assertNotEqual(_run([sys.executable, str(tpl_script)], cwd=dest).returncode, 0)
             self.assertEqual(_run([sys.executable, str(tpl_script), "--overwrite"], cwd=dest).returncode, 0)
+            chk_tpl_cli = _awkit(["run", "report-cn", "docx_template", "--dest", str(dest), "--", "--check", str(tpl_docx), "--json"])
+            self.assertEqual(chk_tpl_cli.returncode, 0, msg=chk_tpl_cli.stdout + chk_tpl_cli.stderr)
+            self.assertTrue(json.loads(chk_tpl_cli.stdout)["ok"])
+            bad_tpl_cli = _awkit(["run", "report-cn", "docx_template", "--dest", str(dest), "--", "--check", str(bad_docx), "--json"])
+            self.assertEqual(bad_tpl_cli.returncode, 1)
+            self.assertFalse(json.loads(bad_tpl_cli.stdout)["ok"])
             self.assertEqual(_run([sys.executable, str(ooxml_script), "check-template", str(tpl_docx)]).returncode, 0)
             self.assertEqual(_run([sys.executable, str(ooxml_script), "audit", str(tpl_docx)]).returncode, 0)
             tpl_chk = _awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--docx", str(tpl_docx)])
@@ -1186,7 +1193,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(st_json["ok"])
             self.assertEqual(st_json["_meta"]["note"], "模块化测试")
 
-            # 6) 工具纯 CLI 显式传参，awkit brief 展示工具索引（不含隐式 config_keys）
+            # 6) 工具纯 CLI 显式传参，awkit brief 展示工具索引（不含 docx_ooxml）
             brief_txt = _awkit(["brief", "--dest", str(dest)], cwd=dest)
             self.assertEqual(brief_txt.returncode, 0, msg=brief_txt.stdout + brief_txt.stderr)
             self.assertIn("[可用插件工具 (awkit run <plugin> <tool>)]", brief_txt.stdout)
@@ -1200,6 +1207,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertNotIn("config_keys", rc_entry)
             self.assertIn("check", rc_entry["tools"])
             self.assertIn("docx_polish", rc_entry["tools"])
+            self.assertNotIn("docx_ooxml", rc_entry["tools"])
 
             # docx_template 显式 --title/--org 生效
             tpl_cli_out = dest / ".awkit" / "tmp" / "style_cli.docx"

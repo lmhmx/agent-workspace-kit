@@ -186,7 +186,6 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue((inplace_dest / ".gitignore").is_file())
             self.assertTrue((inplace_dest / ".awkit" / "config.json").is_file())
             self.assertTrue((inplace_dest / "docs" / "dev" / "decisions.md").is_file())
-            self.assertIn("remote-docker", inp_res.stdout)
             self.assertIn("vscode-devcontainer", inp_res.stdout)
 
             # Dockerfile.dockerignore 与 Dockerfile 自动合并根目录 requirements.txt
@@ -245,7 +244,7 @@ class ProjectLifecycleTests(unittest.TestCase):
                 "tmp_* 临时文件应被 .gitignore 忽略",
             )
 
-    def test_wheel_bundling_run_flags_overrides_and_remote_tmp(self) -> None:
+    def test_wheel_bundling_run_flags_and_overrides(self) -> None:
         _ensure_scripts_on_path()
         from awkit import docker_images
 
@@ -268,6 +267,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertIn("awkit/_bundled/plugins/report-cn/plugin.json", names)
             self.assertIn("awkit/_bundled/plugins/report-cn/技术报告写作与自检规范.md", names)
             self.assertFalse(any("plugins/report-cn/specs/" in n for n in names))
+            self.assertFalse(any("plugins/remote-docker/" in n for n in names))
             self.assertTrue(any(n.endswith(".dist-info/METADATA") for n in names))
             self.assertTrue(any(n.endswith(".dist-info/WHEEL") for n in names))
             self.assertTrue(any(n.endswith(".dist-info/entry_points.txt") for n in names))
@@ -276,12 +276,12 @@ class ProjectLifecycleTests(unittest.TestCase):
             # 2) awkit run --dest 置于 <plugin> <tool> 之后（含带 -- 与省略 --）
             proj = tmp_dir / "cli_polish_proj"
             self.assertEqual(
-                _awkit(["init", "--dest", str(proj), "--name", "cli_polish_proj", "--docker", "--plugins", "report-cn,sci-compute,remote-docker"]).returncode,
+                _awkit(["init", "--dest", str(proj), "--name", "cli_polish_proj", "--docker", "--plugins", "report-cn,sci-compute"]).returncode,
                 0,
             )
-            r1 = _awkit(["run", "report-cn", "docx_ooxml", "--dest", str(proj), "--", "--help"])
+            r1 = _awkit(["run", "report-cn", "docx_template", "--dest", str(proj), "--", "--help"])
             self.assertEqual(r1.returncode, 0, msg=r1.stdout + r1.stderr)
-            r2 = _awkit(["run", "report-cn", "docx_ooxml", "--dest", str(proj), "--help"])
+            r2 = _awkit(["run", "report-cn", "docx_template", "--dest", str(proj), "--help"])
             self.assertEqual(r2.returncode, 0, msg=r2.stdout + r2.stderr)
             # 工具自身带 --dest 参数时不被外层 awkit run 劫持
             (proj / "results").mkdir(parents=True, exist_ok=True)
@@ -315,20 +315,6 @@ class ProjectLifecycleTests(unittest.TestCase):
             # init --skills 已裁撤，返回退出码 2
             self.assertEqual(_awkit(["init", "--dest", str(tmp_dir / "bad_skills"), "--skills"]).returncode, 2)
 
-            # 4) remote-docker 使用 .awkit/tmp/ 且不残留 .ai-tmp/
-            (proj / ".docker" / ".env").write_text(
-                "DOCKER_TARGET=remote-ssh\nREMOTE_SSH_HOST=mock-gpu\nREMOTE_PROJECT_DIR=/data/proj\n",
-                encoding="utf-8",
-            )
-            rf = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(proj), "--", "fetch", "deliverables/a.png", "--dry-run"])
-            self.assertEqual(rf.returncode, 0, msg=rf.stdout + rf.stderr)
-            self.assertIn(".awkit", rf.stdout)
-            self.assertNotIn(".ai-tmp", rf.stdout)
-            rb = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(proj), "--", "run-bg", "--name", "j1", "--dry-run", "--", "python", "-V"])
-            self.assertEqual(rb.returncode, 0, msg=rb.stdout + rb.stderr)
-            self.assertIn(".awkit/tmp/remote-jobs", rb.stdout)
-            self.assertNotIn(".ai-tmp", rb.stdout)
-
     def test_init_infers_name_and_awkit_package_exports(self) -> None:
         _ensure_scripts_on_path()
         import importlib
@@ -351,7 +337,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             proj = tdir / "dk_proj"
             self.assertEqual(_awkit(["init", "--dest", str(proj), "--name", "dk_proj", "--docker", "--plugins", "report-cn"]).returncode, 0)
 
-            # 1) 损坏本地 plugin.json 时 docker list / build --dry-run / show 均 fail-closed 返回 1
+            # 1) 损坏本地 plugin.json 时 docker list / build --dry-run 均 fail-closed 返回 1；docker show 已移除返回 2
             bad_plug = proj / ".awkit" / "plugins" / "bad-img"
             bad_plug.mkdir(parents=True, exist_ok=True)
             (bad_plug / "plugin.json").write_text("{broken json", encoding="utf-8")
@@ -359,7 +345,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(dl_bad.returncode, 1)
             self.assertFalse(json.loads(dl_bad.stdout)["ok"])
             self.assertEqual(_awkit(["docker", "build", "--dest", str(proj), "--dry-run"]).returncode, 1)
-            self.assertEqual(_awkit(["docker", "show", "--dest", str(proj)]).returncode, 1)
+            self.assertEqual(_awkit(["docker", "show", "--dest", str(proj)]).returncode, 2)
             import shutil
             shutil.rmtree(bad_plug)
 

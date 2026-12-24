@@ -34,36 +34,7 @@ except ImportError:
     _SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
     if _SCRIPTS_DIR.is_dir() and str(_SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPTS_DIR))
-    try:
-        from docx_ooxml import OOXML_ORDER, child_rank
-    except ImportError:
-        OOXML_ORDER = {
-            "sectPr": ["headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange"],
-            "pPr": ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"],
-            "rPr": ["ins", "del", "moveFrom", "moveTo", "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"],
-            "tblPr": ["tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription", "tblPrChange"],
-            "tcPr": ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange"],
-            "trPr": ["cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden", "ins", "del", "trPrChange"],
-        }
-
-        def child_rank(parent_tag: str, child_tag: str, order: list[str] | None = None) -> int | None:
-            if parent_tag == "sectPr":
-                if child_tag in ("headerReference", "footerReference"):
-                    return 0
-                seq = order if order is not None else OOXML_ORDER["sectPr"]
-                return seq.index(child_tag) if child_tag in seq else None
-            if parent_tag == "trPr":
-                if child_tag in ("cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden"):
-                    return 0
-                if child_tag == "ins":
-                    return 1
-                if child_tag == "del":
-                    return 2
-                if child_tag == "trPrChange":
-                    return 3
-                return None
-            seq = order if order is not None else OOXML_ORDER.get(parent_tag, [])
-            return seq.index(child_tag) if child_tag in seq else None
+    from docx_ooxml import OOXML_ORDER, child_rank
 
 
 def _lint_single_docx(docx_path: Path, ctx: CheckContext) -> tuple[list[str], list[str]]:

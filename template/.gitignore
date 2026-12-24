@@ -1,5 +1,6 @@
-# AI 临时工作目录
-.awkit/tmp/
+# 临时文件与目录（避免误伤 src/tmpl_*.py等代码文件）
+/tmp/
+tmp_*
 
 # 机器本地容器环境变量与局部编排覆写
 .docker/.env
@@ -70,8 +71,5 @@ secrets/
 .DS_Store
 Thumbs.db
 
-# 临时文件与目录（避免误伤 src/tmpl_*.py等代码文件）
-/tmp/
-tmp_*
 
 # === 项目自定义忽略规则（人类维护，脚本永不改写） ===

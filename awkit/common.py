@@ -38,7 +38,6 @@ AWKIT_DIR_REL = ".awkit"
 CONFIG_REL = ".awkit/config.json"
 PLUGINS_DOC_REL = ".awkit/PLUGINS.md"
 PROJECT_PLUGINS_REL = ".awkit/plugins"
-PROJECT_TASKS_REL = "docs/dev/tasks"
 TMP_DIR_REL = ".awkit/tmp"
 DECISIONS_REL = "docs/dev/decisions.md"
 DEVCONTAINER_REL = ".devcontainer/devcontainer.json"
@@ -76,23 +75,13 @@ DOCKER_ENV_REL = ".docker/.env"
 DOCKER_ENV_AUTO_MARKER = "# --- 脚本自动维护区（由 awkit plugin sync 自动探测写入） ---"
 DOCKER_ENV_TEMPLATE = (
     "# 本机私有容器环境配置（已 .gitignore，严禁提交 IP/密码/密钥；AI 禁止直接读写本文件）\n"
-    "# 权责分工：人类维护下方「人类配置区」的执行模式与连接变量；脚本仅在「脚本自动维护区」就地合并宿主机探测项，保留全部注释与自定义键。\n"
+    "# 权责分工：人类维护下方「人类配置区」的宿主机自定义变量（如栈名与镜像源）；脚本仅在「脚本自动维护区」就地合并宿主机探测项，保留全部注释与自定义键。\n"
     "# 支持变量说明：\n"
-    "#   DOCKER_TARGET        执行目标：local（默认：代码与 Docker 同机）| remote-ssh（本地会话跨机经 SSH 原位操纵远程服务器）\n"
-    "#   REMOTE_SSH_HOST      remote-ssh 必填：~/.ssh/config 中的主机别名（勿写明文密码）\n"
-    "#   REMOTE_PROJECT_DIR   remote-ssh 必填：远程服务器上的项目绝对路径（如 /data/projects/my_proj）\n"
-    "#   REMOTE_COMPOSE_FILE  remote-ssh 可选：远程编排文件相对路径（默认 .docker/compose.yml）\n"
-    "#   REMOTE_SSH_OPTS      remote-ssh 可选：额外 SSH 安全参数（如 -o ConnectTimeout=10）\n"
     "#   COMPOSE_PROJECT_NAME 可选：覆写 Docker Compose 栈名（默认取 .docker/compose.yml 中的项目名）\n"
     "#   APT_MIRROR           可选：构建基础镜像时的 Debian APT 镜像源（置空则回退官方源）\n"
     "#   PIP_INDEX_URL        可选：容器构建时的 PyPI 镜像源（置空则回退官方源）\n"
     "\n"
     "# --- 人类配置区（取消注释并按本机需要填写；插件同步与容器重建严格保留） ---\n"
-    "# DOCKER_TARGET=local\n"
-    "# REMOTE_SSH_HOST=my-gpu-server\n"
-    "# REMOTE_PROJECT_DIR=/data/projects/my_proj\n"
-    "# REMOTE_COMPOSE_FILE=.docker/compose.yml\n"
-    "# REMOTE_SSH_OPTS=-o ConnectTimeout=10\n"
     "# COMPOSE_PROJECT_NAME=\n"
     "# APT_MIRROR=mirrors.tuna.tsinghua.edu.cn\n"
     "# PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple\n"
@@ -450,7 +439,8 @@ def write_devcontainer_file(dest: Path, project_title: str) -> Path:
     return fp
 
 
-KNOWN_CONFIG_KEYS: frozenset[str] = frozenset({"plugins", "verify"})
+KNOWN_CONFIG_KEYS: frozenset[str] = frozenset({"plugins", "checks"})
+CHECK_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 
 def collect_git_status(
@@ -520,8 +510,41 @@ def validate_project_config(cfg: dict[str, Any]) -> tuple[list[str], list[str]]:
         if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
             errors.append(f"{CONFIG_REL} 的 plugins 必须是非空字符串列表")
 
-    if "verify" in cfg and cfg["verify"] is not None:
-        if not isinstance(cfg["verify"], dict):
-            errors.append(f"{CONFIG_REL} 的 verify 必须是 JSON 对象")
+    if "checks" in cfg and cfg["checks"] is not None:
+        if not isinstance(cfg["checks"], dict):
+            errors.append(f"{CONFIG_REL} 的 checks 必须是 JSON 对象")
 
     return errors, warnings
+
+
+def list_check_specs(root: Path, *, config: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """读取并校验 `.awkit/config.json` 中的可选 `checks` 映射。"""
+    cfg = config if config is not None else read_project_config(root, strict=True)
+    if not cfg:
+        return {}
+
+    raw_checks = cfg.get("checks")
+    if raw_checks is None:
+        return {}
+    if not isinstance(raw_checks, dict):
+        raise ValueError(f"{CONFIG_REL} 的 checks 字段必须是对象（{{name: cmd | {{cmd, desc}}}}）")
+
+    specs: dict[str, dict[str, Any]] = {}
+    for raw_name, raw_val in raw_checks.items():
+        name = str(raw_name).strip()
+        if not name or not CHECK_NAME_RE.match(name):
+            raise ValueError(f"{CONFIG_REL} checks 名称非法: {raw_name!r}")
+        if isinstance(raw_val, str):
+            cmd = raw_val.strip()
+            if not cmd:
+                raise ValueError(f"{CONFIG_REL} checks.{name} 命令不能为空")
+            specs[name] = {"name": name, "cmd": cmd, "desc": ""}
+            continue
+        if not isinstance(raw_val, dict):
+            raise ValueError(f"{CONFIG_REL} checks.{name} 必须是命令字符串或对象")
+        cmd = str(raw_val.get("cmd", "")).strip()
+        if not cmd:
+            raise ValueError(f"{CONFIG_REL} checks.{name}.cmd 不能为空")
+        desc = str(raw_val.get("desc", "")).strip()
+        specs[name] = {"name": name, "cmd": cmd, "desc": desc}
+    return specs

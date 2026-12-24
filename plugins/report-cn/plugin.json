@@ -18,9 +18,9 @@
         "usage": "awkit run report-cn check -- --docx docs/out.docx"
       },
       {
-        "scenario": "生成可视化 Word 样式模板",
+        "scenario": "生成或校验可视化 Word 样式模板",
         "script": "scripts/docx_template.py",
-        "summary": "一键生成含全部 Pandoc 样式示范的 `样式模板.docx`，供在 Word 中直观调样式（纯标准库）",
+        "summary": "一键生成含全部 Pandoc 样式示范的 `样式模板.docx`，或通过 `--check` 校验已有样式模板与 OOXML 合规（纯标准库）",
         "usage": "awkit run report-cn docx_template"
       },
       {
@@ -34,12 +34,6 @@
         "script": "scripts/docx_polish.py",
         "summary": "公式居中右编号、表头加粗、补框线、分节页码、清理 U+200B 与子元素排序（纯标准库）",
         "usage": "awkit run report-cn docx_polish -- .awkit/tmp/raw.docx -o docs/out.docx"
-      },
-      {
-        "scenario": "校验 Word 样式模板与底层 OOXML 审计",
-        "script": "scripts/docx_ooxml.py",
-        "summary": "检查样式模板缺失项（check-template），或供底层 OOXML 合规审计（纯标准库；日常 .docx 质检统一走 `awkit run report-cn check -- --docx`）",
-        "usage": "awkit run report-cn docx_ooxml -- check-template docs/templates/样式模板.docx"
       },
       {
         "scenario": "生成 PPT 原生可编辑公式",

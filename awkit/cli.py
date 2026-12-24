@@ -10,7 +10,6 @@
     awkit plugin add report-cn --dest .
     awkit docker build --dest .
     awkit run --list
-    awkit run --verify --all
 """
 from __future__ import annotations
 
@@ -23,7 +22,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import brief, check, common, creator, docker_images, verify
+from . import brief, check, common, creator, docker_images
 from .common import (
     COMPOSE_REL,
     DOCKER_ENV_REL,
@@ -444,9 +443,9 @@ def _cmd_plugin(argv: list[str]) -> int:
 
 
 def _cmd_brief(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="awkit brief", description="输出项目开工状态快照（进展、聚焦、插件、任务、Git、容器）")
+    ap = argparse.ArgumentParser(prog="awkit brief", description="输出项目开工状态快照（[HUMAN] 重点、进展、聚焦、插件、Git、容器）")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
-    ap.add_argument("--all-human", action="store_true", help="输出全部 @HUMAN 批注，不截断显示")
+    ap.add_argument("--all-human", action="store_true", help="输出全部 [HUMAN] 重点条目，不截断显示")
     ap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     args = ap.parse_args(argv)
     return brief.run_brief(resolve_default_dest(args.dest), as_json=args.json, all_human=args.all_human)
@@ -471,32 +470,6 @@ def _print_plugin_tools_list(dest: Path, as_json: bool) -> int:
     for pname, errs in sorted(info["plugin_errors"].items()):
         print(f"  [WARN] 插件 {pname} 校验失败: {'; '.join(errs)}", file=sys.stderr)
     return 0 if info["ok"] else 1
-
-
-def _cmd_run_verify(argv: list[str]) -> int:
-    vap = argparse.ArgumentParser(
-        prog="awkit run --verify",
-        description="按模块名称或全量（--all）运行 .awkit/config.json 声明的业务验证项",
-    )
-    vap.add_argument("names", nargs="*", help="要运行的验证项名称（支持空格或逗号分隔，如 unit,sim；省略时列出全部可选项）")
-    vap.add_argument("--list", action="store_true", help="列出当前项目声明的业务验证项")
-    vap.add_argument("--all", dest="run_all", action="store_true", help="运行全部已声明的验证项")
-    vap.add_argument("--docker", dest="in_docker", action="store_true", help="在 Docker box 容器内转发执行验证命令")
-    vap.add_argument("--fail-fast", action="store_true", help="首个验证项失败后立即中止后续执行")
-    vap.add_argument("--dry-run", action="store_true", help="仅预演将执行的验证项与命令，不实际运行")
-    vap.add_argument("--json", action="store_true", help="以 JSON 格式输出验证列表或结果")
-    vap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
-    vargs = vap.parse_args(argv)
-    return verify.run_verify(
-        resolve_default_dest(vargs.dest),
-        names=vargs.names,
-        run_all=vargs.run_all,
-        list_only=vargs.list,
-        in_docker=vargs.in_docker,
-        fail_fast=vargs.fail_fast,
-        dry_run=vargs.dry_run,
-        as_json=vargs.json,
-    )
 
 
 def _parse_run_direct_args(
@@ -545,19 +518,13 @@ def _parse_run_direct_args(
 
 
 def _cmd_run(argv: list[str]) -> int:
-    head_before_sep = argv[: argv.index("--")] if "--" in argv else argv
-    if "--verify" in head_before_sep:
-        v_idx = argv.index("--verify")
-        return _cmd_run_verify(argv[:v_idx] + argv[v_idx + 1 :])
-
     ap = argparse.ArgumentParser(
         prog="awkit run",
-        description="运行活跃插件脚本工具，或经 --verify 按模块运行项目业务验证项",
+        description="运行活跃插件脚本工具（awkit run <plugin> <tool> -- [参数...]）",
     )
     ap.add_argument("plugin_id", nargs="?", help="插件 ID（如 report-cn / sci-compute；省略或传 --list 时列出可用插件工具）")
-    ap.add_argument("tool", nargs="?", help="工具脚本名（如 tex_to_docx / provenance，不含 .py 亦可）")
+    ap.add_argument("tool", nargs="?", help="工具脚本名（如 check / tex_to_docx / provenance，不含 .py 亦可）")
     ap.add_argument("--list", action="store_true", help="列出当前项目活跃插件声明的全部脚本工具")
-    ap.add_argument("--verify", action="store_true", help="切换为按模块业务验证模式（awkit run --verify <name> | --all | --list）")
     ap.add_argument("--json", action="store_true", help="配合 --list 以 JSON 格式输出插件工具清单")
     ap.add_argument("--dest", default=None, type=Path, help="目标项目根目录（默认自动向上定位 .awkit 项目根或当前目录）")
     if "--" in argv:
@@ -584,13 +551,12 @@ def _cmd_run(argv: list[str]) -> int:
 def _cmd_docker(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="awkit docker",
-        description="管理项目容器编排与宿主机共享基础镜像（init / build / list / show）",
+        description="管理项目容器编排与宿主机共享基础镜像（init / build / list）",
     )
     sub = ap.add_subparsers(dest="subcommand", metavar="<subcommand>")
     sub.add_parser("init", add_help=False, help="为现有项目按需生成 .docker/ 容器编排并同步已启用插件")
     sub.add_parser("build", add_help=False, help="在宿主机构建共享基础镜像（base / 插件镜像 / --all）")
     sub.add_parser("list", add_help=False, help="列出可构建的共享基础镜像及本机状态")
-    sub.add_parser("show", add_help=False, help="输出基础镜像的 Dockerfile 内容")
 
     if not argv:
         ap.print_help()
@@ -647,12 +613,6 @@ def _cmd_docker(argv: list[str]) -> int:
         lap.add_argument("--json", action="store_true", help="以 JSON 格式输出")
         largs = lap.parse_args(rest)
         return docker_images.cmd_list_images(dest=resolve_default_dest(largs.dest), as_json=largs.json)
-    if subcmd == "show":
-        sap = argparse.ArgumentParser(prog="awkit docker show", description="查看基础镜像 Dockerfile")
-        sap.add_argument("name", nargs="?", default=None, help="镜像名（默认按当前项目活跃插件自动推断，无插件镜像时为 base）")
-        sap.add_argument("--dest", default=None, type=Path, help="目标项目目录（默认自动向上定位 .awkit 项目根或当前目录）")
-        sargs = sap.parse_args(rest)
-        return docker_images.cmd_show_image(dest=resolve_default_dest(sargs.dest), name=sargs.name)
 
     ap.parse_args(argv)
     ap.print_help()
@@ -669,7 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
         "  3. 插件与容器/基础镜像管理：\n"
         "       awkit plugin list | awkit plugin add <id> | awkit plugin show <id>\n"
         "       awkit docker init | awkit docker list | awkit docker build --dest .\n"
-        "       awkit run <plugin_id> <tool> [args...] | awkit run --verify <name> | --all\n"
+        "       awkit run <plugin_id> <tool> [args...] | awkit check <name> | awkit check --all\n"
         "\n"
         "提示：各子命令均支持 --help。"
     )
@@ -682,11 +642,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-V", "--version", action="store_true", help="显示当前模板基线版本与提交号")
     sub = ap.add_subparsers(dest="command", metavar="<command>")
     sub.add_parser("init", add_help=False, help="派生新业务项目（默认纯本机模式；支持 --plugins / --docker / --archive-existing）")
-    sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（进展、聚焦、@HUMAN、任务、插件、Git、容器）")
-    sub.add_parser("check", add_help=False, help="运行工作区底线只读体检（密钥兜底、文档断链、冻结目录与插件同步漂移）")
+    sub.add_parser("brief", add_help=False, help="输出项目开工状态快照（[HUMAN] 重点、进展、聚焦、插件、Git、容器）")
+    sub.add_parser("check", add_help=False, help="运行工作区底线体检，或按名称 / --all 运行 checks 项目检查")
     sub.add_parser("plugin", add_help=False, help="插件管理（list / show / add / remove / sync / requirements）")
-    sub.add_parser("docker", add_help=False, help="项目容器编排与宿主机共享基础镜像管理（init / build / list / show）")
-    sub.add_parser("run", add_help=False, help="运行插件脚本工具或按模块业务验证（awkit run <plugin> <tool> | --list | --verify）")
+    sub.add_parser("docker", add_help=False, help="项目容器编排与宿主机共享基础镜像管理（init / build / list）")
+    sub.add_parser("run", add_help=False, help="运行插件脚本工具（awkit run <plugin> <tool> | --list）")
     return ap
 
 

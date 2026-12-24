@@ -25,11 +25,10 @@ description: "撰写、润色、转换、质检或视觉抽检中文技术报告
 
 | 工具名 | 职责 | 常用参数与说明 |
 |---|---|---|
-| `docx_template` | 生成可视化 Word 样式母版 | `-o/--out <路径>`（默认 `docs/templates/样式模板.docx`）、`--title`、`--org`、`--date`、`--overwrite`、`--json` |
+| `docx_template` | 生成或校验 Word 样式母版 | `-o/--out <路径>`（默认 `docs/templates/样式模板.docx`）、`--check <模板.docx>`、`--title`、`--org`、`--date`、`--overwrite`、`--json` |
 | `tex_to_docx` | LaTeX → Word（可选 PDF） | `--tex <main.tex>`（必填）、`-o/--out`、`--outdir`、`--name`、`--template <style.docx>`、`--bib <.bib>`、`--csl <.csl>`、`--with-pdf`、`--no-cn-heading`、`--no-toc`、`--no-polish`、`--polish-only <步骤>`、`--polish-skip <步骤>`、`--overwrite`、`--json` |
 | `docx_polish` | Word OOXML 分步精修 | `<input.docx>`、`-o/--out <路径>`（默认原地覆盖）、`--only <步骤>`、`--skip <步骤>`、`--list-steps`、`--no-audit`、`--json`；步骤含 `eq,eq_indent,bookmark,table,figure,page,math_space,bib_etal,zwsp,order` |
 | `check` | 文档红线、禁词与 OOXML 质检 | `--md`/`--tex`/`--docx`/`--pptx`、`--config <json>`、`--banned 词1,词2`、`--prose-style`、`--check-freshness`、`--forbid-dollar`、`--ai-terms-level warn\|error`、`--min-font-pt 10`、`--only`/`--skip`、`--json` |
-| `docx_ooxml` | 样式母版体检与底层原语 | 主要用于 `check-template <template.docx> [--json]`（也保留 `audit <docx> [--json]`；日常 `.docx` 质检统一走 `awkit run report-cn check -- --docx`） |
 | `latex_to_omml` | PPT 原生可编辑 OMML 公式 | 单条 `--latex "E=mc^2"` 或批量 `--input <eq.json> -o/--out <omml.json>`；可选 `--sizes 11,12`、`--color 1A1A1A`、`--cjk-font 微软雅黑` |
 | `render_preview` | 导出逐页 PNG 视觉抽检 | `<input.docx\|.pptx\|.pdf>`、`-o/--outdir <目录>`（默认 `.awkit/tmp/preview/<文件名>`）、`--dpi 150`、`--pages 1-3,8`、`--json` |
 
@@ -59,7 +58,7 @@ awkit run report-cn render_preview -- docs/out.docx --pages 1-3,10 --dpi 150
   }
   ```
 - **单文件覆写定制**：若需项目级微调词表或任意脚本（如 `checks/terms/general.json`、`docx_template.py`），运行 `awkit plugin show report-cn --list` 与 `awkit plugin show report-cn <rel_file>` 查看原文后，直接写入 `.awkit/plugins/report-cn/<rel_file>` 覆写。
-- **接入项目验证**：可在 `.awkit/config.json` 的 `verify` 中登记固化命令（如 `"report": "awkit run report-cn check -- --config docs/dev/report_check.json"`）。
+- **接入项目验证**：可在 `.awkit/config.json` 的 `checks` 中登记固化命令（如 `"report": "awkit run report-cn check -- --config docs/dev/report_check.json"`）。
 
 ## 5. 逐页视觉抽检与避坑提示
 - **禁止仅凭退出码 0 判通过**：交付前须用 `render_preview` 导出逐页 PNG（大文档可用 `--pages` 抽检改动页）核查断页、公式对齐、图表压字与中文字体渲染。

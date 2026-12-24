@@ -71,7 +71,7 @@ jobs:
                   ).stdout
               )
               builtin_ids = sorted(p["id"] for p in plist["builtin"])
-              assert builtin_ids == ["remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"], builtin_ids
+              assert builtin_ids == ["report-cn", "sci-compute", "vscode-devcontainer"], builtin_ids
 
               # Docker 模式 + 全部内置插件：验证 wheel 正确打包所有点文件与插件
               demo_docker = tmp_path / "demo_docker"
@@ -103,16 +103,16 @@ jobs:
               )
               img_names = {x["name"] for x in imgs["images"]}
               assert {"base", "report-cn"}.issubset(img_names), img_names
-              subprocess.run([str(awkit), "docker", "show", "base", "--dest", str(demo_docker)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "docker", "build", "--dest", str(demo_docker), "--dry-run"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "brief", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "check", "--list", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "run", "--list", "--dest", str(demo_docker), "--json"], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "show", "report-cn", "--dest", str(demo_docker)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "show", "report-cn", "--summary", "--dest", str(demo_docker)], cwd=tmp, check=True)
               subprocess.run([str(awkit), "plugin", "show", "report-cn", "checks/terms/general.json", "--dest", str(demo_docker)], cwd=tmp, check=True)
               assert (demo_docker / ".awkit" / "PLUGINS.md").is_file(), "missing generated .awkit/PLUGINS.md"
               subprocess.run([str(awkit), "run", "report-cn", "check", "--dest", str(demo_docker), "--", "--help"], cwd=tmp, check=True)
-              subprocess.run([str(awkit), "run", "report-cn", "docx_ooxml", "--dest", str(demo_docker), "--", "--help"], cwd=tmp, check=True)
+              subprocess.run([str(awkit), "run", "report-cn", "docx_template", "--dest", str(demo_docker), "--", "--help"], cwd=tmp, check=True)
 
               # 默认纯本机模式：验证 plugin requirements、子目录向上寻根，以及 awkit docker init 按需补装
               demo_host = tmp_path / "demo_host"

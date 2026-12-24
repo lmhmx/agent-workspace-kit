@@ -9,7 +9,6 @@ __all__ = [
     "plugin_schema",
     "plugin_sync",
     "wheel_builder",
-    "verify",
     "brief",
     "check",
     "plugins",

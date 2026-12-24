@@ -16,7 +16,7 @@
    - `awkit init` / `plugin add` / `plugin remove` / `plugin sync` 自动在 `.awkit/PLUGINS.md` 生成/更新只读能力索引（无启用插件时自动删除，顶部标明请勿手改），与 `awkit check` 漂移检测联动。
 4. **单文件定制覆写与显式参数输入**：
    - 通过 `awkit plugin show <id> --list` 与 `awkit plugin show <id> <rel_file>` 查看原文后，直接写入 `.awkit/plugins/<id>/<rel_file>` 即可进行单文件覆写（禁止放入 `plugin.json`，以防与内置插件 ID 冲突）。
-   - 核心 `.awkit/config.json` 仅保留 `plugins`（启用插件 ID 列表）与 `verify`（项目验证命令）；全部插件工具均通过 CLI 显式传参（多参数场景可显式传入 `--config <json>` 规则文件），零隐式环境变量参数透传；跨脚本统一使用 `-o / --out` 与 `--json`。
+   - 核心 `.awkit/config.json` 仅保留 `plugins`（启用插件 ID 列表）与 `checks`（项目验证命令）；全部插件工具均通过 CLI 显式传参（多参数场景可显式传入 `--config <json>` 规则文件），零隐式环境变量参数透传；跨脚本统一使用 `-o / --out` 与 `--json`。
 5. **宿主机纯标准库与跨平台**：所有在宿主机执行的插件脚本（`checks`、`tools`）必须仅依赖 Python 3.11+ 标准库，显式声明 UTF-8 / `utf-8-sig` 读写。
 
 ---

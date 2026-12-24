@@ -1,9 +1,9 @@
 {
   "plugins": [],
-  "verify": {
+  "checks": {
     "governance": {
       "cmd": "python -m unittest tests.test_governance",
-      "desc": "工作区治理检查、brief、check 与 verify 回归"
+      "desc": "工作区治理检查、brief、check 与回归"
     },
     "plugins": {
       "cmd": "python -m unittest tests.test_plugins",

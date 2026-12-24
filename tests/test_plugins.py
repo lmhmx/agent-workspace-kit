@@ -37,7 +37,7 @@ class PluginsTests(unittest.TestCase):
         builtin = kit_plugins.discover_builtin_plugins()
         self.assertEqual(
             sorted(builtin.keys()),
-            ["remote-docker", "report-cn", "sci-compute", "vscode-devcontainer"],
+            ["report-cn", "sci-compute", "vscode-devcontainer"],
         )
         self.assertEqual(ps.check_plugin_conflicts([(pid, pdir, pdata) for pid, (pdir, pdata) in builtin.items()]), [])
 
@@ -47,11 +47,14 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(errs, [], msg=f"{pid}: {errs}")
             self.assertEqual(data["id"], pid)
 
+        self.assertFalse(hasattr(kit_plugins, "discover_active_plugins"))
+        self.assertFalse(hasattr(kit_plugins, "sync_plugins"))
+
         # plugin list 按领域/容器辅助分组并展示能力标签，plugin --help 分组清晰
         plist_txt = _awkit(["plugin", "list"]).stdout
         self.assertIn("领域能力插件:", plist_txt)
         self.assertIn("容器与 IDE 辅助插件", plist_txt)
-        self.assertIn("7 工具", plist_txt)
+        self.assertIn("6 工具", plist_txt)
         self.assertIn("需Docker", plist_txt)
         self.assertNotIn("质检", plist_txt)
 
@@ -208,8 +211,9 @@ class PluginsTests(unittest.TestCase):
             show_json = json.loads(_awkit(["plugin", "show", "report-cn", "--json", "--dest", str(dest)]).stdout)
             self.assertTrue(show_json["ok"])
             self.assertEqual(show_json["id"], "report-cn")
-            self.assertEqual(len(show_json["tools"]), 7)
+            self.assertEqual(len(show_json["tools"]), 6)
             self.assertNotIn("checks", show_json)
+            self.assertNotIn("docx_ooxml", [t["name"] for t in show_json["tools"]])
 
             show_file = _awkit(["plugin", "show", "report-cn", "checks/terms/general.json", "--dest", str(dest)])
             self.assertEqual(show_file.returncode, 0)
@@ -274,27 +278,19 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(_awkit(["plugin", "sync", "--dest", str(dest)]).returncode, 0)
             self.assertTrue((dest / ".awkit" / "PLUGINS.md").is_file())
 
-    def test_remote_docker_and_vscode_devcontainer(self) -> None:
+    def test_vscode_devcontainer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp) / "remote_proj"
+            dest = Path(tmp) / "dc_proj"
             self.assertEqual(
-                _awkit(["init", "--dest", str(dest), "--name", "remote_proj", "--docker", "--plugins", "remote-docker,vscode-devcontainer"]).returncode,
+                _awkit(["init", "--dest", str(dest), "--name", "dc_proj", "--docker", "--plugins", "vscode-devcontainer"]).returncode,
                 0,
             )
-            env_p = dest / ".docker" / ".env"
-            env_p.write_text(
-                env_p.read_text(encoding="utf-8") + "\nDOCKER_TARGET=remote-ssh\nREMOTE_SSH_HOST=gpu-box\nREMOTE_PROJECT_DIR=/data/proj\n",
-                encoding="utf-8",
-            )
-            rd_res = _awkit(["run", "--dest", str(dest), "remote-docker", "remote_docker", "--", "status", "--dry-run"])
-            self.assertEqual(rd_res.returncode, 0, msg=rd_res.stdout + rd_res.stderr)
-            self.assertIn("gpu-box", rd_res.stdout)
-
             dc_res = _awkit(["run", "--dest", str(dest), "vscode-devcontainer", "setup_devcontainer", "--", "--dry-run"])
             self.assertEqual(dc_res.returncode, 0, msg=dc_res.stdout + dc_res.stderr)
 
     def test_plugin_requirements_override_list_and_broken_plugin_resilience(self) -> None:
         _ensure_scripts_on_path()
+        from awkit import plugin_schema as ps
         from awkit import plugins as kit_plugins
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -397,7 +393,7 @@ class PluginsTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            _, hijack_errs = kit_plugins.discover_active_plugins(dest)
+            _, hijack_errs = ps.discover_active_plugins(dest)
             self.assertIn("report-cn", hijack_errs)
             shutil.rmtree(hijack_dir)
 
@@ -546,9 +542,9 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(run_data["args"], ["--mode", "fast"])
 
             # 声明式 requires_docker 在纯本机模式 add 时触发容器编排提示
-            add_rd = _awkit(["plugin", "add", "remote-docker", "--dest", str(dest)])
-            self.assertEqual(add_rd.returncode, 0, msg=add_rd.stdout + add_rd.stderr)
-            self.assertIn("awkit docker init", add_rd.stdout)
+            add_dc = _awkit(["plugin", "add", "vscode-devcontainer", "--dest", str(dest)])
+            self.assertEqual(add_dc.returncode, 0, msg=add_dc.stdout + add_dc.stderr)
+            self.assertIn("awkit docker init", add_dc.stdout)
 
     def test_report_cn_single_file_override_and_sdk_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -698,7 +694,7 @@ class PluginsTests(unittest.TestCase):
                 "img-p2:1",
             )
 
-    def test_d060_remote_docker_and_plugin_json_envelopes(self) -> None:
+    def test_d060_plugin_json_envelopes(self) -> None:
         _ensure_scripts_on_path()
         from awkit import plugin_sdk
 
@@ -710,41 +706,22 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "d060_plug_proj", "--docker", "--plugins", "none"]).returncode, 0)
 
             # 1) plugin add / show / remove --json 成功与失败信封
-            add_ok = json.loads(_awkit(["plugin", "add", "remote-docker", "--dest", str(dest), "--json"]).stdout)
+            add_ok = json.loads(_awkit(["plugin", "add", "vscode-devcontainer", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(add_ok["ok"])
-            self.assertEqual(add_ok["id"], "remote-docker")
+            self.assertEqual(add_ok["id"], "vscode-devcontainer")
 
             add_bad = _awkit(["plugin", "add", "no-such-plugin", "--dest", str(dest), "--json"])
             self.assertEqual(add_bad.returncode, 1)
             self.assertFalse(json.loads(add_bad.stdout)["ok"])
 
-            show_ok = json.loads(_awkit(["plugin", "show", "remote-docker", "--dest", str(dest), "--json"]).stdout)
+            show_ok = json.loads(_awkit(["plugin", "show", "vscode-devcontainer", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(show_ok["ok"])
             show_bad = _awkit(["plugin", "show", "no-such-plugin", "--dest", str(dest), "--json"])
             self.assertEqual(show_bad.returncode, 1)
             self.assertFalse(json.loads(show_bad.stdout)["ok"])
 
-            rm_ok = json.loads(_awkit(["plugin", "remove", "remote-docker", "--dest", str(dest), "--json"]).stdout)
+            rm_ok = json.loads(_awkit(["plugin", "remove", "vscode-devcontainer", "--dest", str(dest), "--json"]).stdout)
             self.assertTrue(rm_ok["ok"])
-            self.assertEqual(_awkit(["plugin", "add", "remote-docker", "--dest", str(dest)]).returncode, 0)
-
-            # 2) remote_docker --dest / -o / --dry-run --json
-            (dest / ".docker" / ".env").write_text(
-                "DOCKER_TARGET=remote-ssh\nREMOTE_SSH_HOST=gpu-box\nREMOTE_PROJECT_DIR=/data/proj\n",
-                encoding="utf-8",
-            )
-            rd_st = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(dest), "--", "status", "--dest", str(dest), "--dry-run", "--json"])
-            self.assertEqual(rd_st.returncode, 0, msg=rd_st.stdout + rd_st.stderr)
-            st_j = json.loads(rd_st.stdout)
-            self.assertTrue(st_j["ok"])
-            self.assertTrue(st_j["dry_run"])
-            self.assertEqual(st_j["subcmd"], "status")
-
-            rd_fetch = _awkit(["run", "remote-docker", "remote_docker", "--dest", str(dest), "--", "fetch", "docs/fig.png", "-o", "preview/fig.png", "--dest", str(dest), "--dry-run", "--json"])
-            self.assertEqual(rd_fetch.returncode, 0, msg=rd_fetch.stdout + rd_fetch.stderr)
-            ft_j = json.loads(rd_fetch.stdout)
-            self.assertTrue(ft_j["ok"])
-            self.assertIn("preview", ft_j["local_dst"])
 
 
 if __name__ == "__main__":

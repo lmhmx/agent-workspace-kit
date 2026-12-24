@@ -481,39 +481,12 @@ def cmd_list_images(*, dest: Path, as_json: bool = False) -> int:
     return 1 if chain_err else 0
 
 
-def cmd_show_image(*, dest: Path, name: str | None = None) -> int:
-    dest_res = dest.resolve()
-    registry, scan_errs = collect_base_images_checked(dest_res if dest_res.is_dir() else None)
-    if scan_errs:
-        msgs = [f"{k}: {'; '.join(v)}" for k, v in sorted(scan_errs.items())]
-        print(f"[FAIL] 插件契约校验失败: {'; '.join(msgs)}", file=sys.stderr)
-        return 1
-    target = name.strip() if name and name.strip() else ""
-    if not target:
-        try:
-            req = required_images_for_project(dest_res, registry) if dest_res.is_dir() else [registry["base"]]
-        except ValueError as exc:
-            print(f"[FAIL] {exc}")
-            return 1
-        target = req[-1].name
-    if target not in registry:
-        print(f"[FAIL] 未知基础镜像 {target!r}（可用: {', '.join(sorted(registry))}）")
-        return 1
-    spec = registry[target]
-    print(f"# {spec.name} -> {spec.image} ({spec.dockerfile})")
-    print(spec.dockerfile.read_text(encoding="utf-8-sig"), end="")
-    return 0
-
-
 def inspect_docker_bootstrap(root: Path, kit_version: str | None = None) -> dict[str, Any]:
     """探测宿主机 Docker 与项目所需基础镜像状态，返回定制的一行启动指令。"""
     if not (root / COMPOSE_REL).is_file():
         return {"status": "disabled", "mode": "host", "missing_images": [], "recommended_command": ""}
     if is_in_container():
         return {"status": "in_container", "mode": "container", "missing_images": [], "recommended_command": ""}
-    docker_env = read_docker_env(root)
-    if (docker_env.get("DOCKER_TARGET") or "local").strip().lower() == "remote-ssh":
-        return {"status": "remote", "mode": "remote-ssh", "missing_images": [], "recommended_command": ""}
 
     registry, scan_errs = collect_base_images_checked(root)
     if scan_errs:
@@ -587,9 +560,6 @@ def format_bootstrap_guidance(
             f"[WARN] 当前运行在容器内，{COMPOSE_REL} 或容器依赖已更新；"
             f"请回到宿主机执行 `awkit plugin sync && docker compose -f {COMPOSE_REL} up -d --build`（或 Rebuild Container）使其生效。"
         )
-        return lines
-    if st == "remote":
-        lines.append("[DOCKER] 当前为 remote-ssh 模式，请在远程服务器原位构建并启动容器。")
         return lines
     if st == "invalid_image_chain":
         lines.append(f"[WARN] 基础镜像依赖链配置异常: {bootstrap.get('error', '')}")
