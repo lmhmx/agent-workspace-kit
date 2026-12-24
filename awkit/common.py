@@ -3,6 +3,7 @@
 """模板派生与升级共用的公共引擎（纯标准库，Level 1 最底层原语，禁止依赖同包其他模块）。"""
 from __future__ import annotations
 
+import getpass
 import importlib.metadata
 import json
 import os
@@ -80,6 +81,7 @@ DOCKER_ENV_TEMPLATE = (
     "#   COMPOSE_PROJECT_NAME 可选：覆写 Docker Compose 栈名（默认取 .docker/compose.yml 中的项目名）\n"
     "#   APT_MIRROR           可选：构建基础镜像时的 Debian APT 镜像源（置空则回退官方源）\n"
     "#   PIP_INDEX_URL        可选：容器构建时的 PyPI 镜像源（置空则回退官方源）\n"
+    "#   HOST_USER            可选：容器交互式 bash 提示符显示的用户名（默认自动探测当前宿主机用户名）\n"
     "\n"
     "# --- 人类配置区（取消注释并按本机需要填写；插件同步与容器重建严格保留） ---\n"
     "# COMPOSE_PROJECT_NAME=\n"
@@ -128,6 +130,30 @@ def detect_host_uid_gid(system: str | None = None) -> tuple[int, int]:
     return 0, 0
 
 
+def _sanitize_host_user(raw: str) -> str:
+    """清洗宿主机用户名，剥离 Windows 域前缀并限制为安全字符集，便于写入 .env 与 bash PS1。"""
+    cleaned = raw.strip()
+    if "\\" in cleaned:
+        cleaned = cleaned.rsplit("\\", 1)[-1]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "", cleaned)
+    return cleaned[:64]
+
+
+def detect_host_user(env: Mapping[str, str] | None = None) -> str:
+    """探测当前宿主机启动者用户名（用于容器交互式 bash 提示符显示）。"""
+    if env is not None:
+        raw = str(env.get("USER") or env.get("USERNAME") or env.get("LOGNAME") or "")
+        return _sanitize_host_user(raw)
+    raw = ""
+    try:
+        raw = getpass.getuser() or ""
+    except Exception:
+        raw = ""
+    if not raw:
+        raw = os.environ.get("USER") or os.environ.get("USERNAME") or ""
+    return _sanitize_host_user(raw)
+
+
 def parse_env_text(text: str) -> dict[str, str]:
     """解析 .env 文本中的键值对（兼容 UTF-8 BOM 并剥离成对外层引号）。"""
     result: dict[str, str] = {}
@@ -160,6 +186,7 @@ def render_docker_env_text(
     *,
     fonts_dir: str | None = None,
     uid_gid: tuple[int, int] | None = None,
+    host_user: str | None = None,
 ) -> str:
     """按就地更新策略生成 .docker/.env 文本，完整保留全部注释、空行、示例与用户自定义键。"""
     existing_keys = set(parse_env_text(existing_text or "").keys())
@@ -177,6 +204,13 @@ def render_docker_env_text(
             updates["HOST_UID"] = str(uid_gid[0])
         if uid_gid != (0, 0) or "HOST_GID" in existing_keys:
             updates["HOST_GID"] = str(uid_gid[1])
+
+    if host_user is not None:
+        cleaned_user = _sanitize_host_user(host_user)
+        if cleaned_user:
+            updates["HOST_USER"] = cleaned_user
+        else:
+            removals.add("HOST_USER")
 
     if existing_text is None:
         src_lines = DOCKER_ENV_TEMPLATE.splitlines()
@@ -226,6 +260,7 @@ def write_docker_env(
     root: Path,
     fonts_dir: str | None = None,
     uid_gid: tuple[int, int] | None = None,
+    host_user: str | None = None,
 ) -> Path:
     """创建或就地更新项目 .docker/.env（保留全部人类注释与自定义键，绝不因移除单个变量而删除文件）。"""
     env_path = root / DOCKER_ENV_REL
@@ -235,6 +270,7 @@ def write_docker_env(
         existing,
         fonts_dir=fonts_dir,
         uid_gid=uid_gid,
+        host_user=host_user,
     )
     if existing is None or existing.replace("\r\n", "\n") != rendered:
         env_path.write_text(rendered, encoding="utf-8", newline="\n")

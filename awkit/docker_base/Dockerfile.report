@@ -66,7 +66,7 @@ RUN if ! getent group 1000 >/dev/null 2>&1; then groupadd -g 1000 dev; fi && \
 
 # Enable colored interactive bash prompt, ls/grep aliases, and ignore Windows bind-mount filemode noise
 RUN git config --system core.filemode false && \
-    printf '\n# kit: colored interactive bash prompt & aliases (works when HOME=/tmp)\nif [ -n "${PS1:-}" ]; then\n  export TERM="${TERM:-xterm-256color}"\n  _kit_user="$(whoami 2>/dev/null || echo "uid$(id -u)")"\n  PS1=\047\\[\\033[01;32m\\]\047"${_kit_user}"\047@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ \047\n  unset _kit_user\n  alias ls="ls --color=auto"\n  alias ll="ls -alF --color=auto"\n  alias grep="grep --color=auto"\nfi\n' >> /etc/bash.bashrc
+    printf '\n# kit: colored interactive bash prompt & aliases (works when HOME=/tmp)\nif [ -n "${PS1:-}" ]; then\n  export TERM="${TERM:-xterm-256color}"\n  _kit_user="${HOST_USER:-$(whoami 2>/dev/null || echo "uid$(id -u)")}"\n  PS1=\047\\[\\033[01;32m\\]\047"${_kit_user}"\047@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ \047\n  unset _kit_user\n  alias ls="ls --color=auto"\n  alias ll="ls -alF --color=auto"\n  alias grep="grep --color=auto"\nfi\n' >> /etc/bash.bashrc
 
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/kit-entrypoint.sh"]

@@ -17,6 +17,7 @@ services:
     pids_limit: 2048
     environment:
       - HOME=/tmp
+      - HOST_USER=${HOST_USER:-}
     working_dir: /workspace
     command: ["sleep", "infinity"]
     volumes:

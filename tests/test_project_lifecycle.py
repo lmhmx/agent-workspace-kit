@@ -44,6 +44,9 @@ class ProjectLifecycleTests(unittest.TestCase):
             "",
         )
         self.assertEqual(kit_common.detect_host_uid_gid(system="Windows"), (0, 0))
+        self.assertEqual(kit_common.detect_host_user(env={"USER": "alice"}), "alice")
+        self.assertEqual(kit_common.detect_host_user(env={"USERNAME": r"CORP\Li Min!"}), "LiMin")
+        self.assertEqual(kit_common.detect_host_user(env={}), "")
         self.assertEqual(kit_common.COMPOSE_REL, ".docker/compose.yml")
         self.assertEqual(kit_common.DOCKER_ENV_REL, ".docker/.env")
 
@@ -56,12 +59,17 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(parsed["APT_MIRROR"], "example.org")
             self.assertEqual(parsed["HOST_FONTS_DIR"], "old")
 
-            kit_common.write_docker_env(root, fonts_dir="D:/Fonts", uid_gid=(1000, 1000))
+            kit_common.write_docker_env(root, fonts_dir="D:/Fonts", uid_gid=(1000, 1000), host_user="limin")
             env_data = kit_common.read_docker_env(root)
             self.assertEqual(env_data["APT_MIRROR"], "example.org")
             self.assertEqual(env_data["HOST_FONTS_DIR"], "D:/Fonts")
             self.assertEqual(env_data["HOST_UID"], "1000")
             self.assertEqual(env_data["HOST_GID"], "1000")
+            self.assertEqual(env_data["HOST_USER"], "limin")
+
+            # 未传 host_user 时保留已有值
+            kit_common.write_docker_env(root, fonts_dir="E:/Fonts")
+            self.assertEqual(kit_common.read_docker_env(root)["HOST_USER"], "limin")
             self.assertIsNotNone(ps.PLUGIN_ID_RE)
 
     def test_create_project_base_only_and_docker_opt_in_e2e(self) -> None:
@@ -121,7 +129,17 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertTrue((late_dest / ".devcontainer" / "devcontainer.json").is_file())
             compose_txt = (late_dest / ".docker" / "compose.yml").read_text(encoding="utf-8")
             self.assertIn("name: ${COMPOSE_PROJECT_NAME:-late_docker_proj}", compose_txt)
+            self.assertIn("HOST_USER=${HOST_USER:-}", compose_txt)
             self.assertIn(f"BASE_IMAGE: common-ai-report:{series}", compose_txt)
+            _ensure_scripts_on_path()
+            from awkit import common as kit_common
+
+            detected_user = kit_common.detect_host_user()
+            if detected_user:
+                self.assertEqual(kit_common.read_docker_env(late_dest).get("HOST_USER"), detected_user)
+            for df_name in ("Dockerfile.base", "Dockerfile.report"):
+                df_txt = (kit_common.DOCKER_BASE_DIR / df_name).read_text(encoding="utf-8")
+                self.assertIn("${HOST_USER:-$(whoami", df_txt)
             self.assertIn("numpy", (late_dest / ".docker" / "requirements.txt").read_text(encoding="utf-8"))
             for fp in (late_dest / ".docker").rglob("*"):
                 if fp.is_file():

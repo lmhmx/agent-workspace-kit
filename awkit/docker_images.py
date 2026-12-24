@@ -21,6 +21,7 @@ from .common import (
     NAME_RE,
     detect_host_fonts_dir,
     detect_host_uid_gid,
+    detect_host_user,
     is_in_container,
     read_docker_env,
     write_devcontainer_file,
@@ -397,12 +398,15 @@ def init_project_docker(
     if leftovers:
         raise RuntimeError(f"容器模板存在未替换占位符: {leftovers}")
 
+    existing_env = read_docker_env(dest_res)
     uid_gid = detect_host_uid_gid()
     fonts_dir = detect_host_fonts_dir()
+    host_user = (detect_host_user() or None) if "HOST_USER" not in existing_env else None
     write_docker_env(
         dest_res,
         fonts_dir=fonts_dir or None,
         uid_gid=uid_gid if uid_gid != (0, 0) else None,
+        host_user=host_user,
     )
 
     dc_path = write_devcontainer_file(dest_res, title or name) if devcontainer else None

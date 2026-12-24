@@ -25,6 +25,7 @@ from .common import (
     PLUGINS_DOC_REL,
     detect_host_fonts_dir,
     detect_host_uid_gid,
+    detect_host_user,
     is_in_container,
     parse_base_image,
     parse_env_text,
@@ -597,10 +598,17 @@ def sync_plugins(
                 int(cur_gid) if (cur_gid and cur_gid.isdigit()) else uid_gid[1],
             )
 
+        host_user_arg: str | None = None
+        if "HOST_USER" not in existing_env:
+            detected_user = detect_host_user()
+            if detected_user:
+                host_user_arg = detected_user
+
         write_docker_env(
             root,
             fonts_dir=fonts_arg,
             uid_gid=uid_gid_arg,
+            host_user=host_user_arg,
         )
         new_env_txt = env_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if env_path.is_file() else None
         docker_env_updated = old_env_txt != new_env_txt
