@@ -265,7 +265,7 @@ class ProjectLifecycleTests(unittest.TestCase):
             self.assertEqual(r3.returncode, 0, msg=r3.stdout + r3.stderr)
             self.assertEqual(json.loads(r3.stdout)[0]["status"], "untracked")
 
-            # 3) 直接写入单文件覆写对 checks/ 与 requirements.txt 均生效
+            # 2) 直接写入单文件覆写对 checks/ 与 requirements.txt 均生效
             ov_chk = proj / ".awkit" / "plugins" / "report-cn" / "checks" / "check_markdown.py"
             ov_chk.parent.mkdir(parents=True, exist_ok=True)
             ov_chk.write_text(

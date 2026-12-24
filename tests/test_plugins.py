@@ -273,11 +273,7 @@ class PluginsTests(unittest.TestCase):
             dc_res = _awkit(["run", "--dest", str(dest), "vscode-devcontainer", "setup_devcontainer", "--", "--dry-run"])
             self.assertEqual(dc_res.returncode, 0, msg=dc_res.stdout + dc_res.stderr)
 
-    def test_plugin_requirements_override_list_and_broken_plugin_resilience(self) -> None:
-        _ensure_scripts_on_path()
-        from awkit import plugin_schema as ps
-        from awkit import plugins as kit_plugins
-
+    def test_plugin_requirements_export_and_override_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "d041_plug_proj"
             init_res = _awkit(
@@ -336,7 +332,15 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(rm_force.returncode, 0, msg=rm_force.stdout + rm_force.stderr)
             self.assertFalse(ov_req.exists())
 
-            # 4) 损坏插件 / 目录名与 id 不一致 / 抢注未启用内置插件 ID 时，plugin list 不崩溃
+    def test_broken_local_plugin_resilience_and_target_python_resolution(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import plugin_schema as ps
+        from awkit import plugins as kit_plugins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "broken_plug_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
+
             mismatch_dir = dest / ".awkit" / "plugins" / "wrong-folder"
             mismatch_dir.mkdir(parents=True, exist_ok=True)
             (mismatch_dir / "SKILL.md").write_text("---\nname: real-id\ndescription: x\n---\n", encoding="utf-8")
@@ -376,7 +380,6 @@ class PluginsTests(unittest.TestCase):
             self.assertIn("report-cn", hijack_errs)
             shutil.rmtree(hijack_dir)
 
-            # 5) resolve_target_python 优先识别 $VIRTUAL_ENV 与 <dest>/.venv
             fake_venv = dest / ".venv" / ("Scripts" if os.name == "nt" else "bin")
             fake_venv.mkdir(parents=True, exist_ok=True)
             fake_py = fake_venv / ("python.exe" if os.name == "nt" else "python")
@@ -576,20 +579,11 @@ class PluginsTests(unittest.TestCase):
             self.assertEqual(p_res.returncode, 0, msg=p_res.stdout + p_res.stderr)
             self.assertEqual(json.loads(p_res.stdout)[0]["status"], "untracked")
 
-    def test_d066_override_chain_catalog_matching_and_delta_apt(self) -> None:
-        _ensure_scripts_on_path()
-        from awkit import plugin_schema as ps
-        from awkit import plugin_sync as psync
-
+    def test_run_single_file_override_bidirectional_imports(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            tdir = Path(tmp)
-            dest = tdir / "d066_plug_proj"
-            self.assertEqual(
-                _awkit(["init", "--dest", str(dest), "--name", "d066_plug_proj", "--docker", "--plugins", "report-cn"]).returncode,
-                0,
-            )
+            dest = Path(tmp) / "ov_chain_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "ov_chain_proj", "--plugins", "report-cn"]).returncode, 0)
 
-            # 1) awkit run 单文件覆写双向验证：
             # 1a) 仅覆写主脚本 scripts/docx_template.py，仍能导入内置 docx_ooxml
             ov_scripts = dest / ".awkit" / "plugins" / "report-cn" / "scripts"
             ov_scripts.mkdir(parents=True, exist_ok=True)
@@ -612,10 +606,21 @@ class PluginsTests(unittest.TestCase):
             r_helper_ov = _awkit(["run", "report-cn", "docx_template", "--dest", str(dest), "--", "-o", str(tpl_out2)])
             self.assertEqual(r_helper_ov.returncode, 0, msg=r_helper_ov.stdout + r_helper_ov.stderr)
             self.assertIn("OVERRIDE_DOCX_OOXML_ACTIVE", r_helper_ov.stdout)
-            shutil.rmtree(dest / ".awkit" / "plugins" / "report-cn")
 
-            # 2) 本地插件新增增量 apt 包（ffmpeg）与 report-cn 组合时：
-            #    自动匹配 common-ai-report:1 且 .docker/apt-packages.txt 仅写入差量 ffmpeg
+    def test_catalog_apt_matching_delta_sync_and_duplicate_tool_names(self) -> None:
+        _ensure_scripts_on_path()
+        from awkit import plugin_schema as ps
+        from awkit import plugin_sync as psync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            dest = tdir / "catalog_sync_proj"
+            self.assertEqual(
+                _awkit(["init", "--dest", str(dest), "--name", "catalog_sync_proj", "--docker", "--plugins", "report-cn"]).returncode,
+                0,
+            )
+
+            # 1) 本地插件新增增量 apt 包（ffmpeg）与 report-cn 组合时，自动匹配 report 并仅写入差量 ffmpeg
             media_dir = dest / ".awkit" / "plugins" / "media-kit"
             media_dir.mkdir(parents=True, exist_ok=True)
             (media_dir / "SKILL.md").write_text("---\nname: media-kit\ndescription: x\n---\n", encoding="utf-8")
@@ -646,9 +651,8 @@ class PluginsTests(unittest.TestCase):
             apt_txt = (dest / ".docker" / "apt-packages.txt").read_text(encoding="utf-8")
             self.assertIn("ffmpeg", apt_txt)
             self.assertNotIn("pandoc", apt_txt)
-            shutil.rmtree(media_dir)
 
-            # 3) 同插件重复工具名校验失败
+            # 2) 同插件重复工具名校验失败
             dup_tool_dir = tdir / "dup-tool-plug"
             (dup_tool_dir / "scripts").mkdir(parents=True, exist_ok=True)
             (dup_tool_dir / "alt").mkdir(parents=True, exist_ok=True)
@@ -676,12 +680,12 @@ class PluginsTests(unittest.TestCase):
             _, dup_errs = ps.validate_plugin_dir(dup_tool_dir)
             self.assertTrue(any("重复的工具名" in e for e in dup_errs), msg=dup_errs)
 
-            # 4) catalog 无 apt 需求自动匹配 base 镜像
+            # 3) catalog 无 apt 需求自动匹配 base 镜像
             spec_base, delta_base = psync.match_docker_base_image(set())
             self.assertEqual(spec_base.name, "base")
             self.assertEqual(delta_base, [])
 
-    def test_d060_plugin_json_envelopes(self) -> None:
+    def test_plugin_cli_json_envelopes(self) -> None:
         _ensure_scripts_on_path()
         from awkit import plugin_sdk
 

@@ -28,8 +28,18 @@ from _helpers import (
 )
 
 
+def _init_report_project(tmp_dir: Path, name: str, *, docker: bool = False, plugins: str = "report-cn") -> Path:
+    dest = tmp_dir / name
+    cmd = ["init", "--dest", str(dest), "--name", name, "--plugins", plugins]
+    if docker:
+        cmd.append("--docker")
+    res = _awkit(cmd)
+    assert res.returncode == 0, res.stdout + res.stderr
+    return dest
+
+
 class ReportCnTests(unittest.TestCase):
-    def test_create_project_with_report_cn_plugin_e2e(self) -> None:
+    def test_report_cn_init_layout_and_markdown_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "doc_proj"
             res = _awkit(
@@ -54,8 +64,7 @@ class ReportCnTests(unittest.TestCase):
                 txt = fp.read_text(encoding="utf-8", errors="ignore")
                 self.assertFalse(PLACEHOLDER_RE.search(txt), f"存在未替换占位符或插槽: {fp}")
 
-            tpl_ver, series = _tpl_version_and_series()
-            # 干净的 4 文件项目根目录 + 底座 Dockerfile 通过 ARG BASE_IMAGE 动态继承 + .docker/compose.yml 自动切换 box 底座镜像与字体卷
+            _, series = _tpl_version_and_series()
             root_files = {p.name for p in dest.iterdir() if p.is_file()}
             self.assertEqual(root_files, {".gitattributes", ".gitignore", "AGENTS.md", "README.md"}, f"派生项目根目录存在多余文件: {root_files}")
             self.assertFalse((dest / "compose.yml").exists())
@@ -90,14 +99,12 @@ class ReportCnTests(unittest.TestCase):
                 self.assertTrue((plug_root / rel).is_file(), f"缺少 report-cn 插件文件: {rel}")
 
             self.assertFalse((plug_root / "specs").exists(), "单文件 specs/ 目录应已拍平移除")
-            # general.json 已清洗历史/学科特定词，保留通用 AI 套话词
             gen_terms_data = json.loads((plug_root / "checks" / "terms" / "general.json").read_text(encoding="utf-8"))
             all_gen_terms = {t for grp in gen_terms_data.get("categories", {}).values() for t in grp}
             for removed_t in ("容错接管", "全局探索", "均权", "重归一", "内在取舍", "相对消长", "工程可行路径", "补充试验", "早期针对", "原最优解", "联合实测"):
                 self.assertNotIn(removed_t, all_gen_terms)
             for kept_t in ("筑底", "赋能", "高度吻合", "本研究"):
                 self.assertIn(kept_t, all_gen_terms)
-            # 零侵入验证：AGENTS.md 不注入插件内容，由 awkit run --list 动态汇总
             dest_agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn("# Part A", dest_agents)
             self.assertIn("# Part B", dest_agents)
@@ -110,11 +117,9 @@ class ReportCnTests(unittest.TestCase):
             self.assertNotIn("docx_ooxml", tools_txt)
 
             self.assertEqual(_awkit(["check", "--dest", str(dest)]).returncode, 0)
-            # 无参数调用 check 明确报错
             self.assertEqual(_awkit(["run", "report-cn", "check", "--dest", str(dest)]).returncode, 1)
 
             rc_cfg_path = dest / "docs" / "dev" / "report_check.json"
-            # 1. Markdown：频次阈值 + 白名单 + 硬禁词 + 上下文片段输出 + 学科词不误报
             rc_cfg: dict = {"banned_terms": ["自定义禁词XYZ"], "allowed_terms": ["高度吻合"]}
             rc_cfg_path.write_text(json.dumps(rc_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -142,7 +147,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("【自定义禁词XYZ】", hard_md_res.stdout)
             self.assertIn("代码式科学计数法", hard_md_res.stdout)
 
-            # CLI --banned 与 --ai-terms-level 覆盖
             cli_ban_res = _awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--banned", "自定义禁词XYZ", "--md", str(hard_md)])
             self.assertEqual(cli_ban_res.returncode, 1)
             self.assertIn("【自定义禁词XYZ】", cli_ban_res.stdout)
@@ -151,7 +155,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(err_md_res.returncode, 1)
             self.assertIn("【筑底】", err_md_res.stdout)
 
-            # 顶层禁止 files 键
             bad_cfg_path = dest / ".awkit" / "tmp" / "bad_rc.json"
             bad_cfg_path.parent.mkdir(parents=True, exist_ok=True)
             bad_cfg_path.write_text(json.dumps({"files": ["docs/ok.md"]}), encoding="utf-8")
@@ -159,7 +162,12 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(bad_cfg_res.returncode, 1)
             self.assertIn("禁止在顶层设置 'files'", json.loads(bad_cfg_res.stdout)["error"])
 
-            # 2. 多文件 LaTeX (\input) 跨章引用 + 英文引号不误报 + 中文语境引号/子文件/缺图校验
+    def test_report_cn_tex_multi_file_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = _init_report_project(Path(tmp), "tex_proj")
+            rc_cfg_path = dest / "docs" / "dev" / "report_check.json"
+            rc_cfg_path.write_text(json.dumps({"banned_terms": ["自定义禁词XYZ"], "allowed_terms": ["高度吻合"]}, ensure_ascii=False), encoding="utf-8")
+
             tex_dir = dest / "docs" / "tex_ok"
             (tex_dir / "figs").mkdir(parents=True)
             (tex_dir / "figs" / "demo.png").write_bytes(b"png")
@@ -178,7 +186,7 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(strict_tex_res.returncode, 1)
             self.assertIn("裸美元符", strict_tex_res.stdout)
 
-            self.assertIn("UserInstallation", (plug_root / "scripts" / "render_preview.py").read_text(encoding="utf-8"))
+            self.assertIn("UserInstallation", (PLUGINS_DIR / "report-cn" / "scripts" / "render_preview.py").read_text(encoding="utf-8"))
 
             bad_tex_dir = dest / "docs" / "tex_bad"
             bad_tex_dir.mkdir(parents=True)
@@ -196,7 +204,13 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("错位双单引号", bad_tex_res.stdout)
             self.assertIn("缺失插图文件", bad_tex_res.stdout)
 
-            # 3. DOCX 正负向（含表格单元格禁词扫描 + 分节横向版心宽图不误报）
+    def test_report_cn_docx_template_and_pptx_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = _init_report_project(Path(tmp), "office_proj")
+            plug_root = PLUGINS_DIR / "report-cn"
+            rc_cfg_path = dest / "docs" / "dev" / "report_check.json"
+            rc_cfg_path.write_text(json.dumps({"banned_terms": ["自定义禁词XYZ"], "allowed_terms": ["高度吻合"]}, ensure_ascii=False), encoding="utf-8")
+
             ok_docx = dest / "deliverables" / "ok.docx"
             _build_docx(
                 ok_docx,
@@ -222,7 +236,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("【自定义禁词XYZ】", bad_docx_res.stdout)
             self.assertIn("T0R1C1", bad_docx_res.stdout)
 
-            # 3b. 一键生成可视化 Word 样式模板并通过 docx_template --check / docx_ooxml / report-cn check 三重校验
             tpl_script = plug_root / "scripts" / "docx_template.py"
             ooxml_script = plug_root / "scripts" / "docx_ooxml.py"
             tpl_docx = dest / "docs" / "templates" / "样式模板.docx"
@@ -241,7 +254,6 @@ class ReportCnTests(unittest.TestCase):
             tpl_chk = _awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--docx", str(tpl_docx)])
             self.assertEqual(tpl_chk.returncode, 0, msg=tpl_chk.stdout + tpl_chk.stderr)
 
-            # 4. PPTX 正负向（10.5pt 五号字与非整数字号零告警，<10pt 告警）
             ok_pptx = dest / "deliverables" / "ok.pptx"
             ok_slide = (
                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -279,20 +291,14 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("缺失内嵌媒体文件", bad_pptx_res.stdout)
             self.assertIn("小于 10pt", bad_pptx_res.stdout)
 
-    def test_tex_to_docx_polish_ooxml_and_omml_helpers(self) -> None:
+    def test_docx_polish_ooxml_audit_and_idempotency(self) -> None:
         scripts_dir = PLUGINS_DIR / "report-cn" / "scripts"
         ooxml_path = scripts_dir / "docx_ooxml.py"
         polish_path = scripts_dir / "docx_polish.py"
-        t2d_path = scripts_dir / "tex_to_docx.py"
-        omml_path = scripts_dir / "latex_to_omml.py"
-
         if str(scripts_dir) not in sys.path:
             sys.path.insert(0, str(scripts_dir))
-
         ooxml = _load_module("docx_ooxml", ooxml_path)
         polish = _load_module("docx_polish", polish_path)
-        t2d = _load_module("tex_to_docx", t2d_path)
-        omml = _load_module("latex_to_omml", omml_path)
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -351,8 +357,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(_run([sys.executable, str(ooxml_path), "audit", str(raw_docx)]).returncode, 1)
             self.assertEqual(_run([sys.executable, str(polish_path), str(raw_docx), "-o", str(cli_out)]).returncode, 0)
             self.assertEqual(_run([sys.executable, str(ooxml_path), "audit", str(cli_out)]).returncode, 0)
-            self.assertEqual(_run([sys.executable, str(t2d_path), "--help"]).returncode, 0)
-            self.assertEqual(_run([sys.executable, str(omml_path), "--help"]).returncode, 0)
 
             custom_raw = tmp_dir / "custom_w.docx"
             custom_out = tmp_dir / "custom_w_out.docx"
@@ -412,11 +416,20 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(rels2.count("footer_cover.xml"), 1)
             self.assertEqual(ooxml.audit_ooxml(idem_out2), [])
 
-            proj_root = tmp_dir / "proj_root"
-            self.assertEqual(
-                _awkit(["init", "--dest", str(proj_root), "--name", "proj_root", "--plugins", "report-cn"]).returncode,
-                0,
-            )
+    def test_tex_to_docx_root_resolution_and_omml_arpr(self) -> None:
+        scripts_dir = PLUGINS_DIR / "report-cn" / "scripts"
+        t2d_path = scripts_dir / "tex_to_docx.py"
+        omml_path = scripts_dir / "latex_to_omml.py"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        t2d = _load_module("tex_to_docx", t2d_path)
+        omml = _load_module("latex_to_omml", omml_path)
+
+        self.assertEqual(_run([sys.executable, str(t2d_path), "--help"]).returncode, 0)
+        self.assertEqual(_run([sys.executable, str(omml_path), "--help"]).returncode, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj_root = _init_report_project(Path(tmp), "proj_root")
             deep_tex = proj_root / "docs" / "sub" / "a" / "main.tex"
             deep_tex.parent.mkdir(parents=True)
             deep_tex.write_text("\\section{测试}\n", encoding="utf-8")
@@ -432,29 +445,15 @@ class ReportCnTests(unittest.TestCase):
         self.assertIn('sz="1200"', ap_xml)
         self.assertNotIn("w:", ap_xml)
 
-    def test_report_cn_ooxml_omml_tex_pptx_fixes(self) -> None:
+    def test_docx_polish_preserves_ignorable_namespaces_and_three_line_table(self) -> None:
+        plug_root = PLUGINS_DIR / "report-cn"
+        ooxml = _load_module("docx_ooxml_fix", plug_root / "scripts" / "docx_ooxml.py")
+        polish = _load_module("docx_polish_fix", plug_root / "scripts" / "docx_polish.py")
+        omml = _load_module("omml_fix", plug_root / "scripts" / "latex_to_omml.py")
+
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            dest = tmp_dir / "rep_fix"
-            self.assertEqual(
-                _awkit(["init", "--dest", str(dest), "--name", "rep_fix", "--plugins", "report-cn"]).returncode,
-                0,
-            )
-            plug_root = PLUGINS_DIR / "report-cn"
-
-            ooxml = _load_module("docx_ooxml_fix", plug_root / "scripts" / "docx_ooxml.py")
-            polish = _load_module("docx_polish_fix", plug_root / "scripts" / "docx_polish.py")
-            omml = _load_module("omml_fix", plug_root / "scripts" / "latex_to_omml.py")
-
-            tex_p = dest / "docs" / "comment_ok.tex"
-            tex_p.write_text(
-                "\\section{概述}\n正文百分比 10\\% 正常。 % 行尾注释里的 $x$ 与 1.5e-4 以及 筑底筑底筑底 不应误报\n",
-                encoding="utf-8",
-            )
-            tex_res = _awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--tex", str(tex_p), "--json"])
-            self.assertEqual(tex_res.returncode, 0, msg=tex_res.stdout)
-            self.assertEqual(json.loads(tex_res.stdout)["warnings"], [])
-
+            dest = _init_report_project(tmp_dir, "rep_fix")
             raw_docx = tmp_dir / "rep_raw.docx"
             out_docx = tmp_dir / "rep_out.docx"
             ct = (
@@ -523,6 +522,20 @@ class ReportCnTests(unittest.TestCase):
                 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
                 f"{ap_xml}</p:sld>"
             )
+
+    def test_tex_comments_sci_notation_and_pptx_underscore_checks(self) -> None:
+        plug_root = PLUGINS_DIR / "report-cn"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = _init_report_project(Path(tmp), "rep_checks_fix")
+
+            tex_p = dest / "docs" / "comment_ok.tex"
+            tex_p.write_text(
+                "\\section{概述}\n正文百分比 10\\% 正常。 % 行尾注释里的 $x$ 与 1.5e-4 以及 筑底筑底筑底 不应误报\n",
+                encoding="utf-8",
+            )
+            tex_res = _awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--tex", str(tex_p), "--json"])
+            self.assertEqual(tex_res.returncode, 0, msg=tex_res.stdout)
+            self.assertEqual(json.loads(tex_res.stdout)["warnings"], [])
 
             tex_dir = dest / "docs" / "tex_ok2"
             (tex_dir / "chapters").mkdir(parents=True)
@@ -620,32 +633,18 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(tex_lint_data["ok"])
             self.assertTrue(any("图=1, 表=1, 标签=1, 引用=1" in ln for ln in tex_lint_data["logs"]), msg=tex_lint_data["logs"])
 
-    def test_report_cn_scripts_ooxml_polish_template_and_omml_regressions(self) -> None:
+    def test_docx_polish_and_ooxml_regressions(self) -> None:
         scripts_dir = PLUGINS_DIR / "report-cn" / "scripts"
         if str(scripts_dir) not in sys.path:
             sys.path.insert(0, str(scripts_dir))
-
         ooxml = _load_module("docx_ooxml_reg", scripts_dir / "docx_ooxml.py")
         polish = _load_module("docx_polish_reg", scripts_dir / "docx_polish.py")
-        t2d = _load_module("tex_to_docx_reg", scripts_dir / "tex_to_docx.py")
-        rp = _load_module("render_preview_reg", scripts_dir / "render_preview.py")
-        dt = _load_module("docx_template_reg", scripts_dir / "docx_template.py")
-        omml = _load_module("latex_to_omml_reg", scripts_dir / "latex_to_omml.py")
 
         W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
         A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
-        M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-
-            # 1) docx_polish.py + docx_ooxml.py 综合回归：
-            #    - OMML <m:r><m:rPr>...<w:rPr>...</m:r> 与 DrawingML <a:rPr><a:cs/><a:rtl/></a:rPr> 不误报且不被 finalize_docx 重排破坏
-            #    - 自闭合 <Relationships .../> 与 <Types .../>
-            #    - 非 SDT TOCHeading + TOC1/TOC2 分节符落点（置于目录项之后、正文标题之前，且 TOCHeading 自身带 pageBreakBefore）
-            #    - 合并单元格 gridSpan 表列数计算与 tblGrid 顺序
-            #    - 表格单元格内 <m:oMathPara> 不计入正文公式编号
-            #    - 跨 <w:t> run 的 "等" + "." -> "et al."（不产生 "et al.."）
             raw_docx = tmp_dir / "polish_reg_raw.docx"
             out_docx = tmp_dir / "polish_reg_out.docx"
             content_types = (
@@ -721,10 +720,8 @@ class ReportCnTests(unittest.TestCase):
                 out_rels = ET.fromstring(zout.read("word/_rels/document.xml.rels"))
                 out_doc_txt = zout.read("word/document.xml").decode("utf-8")
 
-            # 自闭合 <Relationships .../> 被正确展开并注册 3 个页脚关系
             rel_targets = {el.attrib.get("Target") for el in out_rels}
             self.assertTrue({"footer_cover.xml", "footer_toc.xml", "footer_body.xml"}.issubset(rel_targets), msg=rel_targets)
-            # 自闭合 <Types .../> 同样支持 _add_footer
             sc_data = {
                 "word/_rels/document.xml.rels": self_closing_rels.encode("utf-8"),
                 "[Content_Types].xml": b'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
@@ -734,13 +731,11 @@ class ReportCnTests(unittest.TestCase):
             ET.fromstring(sc_data["[Content_Types].xml"])
             self.assertIn(b"/word/footer_sc.xml", sc_data["[Content_Types].xml"])
 
-            # DrawingML <a:rPr><a:cs/><a:rtl/></a:rPr> 顺序完整保留不被损坏
             arpr = out_doc.find(f".//{A}rPr")
             self.assertIsNotNone(arpr)
             assert arpr is not None
             self.assertEqual([ch.tag for ch in arpr], [f"{A}cs", f"{A}rtl"])
 
-            # 非 SDT 目录分节符落点在 TOC2 之后、Heading1 之前，且 TOCHeading 自身带 pageBreakBefore
             body = out_doc.find(f"{W}body")
             assert body is not None
             body_kids = list(body)
@@ -756,7 +751,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertLess(toc_sect_idx, idx_h1)
             self.assertIsNotNone(body_kids[idx_toc_h].find(f"{W}pPr/{W}pageBreakBefore"))
 
-            # gridSpan 合并表格补齐 4 列 tblGrid 且紧随 tblPr
             tbl = out_doc.find(f".//{W}tbl")
             assert tbl is not None
             tbl_kids = [ch.tag for ch in tbl]
@@ -764,18 +758,26 @@ class ReportCnTests(unittest.TestCase):
             grid = tbl.find(f"{W}tblGrid")
             assert grid is not None
             self.assertEqual(len(grid.findall(f"{W}gridCol")), 4)
-            # 表格内公式未编号，正文公式编号为 (1.1.1)
             self.assertNotIn("(1.1.1)", "".join(t.text or "" for t in tbl.iter(f"{W}t")))
             self.assertIn("(1.1.1)", out_doc_txt)
             self.assertNotIn("(1.1.2)", out_doc_txt)
 
-            # 跨 run "等" + "." -> "et al."（无双点 "et al.."）
             bib_p = next(p for p in body.findall(f"{W}p") if polish._pstyle(p) == "Bibliography")
             bib_txt = "".join(t.text or "" for t in bib_p.iter(f"{W}t"))
             self.assertEqual(bib_txt, "SMITH J, DOE A, et al. Deep Learning")
             self.assertNotIn("et al..", out_doc_txt)
 
-            # 2) docx_template.py 样式值与嵌套 docs/AGENTS.md 不劫持 _resolve_project_root + LUA_FILTER 检查
+    def test_docx_template_styles_and_lua_filter_regressions(self) -> None:
+        scripts_dir = PLUGINS_DIR / "report-cn" / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        t2d = _load_module("tex_to_docx_reg", scripts_dir / "tex_to_docx.py")
+        rp = _load_module("render_preview_reg", scripts_dir / "render_preview.py")
+        dt = _load_module("docx_template_reg", scripts_dir / "docx_template.py")
+        W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
             tpl_out = tmp_dir / "tpl_reg.docx"
             self.assertEqual(_run([sys.executable, str(scripts_dir / "docx_template.py"), "--out", str(tpl_out)]).returncode, 0)
             with zipfile.ZipFile(tpl_out) as ztpl:
@@ -813,64 +815,64 @@ class ReportCnTests(unittest.TestCase):
             ):
                 self.assertIn(lua_tok, t2d.LUA_FILTER)
 
-            # 3) latex_to_omml.py：% 注释与空行剥离、$$ 独立成行、--color "#1A1A1A" 归一、多 <m:oMath> 保留
-            self.assertEqual(
-                omml._sanitize_latex_math("a + b % inline comment\n\n  c \\% d % trailing\n  \n"),
-                "a + b\nc \\% d",
+    def test_latex_to_omml_sanitize_color_and_multi_omath(self) -> None:
+        scripts_dir = PLUGINS_DIR / "report-cn" / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        omml = _load_module("latex_to_omml_reg", scripts_dir / "latex_to_omml.py")
+        M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+        self.assertEqual(
+            omml._sanitize_latex_math("a + b % inline comment\n\n  c \\% d % trailing\n  \n"),
+            "a + b\nc \\% d",
+        )
+        self.assertEqual(omml._normalize_hex_color("#1a1a1a"), "1A1A1A")
+        with self.assertRaises(ValueError):
+            omml._normalize_hex_color("#GGGGGG")
+        bad_col_cli = _run([sys.executable, str(scripts_dir / "latex_to_omml.py"), "--latex", "x", "--color", "#BAD"])
+        self.assertEqual(bad_col_cli.returncode, 1)
+
+        captured_md: list[str] = []
+
+        def _fake_pandoc(cmd, **_kwargs):
+            md_in = Path(cmd[1])
+            captured_md.append(md_in.read_text(encoding="utf-8"))
+            out_idx = cmd.index("-o") + 1
+            out_p = Path(cmd[out_idx])
+            mock_doc = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                "<w:body>"
+                "<w:p><w:r><w:t>KEYIDX:0</w:t></w:r></w:p>"
+                "<w:p><m:oMathPara>"
+                "<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>"
+                "<m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath>"
+                "</m:oMathPara></w:p>"
+                "</w:body></w:document>"
             )
-            self.assertEqual(omml._normalize_hex_color("#1a1a1a"), "1A1A1A")
-            with self.assertRaises(ValueError):
-                omml._normalize_hex_color("#GGGGGG")
-            bad_col_cli = _run([sys.executable, str(scripts_dir / "latex_to_omml.py"), "--latex", "x", "--color", "#BAD"])
-            self.assertEqual(bad_col_cli.returncode, 1)
+            with zipfile.ZipFile(out_p, "w") as zf:
+                zf.writestr("word/document.xml", mock_doc)
+            return mock.Mock(returncode=0, stdout="", stderr="")
 
-            captured_md: list[str] = []
+        with mock.patch.object(omml.subprocess, "run", side_effect=_fake_pandoc):
+            om_map = omml.build_omml_via_pandoc({"multi": "x = 1 % c1\n\ny = 2 % c2"}, pandoc_exe="fake-pandoc")
 
-            def _fake_pandoc(cmd, **_kwargs):
-                md_in = Path(cmd[1])
-                captured_md.append(md_in.read_text(encoding="utf-8"))
-                out_idx = cmd.index("-o") + 1
-                out_p = Path(cmd[out_idx])
-                mock_doc = (
-                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
-                    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
-                    "<w:body>"
-                    "<w:p><w:r><w:t>KEYIDX:0</w:t></w:r></w:p>"
-                    "<w:p><m:oMathPara>"
-                    "<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>"
-                    "<m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath>"
-                    "</m:oMathPara></w:p>"
-                    "</w:body></w:document>"
-                )
-                with zipfile.ZipFile(out_p, "w") as zf:
-                    zf.writestr("word/document.xml", mock_doc)
-                return mock.Mock(returncode=0, stdout="", stderr="")
+        self.assertEqual(len(captured_md), 1)
+        self.assertIn("\n$$\nx = 1\ny = 2\n$$\n", captured_md[0])
+        self.assertNotIn("% c1", captured_md[0])
+        self.assertEqual(om_map["multi"].tag, f"{M}oMathPara")
+        self.assertEqual(len(om_map["multi"].findall(f"{M}oMath")), 2)
 
-            with mock.patch.object(omml.subprocess, "run", side_effect=_fake_pandoc):
-                om_map = omml.build_omml_via_pandoc({"multi": "x = 1 % c1\n\ny = 2 % c2"}, pandoc_exe="fake-pandoc")
+        ap_xml = omml.strip_w_and_inject_arpr(om_map["multi"], 12, color="#1a1a1a")
+        self.assertIn('val="1A1A1A"', ap_xml)
+        self.assertIn("x=1", ap_xml)
+        self.assertIn("y=2", ap_xml)
+        self.assertEqual(ap_xml.count("<m:oMath>"), 2)
 
-            self.assertEqual(len(captured_md), 1)
-            self.assertIn("\n$$\nx = 1\ny = 2\n$$\n", captured_md[0])
-            self.assertNotIn("% c1", captured_md[0])
-            self.assertEqual(om_map["multi"].tag, f"{M}oMathPara")
-            self.assertEqual(len(om_map["multi"].findall(f"{M}oMath")), 2)
-
-            ap_xml = omml.strip_w_and_inject_arpr(om_map["multi"], 12, color="#1a1a1a")
-            self.assertIn('val="1A1A1A"', ap_xml)
-            self.assertIn("x=1", ap_xml)
-            self.assertIn("y=2", ap_xml)
-            self.assertEqual(ap_xml.count("<m:oMath>"), 2)
-
-    def test_report_cn_checks_tex_markdown_pptx_docx_regressions(self) -> None:
+    def test_check_tex_edge_case_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp) / "checks_reg"
-            self.assertEqual(
-                _awkit(["init", "--dest", str(dest), "--name", "checks_reg", "--plugins", "report-cn"]).returncode,
-                0,
-            )
-
-            # 1) check_tex.py：含点文件主干 sec1.1 / fig1.1、多行 \graphicspath、\\% 注释、\section[short]{long}、嵌套 \qty、标题内 $f(t)$
+            dest = _init_report_project(Path(tmp), "tex_edge_reg")
             tex_dir = dest / "docs" / "tex_reg"
             (tex_dir / "figs").mkdir(parents=True)
             (tex_dir / "extra_figs").mkdir(parents=True)
@@ -894,7 +896,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(tex_ok_data["ok"], msg=tex_ok_data)
             self.assertEqual(tex_ok_data["issues"], [], msg=tex_ok_data)
 
-            # 5 项个人排版偏好降级为 WARN（不阻断），裸美元符仍为 WARN
             style_tex = tex_dir / "style_warn.tex"
             style_tex.write_text(
                 "\\chapter{绪论}\n"
@@ -913,7 +914,6 @@ class ReportCnTests(unittest.TestCase):
             for expected_warn in ("小节标题含括号", "图表题注含中文括号", "独生子四级标题", "Unicode 乘号", "中文正文破折号", "裸美元符"):
                 self.assertTrue(any(expected_warn in w for w in tex_style_data["warnings"]), msg=(expected_warn, tex_style_data["warnings"]))
 
-            # 硬故障红线仍阻断（verbatim、负空格 \!、科学计数法）
             hard_tex = tex_dir / "hard_redline.tex"
             hard_tex.write_text(
                 "\\section{红线}\n"
@@ -927,7 +927,13 @@ class ReportCnTests(unittest.TestCase):
             for expected_iss in ("verbatim", "负空格", "代码式科学计数法"):
                 self.assertTrue(any(expected_iss in iss for iss in tex_hard_data["issues"]), msg=(expected_iss, tex_hard_data["issues"]))
 
-            # 2) check_markdown.py：文风节奏默认关闭，开启 --prose-style 或 JSON 配置生效；孤立“研究”已彻底移除
+    def test_check_markdown_prose_style_and_freshness_regressions(self) -> None:
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = _init_report_project(Path(tmp), "md_reg")
+
             md_bold = dest / "docs" / "bold_prose.md"
             md_bold.write_text(
                 "# 标题\n\n**结论**：这里包含（第一）（第二）（第三）（第四）四对括号，研究通过该方法验证。\n",
@@ -942,7 +948,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(any("中文括号串烧" in w for w in md_bold_res["warnings"]), msg=md_bold_res["warnings"])
             self.assertFalse(any("孤立“研究”" in w for w in md_bold_res["warnings"]), msg=md_bold_res["warnings"])
 
-            # 通过显式 --config JSON 指定 markdown.files
             md_cfg_fp = dest / "docs" / "dev" / "md_cfg.json"
             md_cfg_fp.write_text(json.dumps({"check_prose_style": True, "markdown": {"files": ["docs/bold_prose.md"]}}), encoding="utf-8")
             md_cfg_res = json.loads(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--config", str(md_cfg_fp), "--json"]).stdout)
@@ -962,7 +967,33 @@ class ReportCnTests(unittest.TestCase):
             md_bt_data = json.loads(md_bt_res.stdout)
             self.assertTrue(any("代码式科学计数法" in iss and "L[7]" in iss for iss in md_bt_data["issues"]), msg=md_bt_data["issues"])
 
-            # 3) check_pptx.py：./slides/slide1.xml 路径规范化 + OMML <m:t> 扫描（捕获 U+200B 与科学计数法）
+            rep_md = dest / "docs" / "fresh_check.md"
+            rep_md.write_text("# 技术报告\n\n基准误差为 1.2%。\n", encoding="utf-8")
+            res_old = dest / "results" / "a_older.json"
+            res_json = dest / "results" / "z_bench.json"
+            res_json.parent.mkdir(parents=True, exist_ok=True)
+            res_old.write_text('{"err": 1.1}\n', encoding="utf-8")
+            res_json.write_text('{"err": 0.9}\n', encoding="utf-8")
+            now_ts = time.time()
+            os.utime(rep_md, (now_ts - 60, now_ts - 60))
+            os.utime(res_old, (now_ts - 20, now_ts - 20))
+            os.utime(res_json, (now_ts, now_ts))
+
+            default_stale = json.loads(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
+            self.assertTrue(default_stale["ok"])
+            self.assertEqual(default_stale["warnings"], [])
+
+            stale_lint = json.loads(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--only", "markdown", "--check-freshness", "--md", str(rep_md), "--json"]).stdout)
+            self.assertTrue(stale_lint["ok"])
+            self.assertTrue(any("results/z_bench.json" in w for w in stale_lint["warnings"]), msg=stale_lint["warnings"])
+
+            os.utime(rep_md, (now_ts + 5, now_ts + 5))
+            fresh_lint = json.loads(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--only", "markdown", "--check-freshness", "--md", str(rep_md), "--json"]).stdout)
+            self.assertEqual(fresh_lint["warnings"], [])
+
+    def test_check_pptx_path_norm_and_omml_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = _init_report_project(Path(tmp), "pptx_reg")
             pptx_norm = dest / "deliverables" / "rel_norm.pptx"
             pptx_omml = dest / "deliverables" / "omml_bad.pptx"
             ct_pptx = (
@@ -1024,7 +1055,9 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(any("代码式科学计数法" in iss for iss in pptx_omml_data["issues"]), msg=pptx_omml_data["issues"])
             self.assertTrue(any("U+200B" in iss for iss in pptx_omml_data["issues"]), msg=pptx_omml_data["issues"])
 
-            # 4) check_docx.py：OMML/DrawingML、纯图表格、含空单元格非空表均零误报；空白占位表与 H1/H2 重复编号阻断
+    def test_check_docx_tables_omml_and_duplicate_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = _init_report_project(Path(tmp), "docx_reg")
             docx_clean = dest / "deliverables" / "ns_tbl_ok.docx"
             _build_docx(
                 docx_clean,
@@ -1083,43 +1116,12 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(any("标题含重复编号前缀" in iss and "heading 1" in iss and "heading 2" in iss for iss in docx_dup_data["issues"]), msg=docx_dup_data["issues"])
             self.assertTrue(any("空白占位表" in iss for iss in docx_dup_data["issues"]), msg=docx_dup_data["issues"])
 
-            # 5) results/ 时间戳滞后提醒默认关闭，开启 --check-freshness 后生效，刷新文档后零告警
-            import os
-            import time
+    def test_docx_polish_template_and_render_preview_cli_options(self) -> None:
+        import importlib.util
 
-            rep_md = dest / "docs" / "fresh_check.md"
-            rep_md.write_text("# 技术报告\n\n基准误差为 1.2%。\n", encoding="utf-8")
-            res_old = dest / "results" / "a_older.json"
-            res_json = dest / "results" / "z_bench.json"
-            res_json.parent.mkdir(parents=True, exist_ok=True)
-            res_old.write_text('{"err": 1.1}\n', encoding="utf-8")
-            res_json.write_text('{"err": 0.9}\n', encoding="utf-8")
-            now_ts = time.time()
-            os.utime(rep_md, (now_ts - 60, now_ts - 60))
-            os.utime(res_old, (now_ts - 20, now_ts - 20))
-            os.utime(res_json, (now_ts, now_ts))
-
-            default_stale = json.loads(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--only", "markdown", "--md", str(rep_md), "--json"]).stdout)
-            self.assertTrue(default_stale["ok"])
-            self.assertEqual(default_stale["warnings"], [])
-
-            stale_lint = json.loads(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--only", "markdown", "--check-freshness", "--md", str(rep_md), "--json"]).stdout)
-            self.assertTrue(stale_lint["ok"])
-            self.assertTrue(any("results/z_bench.json" in w for w in stale_lint["warnings"]), msg=stale_lint["warnings"])
-
-            os.utime(rep_md, (now_ts + 5, now_ts + 5))
-            fresh_lint = json.loads(_awkit(["run", "report-cn", "check", "--dest", str(dest), "--", "--only", "markdown", "--check-freshness", "--md", str(rep_md), "--json"]).stdout)
-            self.assertEqual(fresh_lint["warnings"], [])
-
-    def test_plugin_modular_steps_cli_aliases_and_json(self) -> None:
-        """回归验证 docx_polish 分步开关、render_preview 页码解析与多脚本 -o/--json 统一接口。"""
         with tempfile.TemporaryDirectory(prefix="kit_modular_cli_") as td:
-            root = Path(td)
-            dest = root / "proj"
-            r = _awkit(["init", "--dest", str(dest), "--name", "mod_cli", "--plugins", "report-cn,sci-compute"])
-            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            dest = _init_report_project(Path(td), "proj")
 
-            # 1) docx_polish --list-steps --json 与 --only/--skip 校验
             list_res = _awkit(["run", "report-cn", "docx_polish", "--", "--list-steps", "--json"], cwd=dest)
             self.assertEqual(list_res.returncode, 0, msg=list_res.stdout + list_res.stderr)
             steps_data = json.loads(list_res.stdout)
@@ -1127,15 +1129,13 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("table", steps_data["steps"])
             self.assertIn("page", steps_data["steps"])
 
-            # 2) docx_template 支持 -o 别名与 --json；docx_ooxml 支持 --json
             tpl_out = dest / "docs" / "templates" / "custom_tpl.docx"
             tpl_res = _awkit(
                 ["run", "report-cn", "docx_template", "--", "-o", str(tpl_out), "--title", "模块化测试", "--json"],
                 cwd=dest,
             )
             self.assertEqual(tpl_res.returncode, 0, msg=tpl_res.stdout + tpl_res.stderr)
-            tpl_json = json.loads(tpl_res.stdout)
-            self.assertTrue(tpl_json["ok"])
+            self.assertTrue(json.loads(tpl_res.stdout)["ok"])
             self.assertTrue(tpl_out.is_file())
 
             chk_res = _awkit(["run", "report-cn", "docx_ooxml", "--", "check-template", str(tpl_out), "--json"], cwd=dest)
@@ -1146,7 +1146,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(aud_res.returncode, 0, msg=aud_res.stdout + aud_res.stderr)
             self.assertTrue(json.loads(aud_res.stdout)["ok"])
 
-            # 3) docx_polish --skip table,page --json 成功，未知步骤 fail-closed 返回 1
             pol_out = dest / ".awkit" / "tmp" / "polished.docx"
             pol_res = _awkit(
                 ["run", "report-cn", "docx_polish", "--", str(tpl_out), "-o", str(pol_out), "--skip", "table,page", "--json"],
@@ -1166,9 +1165,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertEqual(bad_step.returncode, 1)
             self.assertFalse(json.loads(bad_step.stdout)["ok"])
 
-            # 4) render_preview.parse_page_ranges 合法与非法范围
-            import importlib.util
-
             rp_path = PLUGINS_DIR / "report-cn" / "scripts" / "render_preview.py"
             spec = importlib.util.spec_from_file_location("_rp_test_mod", rp_path)
             assert spec is not None and spec.loader is not None
@@ -1181,7 +1177,10 @@ class ReportCnTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rp_mod.parse_page_ranges("0")
 
-            # 5) sci-compute provenance stamp --json
+    def test_provenance_and_tex_to_docx_json_cli_contracts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kit_cli_contracts_") as td:
+            dest = _init_report_project(Path(td), "proj", plugins="report-cn,sci-compute")
+
             res_fp = dest / "results" / "bench.json"
             res_fp.parent.mkdir(parents=True, exist_ok=True)
             res_fp.write_text('{"score": 0.99}\n', encoding="utf-8")
@@ -1194,7 +1193,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertTrue(st_json["ok"])
             self.assertEqual(st_json["_meta"]["note"], "模块化测试")
 
-            # 6) 工具纯 CLI 显式传参，awkit brief 展示工具索引（不含 docx_ooxml）
             brief_txt = _awkit(["brief", "--dest", str(dest)], cwd=dest)
             self.assertEqual(brief_txt.returncode, 0, msg=brief_txt.stdout + brief_txt.stderr)
             self.assertIn("[可用插件工具 (awkit run <plugin> <tool>)]", brief_txt.stdout)
@@ -1210,7 +1208,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("docx_polish", rc_entry["tools"])
             self.assertNotIn("docx_ooxml", rc_entry["tools"])
 
-            # docx_template 显式 --title/--org 生效
             tpl_cli_out = dest / ".awkit" / "tmp" / "style_cli.docx"
             tpl_cli = _awkit(
                 ["run", "report-cn", "docx_template", "--", "-o", str(tpl_cli_out), "--title", "显式报告标题", "--org", "显式单位", "--json"],
@@ -1222,7 +1219,6 @@ class ReportCnTests(unittest.TestCase):
             self.assertIn("显式报告标题", doc_xml)
             self.assertIn("显式单位", doc_xml)
 
-            # 7) tex_to_docx --json 缺失输入与输出冲突返回结构化 {ok: false, error} 且无 stdout 污染
             miss_tex = _awkit(["run", "report-cn", "tex_to_docx", "--", "--tex", str(dest / "missing.tex"), "--json"], cwd=dest)
             self.assertEqual(miss_tex.returncode, 1)
             self.assertFalse(json.loads(miss_tex.stdout)["ok"])

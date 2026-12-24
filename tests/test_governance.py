@@ -128,7 +128,7 @@ class GovernanceTests(unittest.TestCase):
         self.assertEqual(kit_common.parse_base_image(), base_img)
         self.assertEqual(kit_common.parse_default_base_image_from_compose(tpl_compose), base_img)
 
-    def test_l2_governance_gates_and_free_editing(self) -> None:
+    def test_free_editing_and_baseline_check_gates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "l2_proj"
             self.assertEqual(
@@ -171,7 +171,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("断链", json.loads(bad_link.stdout)["issues"][0])
             rm_p.write_text(orig_rm, encoding="utf-8")
 
-    def test_brief_features_devcontainer_warnings_and_checks_explicit(self) -> None:
+    def test_brief_human_highlights_and_devcontainer_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "brief_proj"
             self.assertEqual(
@@ -179,14 +179,12 @@ class GovernanceTests(unittest.TestCase):
                 0,
             )
 
-            # 新派生项目默认 0 条 [HUMAN] 命中
             init_brief = json.loads(_awkit(["brief", "--dest", str(dest), "--json"]).stdout)
             self.assertEqual(init_brief["human_notes"], [])
             self.assertEqual(init_brief["human_notes_total"], 0)
             self.assertNotIn("tasks", init_brief)
             self.assertNotIn("handoff_reminder", init_brief)
 
-            # 1) `[HUMAN]` 重点标注（仅扫 AGENTS.md / README.md / docs/**/*.md，跳过注释/代码块/反引号/decisions.md）+ checks + devcontainer 缺失覆写告警
             (dest / ".devcontainer").mkdir(parents=True, exist_ok=True)
             (dest / ".devcontainer" / "devcontainer.json").write_text(
                 json.dumps({"name": "demo", "dockerComposeFile": ["../.docker/compose.yml", "../.docker/compose.override.yml"]}),
@@ -235,7 +233,19 @@ class GovernanceTests(unittest.TestCase):
             self.assertIn("[人类强调重点 [HUMAN]", brief_txt)
             self.assertIn("[项目检查项 (2)]", brief_txt)
 
-            # 2) awkit check --list / 显式名称 / --all / 失败退出码；awkit run --verify 已移除返回 2
+    def test_check_explicit_names_all_and_removed_run_verify(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "chk_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "chk_proj", "--plugins", "none"]).returncode, 0)
+            cfg_p = dest / ".awkit" / "config.json"
+            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+            py_exe = f'"{sys.executable}"'
+            cfg["checks"] = {
+                "unit": {"cmd": f"{py_exe} -c \"print('UNIT_OK')\"", "desc": "核心单测"},
+                "fail_case": f"{py_exe} -c \"import sys; sys.exit(3)\"",
+            }
+            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
             c_list = json.loads(_awkit(["check", "--list", "--json", "--dest", str(dest)]).stdout)
             self.assertTrue(c_list["ok"])
             self.assertEqual([x["name"] for x in c_list["checks"]], ["unit", "fail_case"])
@@ -396,10 +406,9 @@ class GovernanceTests(unittest.TestCase):
             pdoc_clean = json.loads(_awkit(["check", "--dest", str(dest), "--json"]).stdout)
             self.assertEqual(pdoc_clean["warnings"], [])
 
-    def test_l1_dependency_lint_fail_closed_brief_and_verify_enhancements(self) -> None:
+    def test_awkit_four_layer_dag_invariants(self) -> None:
         import ast
 
-        # 1) 4 层单向依赖 DAG 守卫 + lint_checks 极窄公开契约
         def _imports_of(rel_path: str) -> list[str]:
             src = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
             tree = ast.parse(src)
@@ -454,11 +463,11 @@ class GovernanceTests(unittest.TestCase):
         self.assertFalse((AWKIT_DIR / "lint_checks").exists())
         self.assertFalse((AWKIT_DIR / "verify.py").exists())
 
+    def test_check_fail_closed_on_unknown_plugin_and_broken_doc_links(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "enh_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
 
-            # 2) check 对损坏/未知插件 fail-closed，docs/*.md 断链可检出
             cfg_p = dest / ".awkit" / "config.json"
             cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
             cfg["plugins"] = ["nonexistent-plugin"]
@@ -478,9 +487,13 @@ class GovernanceTests(unittest.TestCase):
             docs_chk = _awkit(["check", "--dest", str(dest), "--json"])
             self.assertEqual(docs_chk.returncode, 1)
             self.assertTrue(any("断链" in i for i in json.loads(docs_chk.stdout)["issues"]))
-            (dest / "docs" / "guide.md").unlink()
 
-            # 3) checks: 自动注入 .venv 到 PATH、--fail-fast 与缺编排阻断 --docker
+    def test_project_checks_venv_path_fail_fast_and_missing_docker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "venv_proj"
+            self.assertEqual(_awkit(["init", "--dest", str(dest), "--plugins", "none"]).returncode, 0)
+            cfg_p = dest / ".awkit" / "config.json"
+            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
             venv_bin = dest / ".venv" / ("Scripts" if os.name == "nt" else "bin")
             venv_bin.mkdir(parents=True, exist_ok=True)
             cfg["checks"] = {
@@ -505,7 +518,7 @@ class GovernanceTests(unittest.TestCase):
             self.assertEqual(rem_res.returncode, 1)
             self.assertIn("缺少 .docker/compose.yml", json.loads(rem_res.stdout)["error"])
 
-    def test_p0_governance_brief_and_corrupt_config_fail_closed(self) -> None:
+    def test_nested_broken_links_releases_mv_and_corrupt_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "p0_proj"
             self.assertEqual(_awkit(["init", "--dest", str(dest), "--name", "p0_proj", "--plugins", "none"]).returncode, 0)
